@@ -1647,6 +1647,37 @@ public sealed class CssStyleEngineTests
         Assert.Equal("'x'", engine.GetCascadedStyle(inner, "::after")["content"]);
     }
 
+    // A pseudo-element is not valid inside :not() or :is(), so these rules reach nothing. Matching them
+    // threw, and with them went every ::before query on an element they were tested against.
+    [Theory]
+    [InlineData("a:not(::after)::before")]
+    [InlineData("a:is(::before)::before")]
+    [InlineData("html:not(::marker) a::before")]
+    public void A_Pseudo_Element_In_An_Argument_Costs_Only_Its_Own_Rule(string selector)
+    {
+        var (document, _, body) = NewDocument();
+        var link = document.CreateElement("a");
+        body.AppendChild(link);
+
+        var engine = EngineWith("a::before { color: green; } " + selector + " { color: red; }");
+
+        Assert.Equal("green", engine.GetComputedStyle(link, null, "::before").GetPropertyValue("color"));
+    }
+
+    // :is() drops the pseudo-element and answers from the rest of its list. A rule nested in a list is
+    // desugared to such an :is(), here `:is(::before, body) a::before`.
+    [Theory]
+    [InlineData("a:is(::before, a)::before { color: green; }")]
+    [InlineData("::before, body { a::before { color: green; } }")]
+    public void A_Pseudo_Element_In_A_Forgiving_List_Leaves_The_Rest_Of_It(string css)
+    {
+        var (document, _, body) = NewDocument();
+        var link = document.CreateElement("a");
+        body.AppendChild(link);
+
+        Assert.Equal("green", EngineWith(css).GetComputedStyle(link, null, "::before").GetPropertyValue("color"));
+    }
+
     // Acid2's second line of face. `[class=second\ two]` is the value "second two"; the same
     // selector without the backslash is invalid and its rule is dropped.
     [Fact]

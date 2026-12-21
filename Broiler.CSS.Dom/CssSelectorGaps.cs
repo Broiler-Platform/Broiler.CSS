@@ -123,8 +123,8 @@ public sealed partial class CssSelectorMatcher
         }
         else if (pseudoElement >= 0)
         {
-            // A pseudo-element inside a selector argument (`:is(::before)`) is not a selector the
-            // matcher answers for at all.
+            // A pseudo-element is not valid inside a selector argument (`:is(::before)`), and nothing
+            // matches it there.
             gaps.Add(new CssSelectorGap(selector[pseudoElement..].Trim(), CssSelectorGapKind.UnstyledPseudoElement));
         }
     }
