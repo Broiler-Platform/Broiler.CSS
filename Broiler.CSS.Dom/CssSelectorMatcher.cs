@@ -224,15 +224,17 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
                 if (!match.Groups["name"].Success)
                     return match.Value;
 
+                var name = match.Groups["name"].Value;
                 attributes.Add(new AttributeFilter(
-                    Unescape(match.Groups["name"].Value),
+                    Unescape(name),
                     match.Groups["op"].Success ? match.Groups["op"].Value : null,
                     match.Groups["value"].Success
                         ? AttributeValue(match.Groups["value"].Value)
                         : null,
                     match.Groups["flag"].Success
                         ? char.ToLowerInvariant(match.Groups["flag"].Value[0]) == 'i'
-                        : null));
+                        : null,
+                    name.Contains('\\')));
                 return string.Empty;
             });
         }
@@ -588,7 +590,8 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
     {
         DomAttribute? attribute = element.Attributes.Values
             .Where(candidate =>
-                string.Equals(candidate.QualifiedName, filter.Name, StringComparison.OrdinalIgnoreCase))
+                string.Equals(candidate.QualifiedName, filter.Name, StringComparison.OrdinalIgnoreCase) &&
+                (candidate.NamespaceUri is null || !filter.InNoNamespace))
             .Cast<DomAttribute?>()
             .FirstOrDefault();
         if (attribute is null)
@@ -1635,7 +1638,10 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
     private readonly record struct SelectorPart(char Combinator, string Compound);
     /// <param name="CaseInsensitive">The selector's <c>i</c> (true) or <c>s</c> (false) flag
     /// (Selectors 4 §6.3), or null for the document language's default.</param>
-    private readonly record struct AttributeFilter(string Name, string? Operator, string? Value, bool? CaseInsensitive);
+    /// <param name="InNoNamespace">Whether the name was written with an escape. <c>[xlink\:href]</c> is the
+    /// attribute <c>xlink:href</c> in no namespace; SVG's is <c>href</c> in the XLink namespace, and only
+    /// its qualified name is the same.</param>
+    private readonly record struct AttributeFilter(string Name, string? Operator, string? Value, bool? CaseInsensitive, bool InNoNamespace);
     /// <param name="Name">The name of the pseudo-class, unescaped.</param>
     /// <param name="WrittenName">The name as the selector spells it.</param>
     private readonly record struct Pseudo(string Name, string WrittenName, string? Argument, int Start, int Length);

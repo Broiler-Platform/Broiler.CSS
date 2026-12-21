@@ -123,6 +123,20 @@ public sealed class CssSelectorMatcherEscapeTests
     }
 
     /// <summary>
+    /// SVG's <c>xlink:href</c> is <c>href</c> in the XLink namespace, and <c>[xlink\:href]</c> an attribute
+    /// in no namespace with a colon in its name. They have the same qualified name, but do not match.
+    /// </summary>
+    [Fact]
+    public void An_Escaped_Attribute_Name_Is_In_No_Namespace()
+    {
+        var link = CreateLink("link");
+        link.SetAttributeNS("http://www.w3.org/1999/xlink", "xlink:href", "#");
+
+        AssertAnswer(false, link, @"[xlink\:href]");
+        AssertAnswer(true, link, @"a:not([xlink\:href])");
+    }
+
+    /// <summary>
     /// A type selector may begin with an escape: <c>\:a</c> is the type <c>:a</c>, which no link is. The
     /// scan used to skip a leading backslash and read on after it. That left <c>\61</c> without a type,
     /// and with its colon no longer taken for a pseudo-class, <c>\:a</c> would match every link.
