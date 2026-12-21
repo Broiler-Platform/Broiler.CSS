@@ -5,10 +5,10 @@ namespace Broiler.CSS.Dom;
 
 /// <summary>
 /// What a stylesheet set can see of an element's attributes: every attribute name any selector
-/// filters on, every class name and id any selector names, and every attribute any declaration
-/// reads through <c>attr()</c>. The question it answers is the one a DOM mutation alone cannot —
-/// <em>could any rule match differently if this attribute changed?</em> — and it is the second
-/// half of multithreading roadmap item #14.
+/// filters on or tests through a pseudo-class, every class name and id any selector names, and
+/// every attribute any declaration reads through <c>attr()</c>. The question it answers is the one a
+/// DOM mutation alone cannot — <em>could any rule match differently if this attribute changed?</em> —
+/// and it is the second half of multithreading roadmap item #14.
 /// </summary>
 /// <remarks>
 /// <para>
@@ -20,20 +20,23 @@ namespace Broiler.CSS.Dom;
 /// </para>
 /// <para>
 /// <b>The rule, and why it holds under every combinator.</b> An attribute write can only change what
-/// a selector matches if the selector mentions that attribute <em>somewhere</em> — not necessarily in
-/// its subject compound. <c>.a .b</c> is affected by a class write on an ancestor; <c>[hidden] + p</c>
-/// by one on a sibling; <c>:has([open])</c> by one on a descendant. So this set is built by scanning
-/// the <em>whole</em> selector text, every compound and the inside of every functional pseudo, and
-/// the test is pure membership: a name that appears nowhere in any selector cannot change any match,
-/// whatever the combinators between it and the subject. That is why this is sound without modelling
-/// combinators at all — which is also why it is coarser than a browser's invalidation set, and
-/// deliberately so.
+/// a selector matches if the selector mentions that attribute <em>somewhere</em>, by its name or by a
+/// pseudo-class that tests it — not necessarily in its subject compound. <c>.a .b</c> is affected by
+/// a class write on an ancestor; <c>[hidden] + p</c> by one on a sibling; <c>:has([open])</c> by one
+/// on a descendant. So this set is built by scanning the <em>whole</em> selector text, every compound
+/// and the inside of every functional pseudo, and the test is pure membership: a name that no selector
+/// mentions cannot change any match, whatever the combinators between it and the subject. That is why
+/// this is sound without modelling combinators at all — which is also why it is coarser than a
+/// browser's invalidation set, and deliberately so.
 /// </para>
 /// <para>
-/// <b>Three sources, not one.</b> Selectors are the obvious one. <c>attr()</c> is the one that is
-/// easy to miss: <c>content: attr(data-label)</c> and
+/// <b>Four sources, not one.</b> The names a selector spells out are the obvious one. The next two are
+/// easy to miss. A pseudo-class tests an attribute without spelling it out: <c>button:disabled</c> is a
+/// test of <c>disabled</c>, on the button and on a <c>&lt;fieldset&gt;</c> around it, so each files
+/// what the selector matcher reads to answer for it
+/// (<see cref="CssSelectorMatcher.AttributesReadBy"/>). And <c>content: attr(data-label)</c> and
 /// <c>width: attr(data-w type(&lt;length&gt;))</c> make a <c>data-*</c> write change the rendering
-/// with no selector mentioning it anywhere, so declaration values are scanned too. The third is the
+/// with no selector mentioning it anywhere, so declaration values are scanned too. The fourth is the
 /// <see cref="IsConservative"/> escape hatch below.
 /// </para>
 /// <para>
@@ -102,7 +105,7 @@ public sealed class CascadeInvalidationSet
     /// </summary>
     public bool IsConservative { get; }
 
-    /// <summary>Distinct attribute names any selector filters on or any <c>attr()</c> reads.</summary>
+    /// <summary>Distinct attribute names any selector filters on or tests through a pseudo-class, or any <c>attr()</c> reads.</summary>
     public int AttributeNameCount => _attributeNames.Count;
 
     /// <summary>Distinct class names any selector names.</summary>
@@ -253,9 +256,9 @@ public sealed class CascadeInvalidationSet
     }
 
     /// <summary>
-    /// Files every class, id and attribute name mentioned anywhere in <paramref name="selector"/>.
-    /// Returns <see langword="false"/> when the text contains something it does not model, which
-    /// makes the whole set conservative.
+    /// Files every class, id and attribute name mentioned anywhere in <paramref name="selector"/>, and
+    /// every attribute a pseudo-class in it tests. Returns <see langword="false"/> when the text
+    /// contains something it does not model, which makes the whole set conservative.
     /// </summary>
     /// <remarks>
     /// A flat scan rather than a parse, and it is flat on purpose: a <c>.name</c> inside
@@ -331,6 +334,28 @@ public sealed class CascadeInvalidationSet
                     if (close < 0)
                         return false;
                     i = close;
+                    break;
+                }
+
+                case ':':
+                {
+                    // `::before` is a pseudo-element, whose name tests nothing.
+                    if (i + 1 < selector.Length && selector[i + 1] == ':')
+                    {
+                        i++;
+                        break;
+                    }
+
+                    // The matcher's own reading of the name, so that what is filed is what it answers
+                    // by. The argument, if there is one, is scanned with the rest of the selector.
+                    var end = CssSelectorMatcher.ScanPseudoName(selector, i + 1);
+                    if (end == i + 1)
+                        return false;
+
+                    if (CssSelectorMatcher.AttributesReadBy(selector[(i + 1)..end].ToLowerInvariant()) is not { } tested)
+                        return false;
+                    attributeNames.UnionWith(tested);
+                    i = end - 1;
                     break;
                 }
             }
