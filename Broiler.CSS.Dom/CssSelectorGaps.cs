@@ -95,7 +95,7 @@ public sealed partial class CssSelectorMatcher
         if (depth > 32)
             return;
 
-        var pseudoElement = selector.LastIndexOf("::", StringComparison.Ordinal);
+        var pseudoElement = CssStyleEngine.LastDoubleColon(selector);
         var subject = pseudoElement >= 0 ? selector[..pseudoElement] : selector;
         foreach (var part in SplitParts(subject))
         {

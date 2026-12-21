@@ -67,4 +67,87 @@ public sealed class CssSelectorMatcherEscapeTests
         Assert.False(matcher.Matches(parent, @"#a\ b"));
         Assert.True(matcher.Matches(child, @"#a b"));
     }
+
+    /// <summary>
+    /// An escaped character is part of the name it is in, whatever it means without the backslash. The
+    /// matcher read the <c>\:</c> of Tailwind's <c>.sm\:flex</c> as the start of a pseudo-class, the
+    /// <c>\[</c> of <c>.w-\[10px\]</c> as that of an attribute selector and the <c>\)</c> of
+    /// <c>:is(.a\)b)</c> as the end of the function. None of them matched, and <c>:not(.sm\:flex)</c>
+    /// matched the elements it is there to leave out.
+    /// </summary>
+    [Theory]
+    [InlineData(@".sm\:flex", "sm:flex", true)]
+    [InlineData(@".sm\:flex", "sm flex", false)]
+    [InlineData(@".hover\:underline:not(.x)", "hover:underline", true)]
+    [InlineData(@".\32 xl\:flex", "2xl:flex", true)]
+    [InlineData(@".a\3a b", "a:b", true)]
+    [InlineData(@".w-\[10px\]", "w-[10px]", true)]
+    [InlineData(@".w-\[10px\][class]", "w-[10px]", true)]
+    [InlineData(@".w-\[10px\][title]", "w-[10px]", false)]
+    [InlineData(@".min-h-\[calc\(100vh-4rem\)\]", "min-h-[calc(100vh-4rem)]", true)]
+    [InlineData(@".\[\&\>p\]\:mt-0", "[&>p]:mt-0", true)]
+    [InlineData(@".before\:content-\[\'\'\]", "before:content-['']", true)]
+    [InlineData(@":is(.sm\:flex, .md\:flex)", "md:flex", true)]
+    [InlineData(@":is(.a\)b).c", "a)b c", true)]
+    [InlineData(@":not(.sm\:flex)", "sm:flex", false)]
+    [InlineData(@":not(.w-\[10px\])", "w-[10px]", false)]
+    [InlineData(@":not(.a\)b)", "a)b", false)]
+    [InlineData(@"svg\:rect.x", "x", false)]
+    public void An_Escaped_Character_Belongs_To_The_Class_Name(string selector, string className, bool expected)
+    {
+        var document = new DomDocument();
+        var element = document.CreateElement("div");
+        element.ClassName = className;
+        document.AppendChild(element);
+
+        Assert.True(new CssSelectorMatcher().TryMatch(element, selector, out var matches));
+        Assert.Equal(expected, matches);
+        Assert.Empty(CssSelectorMatcher.DescribeGaps(selector));
+    }
+
+    /// <summary>
+    /// The same for an attribute's name, as Livewire and Alpine write them: <c>[wire\:loading]</c> looked
+    /// for an attribute whose name has the backslash in it.
+    /// </summary>
+    [Theory]
+    [InlineData(@"[wire\:loading]", true)]
+    [InlineData(@"[x-on\:click\.prevent=""go""]", true)]
+    [InlineData(@"[x-on\:click\.prevent=""stop""]", false)]
+    [InlineData(@"[x-on\:click]", false)]
+    [InlineData(@"[\64 ata-x]", true)]
+    [InlineData(@":not([wire\:loading])", false)]
+    public void An_Attribute_Name_May_Hold_Escapes(string selector, bool expected)
+    {
+        var document = new DomDocument();
+        var element = document.CreateElement("div");
+        element.SetAttribute("wire:loading", "");
+        element.SetAttribute("x-on:click.prevent", "go");
+        element.SetAttribute("data-x", "");
+        document.AppendChild(element);
+
+        Assert.True(new CssSelectorMatcher().TryMatch(element, selector, out var matches));
+        Assert.Equal(expected, matches);
+    }
+
+    /// <summary>
+    /// An escape can be read in only one way. The pattern that reads attribute selectors could split
+    /// <c>\31</c> in three, and tried every combination before it gave up on a selector like this one:
+    /// 16 escapes took it six seconds, and each one more close to three times as long.
+    /// </summary>
+    [Theory]
+    [InlineData("[a={0}")]
+    [InlineData("[a={0} x y]")]
+    [InlineData("[{0}")]
+    [InlineData("[{0} x y]")]
+    public async Task Many_Escapes_In_A_Malformed_Attribute_Selector_Are_Read_Quickly(string format)
+    {
+        var document = new DomDocument();
+        var element = document.CreateElement("div");
+        document.AppendChild(element);
+        var selector = string.Format(format, string.Concat(Enumerable.Repeat(@"\31", 5_000)));
+
+        var matching = Task.Run(() => new CssSelectorMatcher().Matches(element, selector), TestContext.Current.CancellationToken);
+
+        await matching.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
+    }
 }

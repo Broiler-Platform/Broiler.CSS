@@ -441,7 +441,8 @@ public sealed class CssParser
     }
 
     // Whether the selector contains a top-level `&` nesting selector (ignoring any that appear
-    // inside a quoted string, e.g. an attribute value).
+    // inside a quoted string, e.g. an attribute value, and any that is escaped and so part of a
+    // name, e.g. Tailwind's `.\[\&\>p\]\:mt-0`).
     private static bool ContainsNestingSelector(string selector)
     {
         char quote = '\0';
@@ -458,13 +459,16 @@ public sealed class CssParser
             }
             if (character is '"' or '\'')
                 quote = character;
+            else if (CssSyntax.IsValidEscape(selector, index))
+                index++;
             else if (character == '&')
                 return true;
         }
         return false;
     }
 
-    // Replaces every `&` nesting selector (outside quoted strings) with the parent reference.
+    // Replaces every `&` nesting selector (outside quoted strings, and not escaped) with the parent
+    // reference.
     private static string SubstituteNestingSelector(string selector, string parentRef)
     {
         var builder = new System.Text.StringBuilder(selector.Length + parentRef.Length);
@@ -486,6 +490,8 @@ public sealed class CssParser
                 quote = character;
                 builder.Append(character);
             }
+            else if (CssSyntax.IsValidEscape(selector, index))
+                builder.Append(character).Append(selector[++index]);
             else if (character == '&')
                 builder.Append(parentRef);
             else

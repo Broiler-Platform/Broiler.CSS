@@ -144,8 +144,8 @@ public sealed class CssSelectorMatcherPseudoElementTests
     }
 
     /// <summary>
-    /// An escaped parenthesis or quote does not leave a function unclosed, which is how the matcher's own
-    /// scan reads it: what follows the function is not part of its argument.
+    /// An escaped parenthesis or quote does not leave a function unclosed, which is how the matcher's scan
+    /// used to read it: what follows the function is not part of its argument.
     /// </summary>
     [Theory]
     [InlineData(@"a:is(.a\(b)", true)]

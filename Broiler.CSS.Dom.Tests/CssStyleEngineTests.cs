@@ -1876,6 +1876,33 @@ public sealed class CssStyleEngineTests
         Assert.Equal("green", EngineWith(css).GetComputedStyle(link, null, "::before").GetPropertyValue("color"));
     }
 
+    // An escaped colon is part of the name it is in and starts no pseudo-element: `.x\:before` is the
+    // class "x:before", and `#\:r1\::before` the id ":r1:", as React makes them, and a one-colon :before.
+    // The first styled the ::before of every .x, and never the element it names.
+    [Theory]
+    [InlineData(@".x\:before", "class", "x:before", null, true)]
+    [InlineData(@".x\:before", "class", "x", "::before", false)]
+    [InlineData(@".x\:before:before", "class", "x:before", "::before", true)]
+    [InlineData(@".before\:block::before", "class", "before:block", "::before", true)]
+    [InlineData(@".before\:block::before", "class", "before:block", null, false)]
+    [InlineData(@"#\:r1\:", "id", ":r1:", null, true)]
+    [InlineData(@"#\:r1\::not(.x)", "id", ":r1:", null, true)]
+    [InlineData(@"#\:r1\::before", "id", ":r1:", "::before", true)]
+    [InlineData(@"#\:r1\::before", "id", ":r1:", null, false)]
+    [InlineData(@"#\:r1\:::before", "id", ":r1:", "::before", true)]
+    [InlineData(@"#\:r1\:::before", "id", ":r1:", null, false)]
+    public void An_Escaped_Colon_Starts_No_Pseudo_Element(string selector, string attribute, string value, string? pseudoElement, bool applies)
+    {
+        var (document, _, body) = NewDocument();
+        var div = document.CreateElement("div");
+        div.SetAttribute(attribute, value);
+        body.AppendChild(div);
+
+        var engine = EngineWith(selector + " { color: green; }");
+
+        Assert.Equal(applies, engine.GetCascadedDeclaredValues(div, pseudoElement).ContainsKey("color"));
+    }
+
     // Acid2's second line of face. `[class=second\ two]` is the value "second two"; the same
     // selector without the backslash is invalid and its rule is dropped.
     [Fact]

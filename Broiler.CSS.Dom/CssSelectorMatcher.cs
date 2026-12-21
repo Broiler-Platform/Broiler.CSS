@@ -239,8 +239,12 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
         {
             compound = AttributePattern.Replace(compound, match =>
             {
+                // The `\[` of `.w-\[10px\]` is part of the class and stays where it is.
+                if (match.Groups["escape"].Success)
+                    return match.Value;
+
                 attributes.Add(new AttributeFilter(
-                    match.Groups["name"].Value.Trim(),
+                    Unescape(match.Groups["name"].Value),
                     match.Groups["op"].Success ? match.Groups["op"].Value : null,
                     match.Groups["value"].Success
                         ? AttributeValue(match.Groups["value"].Value)
@@ -942,6 +946,8 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
         var brackets = 0;
         for (var index = 0; index < compound.Length; index++)
         {
+            // An escaped character is part of a name: `.sm\:flex` has no pseudo-class in it.
+            if (CssSyntax.IsValidEscape(compound, index)) { index = CssSyntax.ConsumeEscape(compound, index) - 1; continue; }
             if (compound[index] == '[') { brackets++; continue; }
             if (compound[index] == ']') { brackets = Math.Max(0, brackets - 1); continue; }
             if (brackets > 0 || compound[index] != ':' ||
@@ -961,9 +967,6 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
             if (end < compound.Length && compound[end] == '(')
             {
                 var close = FindMatching(compound, end, '(', ')');
-                // That scan does not read escapes, and `:is(.a\(b)` looks unclosed to it. CssSyntax's does. It
-                // only comes second, so that a selector the first one can read is read as before.
-                if (close < 0) close = CssSyntax.FindMatching(compound, end, '(', ')');
                 // CSS Syntax 3, "consume a function": one left open ends where the text does, so its
                 // argument is everything that follows, which for `a:is(` is nothing.
                 if (close < 0) close = compound.Length;
@@ -1192,6 +1195,7 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
                 continue;
             }
             if (character is '"' or '\'') quote = character;
+            else if (CssSyntax.IsValidEscape(source, index)) index = CssSyntax.ConsumeEscape(source, index) - 1;
             else if (character == left) depth++;
             else if (character == right && --depth == 0) return index;
         }
@@ -1353,8 +1357,20 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
     private readonly record struct AttributeFilter(string Name, string? Operator, string? Value, bool? CaseInsensitive);
     private readonly record struct Pseudo(string Name, string? Argument, int Start, int Length);
 
-    // A value is a string or an identifier, either of which may hold escapes: `[class=second\ two]`
-    // is the value "second two", as Acid2's second line of face needs.
-    [GeneratedRegex(@"\[\s*(?<name>[^\s~|^$*=\]]+)\s*(?:(?<op>[~|^$*]?=)\s*(?<value>(?:'(?:[^'\\]|\\[\s\S])*'|""(?:[^""\\]|\\[\s\S])*""|(?:[^\]\s\\'""]|\\(?:[0-9a-fA-F]{1,6}\s?|[\s\S]))+))(?:\s+(?<flag>[iIsS]))?)?\s*\]", RegexOptions.Compiled)]
+    // CSS Syntax §4.3.7: up to six hex digits and the space that ends them, or any one character.
+    private const string EscapePattern = @"\\(?:[0-9a-fA-F]{1,6}\s?|[\s\S])";
+
+    // An escape outside an attribute selector is matched too, first, so that its bracket opens none.
+    //
+    // A name may hold escapes (`[x-on\:click]`), and so may a value, which is a string or an identifier:
+    // `[class=second\ two]` is the value "second two", as Acid2's second line of face needs. Both runs are
+    // atomic, `(?>…)`. `\31` can be split in three ways, and going back over n of them to try each took
+    // time in 3^n for a selector that does not close.
+    [GeneratedRegex(
+        @"(?<escape>" + EscapePattern + @")|" +
+        @"\[\s*(?<name>(?>(?:[^\s~|^$*=\]\\]|" + EscapePattern + @")+))\s*" +
+        @"(?:(?<op>[~|^$*]?=)\s*" +
+        @"(?<value>'(?:[^'\\]|\\[\s\S])*'|""(?:[^""\\]|\\[\s\S])*""|(?>(?:[^\]\s\\'""]|" + EscapePattern + @")+))" +
+        @"(?:\s+(?<flag>[iIsS]))?)?\s*\]", RegexOptions.Compiled)]
     private static partial Regex AttributeRegex();
 }
