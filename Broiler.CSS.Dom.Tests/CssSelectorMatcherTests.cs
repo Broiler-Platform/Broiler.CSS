@@ -73,6 +73,11 @@ public sealed class CssSelectorMatcherTests
     [InlineData("input[name=\"q\" i]", "Q", true)]
     [InlineData("input[name=q I]", "Q", true)]
     [InlineData("input[name~=\"b\" i]", "a B c", true)]
+    [InlineData("input[name~=b]", " a\tb\nc ", true)]
+    [InlineData("input[name~=b]", "a B c", false)]
+    [InlineData("input[name~=b]", "ab bc", false)]
+    [InlineData("input[name~=\"a b\"]", "a b", false)]
+    [InlineData("input[name~=\"\"]", "a b", false)]
     public void Attribute_Values_Match_Case_Insensitively_Where_Html_Says(string selector, string value, bool expected)
     {
         var document = new DomDocument();
@@ -94,6 +99,41 @@ public sealed class CssSelectorMatcherTests
 
         Assert.False(new CssSelectorMatcher().Matches(element, "[type=\"hidden\"]"));
         Assert.True(new CssSelectorMatcher().Matches(element, "[type=\"hidden\" i]"));
+    }
+
+    // An attribute was looked up through a LINQ query, and an element's name in an array of names
+    // through a closure, on every test of an attribute selector or a form-state pseudo-class. The
+    // lambda that ~= split its value with cost every operator a closure as well.
+    [Theory]
+    [InlineData("[type]")]
+    [InlineData("[TYPE=checkbox]")]
+    [InlineData("[type^=check]")]
+    [InlineData("[type~=checkbox]")]
+    [InlineData(":not([hidden])")]
+    [InlineData(":checked")]
+    [InlineData(":disabled")]
+    [InlineData(":not(:any-link)")]
+    public void Attribute_And_Name_Tests_Allocate_Nothing(string selector)
+    {
+        var document = new DomDocument();
+        var input = document.CreateElement("input");
+        document.AppendChild(input);
+        input.SetAttribute("type", "checkbox");
+        input.SetAttribute("checked", "");
+        input.SetAttribute("disabled", "");
+        var matcher = new CssSelectorMatcher();
+
+        // What a match allocates whatever the selector, so that only the test under it is measured.
+        var baseline = selector.StartsWith(":not", StringComparison.Ordinal) ? "input:not(a)" : "input";
+        Assert.Equal(Allocated(baseline), Allocated("input" + selector));
+
+        long Allocated(string tested)
+        {
+            Assert.True(matcher.Matches(input, tested));
+            var before = GC.GetAllocatedBytesForCurrentThread();
+            matcher.Matches(input, tested);
+            return GC.GetAllocatedBytesForCurrentThread() - before;
+        }
     }
 
     [Fact]

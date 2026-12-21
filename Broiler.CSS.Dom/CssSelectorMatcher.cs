@@ -300,16 +300,17 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
 
         foreach (var cssClass in classes)
         {
-            if (!HasClass(classAttribute, cssClass))
+            if (!HasToken(classAttribute, cssClass, StringComparison.Ordinal))
                 return false;
         }
 
         return true;
     }
 
-    private static bool HasClass(string classAttribute, string cssClass)
+    /// <summary>Whether <paramref name="wanted"/> is one of the whitespace-separated tokens of <paramref name="text"/>.</summary>
+    private static bool HasToken(string text, string wanted, StringComparison comparison)
     {
-        var rest = classAttribute.AsSpan();
+        var rest = text.AsSpan();
         while (true)
         {
             var start = rest.IndexOfAnyExcept(AsciiWhitespace);
@@ -319,7 +320,7 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
             rest = rest[start..];
             var end = rest.IndexOfAny(AsciiWhitespace);
             var token = end < 0 ? rest : rest[..end];
-            if (token.SequenceEqual(cssClass))
+            if (token.Equals(wanted, comparison))
                 return true;
             if (end < 0)
                 return false;
@@ -554,17 +555,11 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
 
     private static bool MatchesAttribute(DomElement element, AttributeFilter filter)
     {
-        DomAttribute? attribute = element.Attributes.Values
-            .Where(candidate =>
-                string.Equals(candidate.QualifiedName, filter.Name, StringComparison.OrdinalIgnoreCase))
-            .Cast<DomAttribute?>()
-            .FirstOrDefault();
-        if (attribute is null)
+        if (!element.TryGetAttributeByQualifiedName(filter.Name, out var actual))
             return false;
         if (filter.Operator is null || filter.Value is null)
             return true;
 
-        var actual = attribute.Value.Value;
         var comparison = filter.CaseInsensitive ?? HasCaseInsensitiveValue(element, filter.Name)
             ? StringComparison.OrdinalIgnoreCase
             : StringComparison.Ordinal;
@@ -572,7 +567,7 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
         {
             "=" => string.Equals(actual, filter.Value, comparison),
             "|=" => string.Equals(actual, filter.Value, comparison) || actual.StartsWith(filter.Value + "-", comparison),
-            "~=" => actual.Split(AsciiWhitespace, StringSplitOptions.RemoveEmptyEntries).Any(token => string.Equals(token, filter.Value, comparison)),
+            "~=" => HasToken(actual, filter.Value, comparison),
             "^=" => actual.StartsWith(filter.Value, comparison),
             "$=" => actual.EndsWith(filter.Value, comparison),
             "*=" => actual.Contains(filter.Value, comparison),
@@ -1194,7 +1189,18 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
     private static bool IsNameStart(char character) => char.IsLetter(character) || character is '_' or '-' || character >= 0x80;
     private static bool IsNameCharacter(char character) => IsNameStart(character) || char.IsDigit(character);
     private static bool AsciiEquals(string left, string right) => string.Equals(left, right, StringComparison.OrdinalIgnoreCase);
-    private static bool IsNamed(DomElement element, params string[] names) => names.Any(name => AsciiEquals(element.LocalName, name));
+
+    private static bool IsNamed(DomElement element, params ReadOnlySpan<string> names)
+    {
+        foreach (var name in names)
+        {
+            if (AsciiEquals(element.LocalName, name))
+                return true;
+        }
+
+        return false;
+    }
+
     private static bool IsFormControl(DomElement element) => IsNamed(element, "input", "button", "select", "textarea");
 
     /// <summary>An <c>a</c> or <c>area</c> that is a hyperlink, through <c>href</c> or SVG's <c>xlink:href</c>.</summary>
