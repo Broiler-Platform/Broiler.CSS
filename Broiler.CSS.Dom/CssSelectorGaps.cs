@@ -74,7 +74,7 @@ public sealed partial class CssSelectorMatcher
     /// <c>::</c>, which must be one <see cref="CssStyleEngine.NormalizePseudoElement"/> knows. The
     /// legacy single-colon <c>:before</c>, <c>:after</c>, <c>:first-line</c> and <c>:first-letter</c>
     /// are pseudo-elements the cascade styles. Parts the compound scanner skips without a pseudo-class
-    /// (a namespace prefix, the column combinator) are not reported.
+    /// (a namespace prefix, an escaped type selector, the column combinator) are not reported.
     /// </para>
     /// </remarks>
     public static IReadOnlyList<CssSelectorGap> DescribeGaps(string? selectorList)
@@ -95,7 +95,7 @@ public sealed partial class CssSelectorMatcher
         if (depth > 32)
             return;
 
-        var pseudoElement = selector.LastIndexOf("::", StringComparison.Ordinal);
+        var pseudoElement = CssStyleEngine.LastDoubleColon(selector);
         var subject = pseudoElement >= 0 ? selector[..pseudoElement] : selector;
         foreach (var part in SplitParts(subject))
         {
@@ -104,7 +104,7 @@ public sealed partial class CssSelectorMatcher
                 var name = pseudo.Name.ToLowerInvariant();
                 if (ClassifyPseudoClass(name) is { } kind)
                 {
-                    var text = pseudo.Argument is null ? ":" + pseudo.WrittenName : $":{pseudo.WrittenName}({pseudo.Argument})";
+                    var text = pseudo.Argument is null ? ":" + pseudo.Name : $":{pseudo.Name}({pseudo.Argument})";
                     gaps.Add(new CssSelectorGap(text, kind));
                     continue;
                 }
@@ -150,7 +150,7 @@ public sealed partial class CssSelectorMatcher
     }
 
     /// <summary>
-    /// How the pseudo-class switch in <see cref="ProcessPseudoClasses"/> answers for
+    /// How the pseudo-class switch in <see cref="MatchesPseudoClasses"/> answers for
     /// <paramref name="name"/> (lower-case), or <see langword="null"/> for one it models.
     /// </summary>
     /// <remarks>

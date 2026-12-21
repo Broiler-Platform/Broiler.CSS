@@ -102,9 +102,7 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
                     MatchesCompound(previous, compound, scope) &&
                     MatchBackwards(parts, index - 1, previous, scope);
             case '~':
-                for (var sibling = current.PreviousElementSibling;
-                     sibling is not null;
-                     sibling = sibling.PreviousElementSibling)
+                foreach (var sibling in SiblingsBefore(current, fromEnd: false))
                 {
                     if (MatchesCompound(sibling, compound, scope) &&
                         MatchBackwards(parts, index - 1, sibling, scope))
@@ -131,13 +129,6 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
         if (compound.StripsPseudoElement)
             _answeredLeniently = true;
 
-        if (!MatchesPseudoClasses(element, compound.PseudoClasses, scope))
-            return false;
-
-        // Read only once the pseudo-classes matched, where the scan that found it used to run.
-        if (compound.ScannedLeniently)
-            _answeredLeniently = true;
-
         if (compound.Type is { } type && !AsciiEquals(element.LocalName, type))
             return false;
         if (compound.Id is { } id && !string.Equals(element.Id, id, StringComparison.Ordinal))
@@ -150,6 +141,16 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
             if (!MatchesAttribute(element, filter))
                 return false;
         }
+
+        // The pseudo-classes come last because they cost the most: some look at every sibling or every
+        // descendant, or ask the host. They are also the ones this may have to guess at, and a compound
+        // that fails on its type or a class is a plain "no".
+        if (!MatchesPseudoClasses(element, compound.PseudoClasses, scope))
+            return false;
+
+        // Whatever the scan skipped only matters now that everything it did read has matched.
+        if (compound.ScannedLeniently)
+            _answeredLeniently = true;
 
         return true;
     }
@@ -173,7 +174,20 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
         AttributeFilter[] Attributes,
         bool ScannedLeniently);
 
-    private readonly record struct PseudoClass(string Name, string? Argument);
+    /// <param name="Nth">Its argument read as <c>An+B [of S]</c>, for an <c>:nth-*()</c> with a valid one.</param>
+    private readonly record struct PseudoClass(string Name, string? Argument, NthArgument? Nth);
+
+    /// <summary>An <c>An+B</c>, and the selector list that may follow it: <c>An+B of S</c>.</summary>
+    private sealed record NthArgument(int A, int B, string? Of)
+    {
+        /// <summary>Whether <paramref name="position"/> is <c>An+B</c> for some <c>n</c> from 0 up.</summary>
+        public bool Includes(int position)
+        {
+            // In 64 bits: an author's -n-2147483647 overflows in 32.
+            var offset = (long)position - B;
+            return A == 0 ? offset == 0 : offset % A == 0 && offset / A >= 0;
+        }
+    }
 
     // What a compound says is a function of its text alone. The cascade tests the same compounds
     // against every element, and reading one again for each -- its pseudo-classes, its attribute
@@ -209,7 +223,12 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
         var pseudos = ExtractPseudos(compound);
         var pseudoClasses = new PseudoClass[pseudos.Count];
         for (var index = 0; index < pseudos.Count; index++)
-            pseudoClasses[index] = new PseudoClass(pseudos[index].Name.ToLowerInvariant(), pseudos[index].Argument is { } argument ? CssSyntax.TrimPreservingEscapes(argument) : null);
+        {
+            var name = pseudos[index].Name.ToLowerInvariant();
+            var argument = pseudos[index].Argument is { } text ? CssSyntax.TrimPreservingEscapes(text) : null;
+            var nth = argument is not null && name.StartsWith("nth-", StringComparison.Ordinal) ? ParseNth(argument) : null;
+            pseudoClasses[index] = new PseudoClass(name, argument, nth);
+        }
         if (pseudos.Count > 0)
             compound = RemovePseudos(compound, pseudos);
 
@@ -220,21 +239,19 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
         {
             compound = AttributePattern.Replace(compound, match =>
             {
-                // An escape outside an attribute selector, which the pattern matches to get past it.
-                if (!match.Groups["name"].Success)
+                // The `\[` of `.w-\[10px\]` is part of the class and stays where it is.
+                if (match.Groups["escape"].Success)
                     return match.Value;
 
-                var name = match.Groups["name"].Value;
                 attributes.Add(new AttributeFilter(
-                    Unescape(name),
+                    Unescape(match.Groups["name"].Value),
                     match.Groups["op"].Success ? match.Groups["op"].Value : null,
                     match.Groups["value"].Success
                         ? AttributeValue(match.Groups["value"].Value)
                         : null,
                     match.Groups["flag"].Success
                         ? char.ToLowerInvariant(match.Groups["flag"].Value[0]) == 'i'
-                        : null,
-                    name.Contains('\\')));
+                        : null));
                 return string.Empty;
             });
         }
@@ -257,7 +274,7 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
                     index++;
                     break;
                 default:
-                    if (IsNameStart(compound[index]) || CssSyntax.IsValidEscape(compound, index))
+                    if (IsNameStart(compound[index]))
                     {
                         var start = index;
                         index = ConsumeName(compound, index);
@@ -267,11 +284,11 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
                     }
                     else
                     {
-                        // Nothing this scanner models: a leading namespace separator, the `||`
-                        // column combinator that SplitParts leaves as its own compound, the
-                        // remains of an attribute selector the pattern did not recognise.
-                        // Skipping it is lenient in the same way an unmodelled pseudo-class is,
-                        // and is recorded the same way.
+                        // Nothing this scanner models: a leading namespace separator, an escaped
+                        // type selector, the `||` column combinator that SplitParts leaves as its
+                        // own compound, the remains of an attribute selector the pattern did not
+                        // recognise. Skipping it is lenient in the same way an unmodelled
+                        // pseudo-class is, and is recorded the same way.
                         scannedLeniently = true;
                         index++;
                     }
@@ -332,16 +349,17 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
 
         foreach (var cssClass in classes)
         {
-            if (!HasClass(classAttribute, cssClass))
+            if (!HasToken(classAttribute, cssClass, StringComparison.Ordinal))
                 return false;
         }
 
         return true;
     }
 
-    private static bool HasClass(string classAttribute, string cssClass)
+    /// <summary>Whether <paramref name="wanted"/> is one of the whitespace-separated tokens of <paramref name="text"/>.</summary>
+    private static bool HasToken(string text, string wanted, StringComparison comparison)
     {
-        var rest = classAttribute.AsSpan();
+        var rest = text.AsSpan();
         while (true)
         {
             var start = rest.IndexOfAnyExcept(AsciiWhitespace);
@@ -351,7 +369,7 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
             rest = rest[start..];
             var end = rest.IndexOfAny(AsciiWhitespace);
             var token = end < 0 ? rest : rest[..end];
-            if (token.SequenceEqual(cssClass))
+            if (token.Equals(wanted, comparison))
                 return true;
             if (end < 0)
                 return false;
@@ -368,16 +386,16 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
             var name = pseudo.Name;
             var matches = name switch
             {
-                "first-child" => ElementIndex(element) == 1,
-                "last-child" => ElementIndexFromEnd(element) == 1,
-                "only-child" => ElementSiblings(element).Count == 1,
-                "first-of-type" => TypeIndex(element) == 1,
-                "last-of-type" => TypeIndexFromEnd(element) == 1,
-                "only-of-type" => TypeSiblings(element).Count == 1,
-                "nth-child" => argument is not null && MatchesNth(element, argument, false, false),
-                "nth-last-child" => argument is not null && MatchesNth(element, argument, true, false),
-                "nth-of-type" => argument is not null && MatchesNth(element, argument, false, true),
-                "nth-last-of-type" => argument is not null && MatchesNth(element, argument, true, true),
+                "first-child" => IsFirstChild(element),
+                "last-child" => IsLastChild(element),
+                "only-child" => IsFirstChild(element) && IsLastChild(element),
+                "first-of-type" => IsFirstOfType(element, fromEnd: false),
+                "last-of-type" => IsFirstOfType(element, fromEnd: true),
+                "only-of-type" => IsFirstOfType(element, fromEnd: false) && IsFirstOfType(element, fromEnd: true),
+                "nth-child" => MatchesNth(element, pseudo.Nth, fromEnd: false, ofType: false),
+                "nth-last-child" => MatchesNth(element, pseudo.Nth, fromEnd: true, ofType: false),
+                "nth-of-type" => MatchesNth(element, pseudo.Nth, fromEnd: false, ofType: true),
+                "nth-last-of-type" => MatchesNth(element, pseudo.Nth, fromEnd: true, ofType: true),
                 "empty" => IsEmpty(element),
                 "root" => IsRoot(element),
                 "scope" => scope is not null && ReferenceEquals(element, scope),
@@ -562,44 +580,37 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
             ' ' => element.Descendants().OfType<DomElement>(),
             '>' => element.ChildElements,
             '+' => element.NextElementSibling is { } next ? [next] : [],
-            '~' => FollowingElementSiblings(element),
+            '~' => SiblingsBefore(element, fromEnd: true),
             _ => [],
         };
         return candidates.Where(candidate => MatchesCompound(candidate, part.Compound, scope ?? element));
     }
 
-    private bool MatchesNth(DomElement element, string expression, bool fromEnd, bool ofType)
+    private bool MatchesNth(DomElement element, NthArgument? nth, bool fromEnd, bool ofType)
     {
-        SplitNthArgument(expression, out var nth, out var filter);
-        var siblings = ofType
-            ? TypeSiblings(element)
-            : ElementSiblings(element);
-        if (filter is not null)
-            siblings = [.. siblings.Where(candidate => MatchesAny(candidate, filter, null))];
-        // `:nth-child(An+B of S)` only matches elements that themselves match S, so an
-        // element missing from the filtered list never matches. Guarding the lookup is
-        // what enforces that: `siblings.Count - (-1)` is a positive position that the
-        // An+B test would otherwise happily accept.
-        var index = siblings.FindIndex(candidate => ReferenceEquals(candidate, element));
-        if (index < 0)
+        // `:nth-child(An+B of S)` only matches elements that themselves match S.
+        if (nth is null || SiblingParent(element) is null || !IsCounted(element))
             return false;
-        return EvaluateNth(fromEnd ? siblings.Count - index : index + 1, nth);
+
+        var position = 1;
+        foreach (var sibling in SiblingsBefore(element, fromEnd))
+        {
+            if ((!ofType || IsSameType(sibling, element)) && IsCounted(sibling))
+                position++;
+        }
+
+        return nth.Includes(position);
+
+        bool IsCounted(DomElement candidate) => nth.Of is null || MatchesAny(candidate, nth.Of, null);
     }
 
     private static bool MatchesAttribute(DomElement element, AttributeFilter filter)
     {
-        DomAttribute? attribute = element.Attributes.Values
-            .Where(candidate =>
-                string.Equals(candidate.QualifiedName, filter.Name, StringComparison.OrdinalIgnoreCase) &&
-                (candidate.NamespaceUri is null || !filter.InNoNamespace))
-            .Cast<DomAttribute?>()
-            .FirstOrDefault();
-        if (attribute is null)
+        if (!element.TryGetAttributeByQualifiedName(filter.Name, out var actual))
             return false;
         if (filter.Operator is null || filter.Value is null)
             return true;
 
-        var actual = attribute.Value.Value;
         var comparison = filter.CaseInsensitive ?? HasCaseInsensitiveValue(element, filter.Name)
             ? StringComparison.OrdinalIgnoreCase
             : StringComparison.Ordinal;
@@ -607,7 +618,7 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
         {
             "=" => string.Equals(actual, filter.Value, comparison),
             "|=" => string.Equals(actual, filter.Value, comparison) || actual.StartsWith(filter.Value + "-", comparison),
-            "~=" => actual.Split(AsciiWhitespace, StringSplitOptions.RemoveEmptyEntries).Any(token => string.Equals(token, filter.Value, comparison)),
+            "~=" => HasToken(actual, filter.Value, comparison),
             "^=" => actual.StartsWith(filter.Value, comparison),
             "$=" => actual.EndsWith(filter.Value, comparison),
             "*=" => actual.Contains(filter.Value, comparison),
@@ -935,13 +946,8 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
         var brackets = 0;
         for (var index = 0; index < compound.Length; index++)
         {
-            // An escape is part of a name: the colon of `.sm\:flex` starts no pseudo-class, and the
-            // brackets of `.w-\[10px\]` open and close nothing.
-            if (CssSyntax.IsValidEscape(compound, index))
-            {
-                index = CssSyntax.ConsumeEscape(compound, index) - 1;
-                continue;
-            }
+            // An escaped character is part of a name: `.sm\:flex` has no pseudo-class in it.
+            if (CssSyntax.IsValidEscape(compound, index)) { index = CssSyntax.ConsumeEscape(compound, index) - 1; continue; }
             if (compound[index] == '[') { brackets++; continue; }
             if (compound[index] == ']') { brackets = Math.Max(0, brackets - 1); continue; }
             if (brackets > 0 || compound[index] != ':' ||
@@ -950,12 +956,9 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
 
             var nameStart = index + 1;
             var nameEnd = nameStart;
-            while (nameEnd < compound.Length)
-            {
-                if (CssSyntax.IsValidEscape(compound, nameEnd)) nameEnd = CssSyntax.ConsumeEscape(compound, nameEnd);
-                else if (char.IsLetter(compound[nameEnd]) || compound[nameEnd] == '-') nameEnd++;
-                else break;
-            }
+            while (nameEnd < compound.Length &&
+                   (char.IsLetter(compound[nameEnd]) || compound[nameEnd] == '-'))
+                nameEnd++;
             if (nameEnd == nameStart)
                 continue;
 
@@ -964,17 +967,13 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
             if (end < compound.Length && compound[end] == '(')
             {
                 var close = FindMatching(compound, end, '(', ')');
-                // That scan does not read comments, and `:is(.a/*(*/)` looks unclosed to it. CssSyntax's does. It
-                // only comes second, so that a selector the first one can read is read as before.
-                if (close < 0) close = CssSyntax.FindMatching(compound, end, '(', ')');
                 // CSS Syntax 3, "consume a function": one left open ends where the text does, so its
                 // argument is everything that follows, which for `a:is(` is nothing.
                 if (close < 0) close = compound.Length;
                 argument = compound[(end + 1)..close];
                 end = Math.Min(close + 1, compound.Length);
             }
-            var name = compound[nameStart..nameEnd];
-            result.Add(new Pseudo(Unescape(name), name, argument, index, end - index));
+            result.Add(new Pseudo(compound[nameStart..nameEnd], argument, index, end - index));
             index = end - 1;
         }
         return result;
@@ -1044,57 +1043,73 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
         selector = null;
     }
 
-    private static bool EvaluateNth(int index, string expression)
+    private static NthArgument? ParseNth(string argument)
     {
+        SplitNthArgument(argument, out var expression, out var selector);
         var compact = expression.Replace(" ", "").ToLowerInvariant();
-        if (compact == "odd") return index % 2 == 1;
-        if (compact == "even") return index % 2 == 0;
+        if (compact == "odd") return new NthArgument(2, 1, selector);
+        if (compact == "even") return new NthArgument(2, 0, selector);
         if (int.TryParse(compact, NumberStyles.Integer, CultureInfo.InvariantCulture, out var exact))
-            return index == exact;
+            return new NthArgument(0, exact, selector);
         var n = compact.IndexOf('n');
         if (n < 0)
-            return false;
+            return null;
         var aText = compact[..n];
         var a = aText is "" or "+" ? 1 : aText == "-" ? -1 :
             int.TryParse(aText, NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsedA) ? parsedA : 0;
         var b = int.TryParse(compact[(n + 1)..], NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsedB) ? parsedB : 0;
-        return a == 0
-            ? index == b
-            : (index - b) % a == 0 && (index - b) / a >= 0;
+        return new NthArgument(a, b, selector);
     }
 
-    // An element's siblings for the child-indexed pseudo-classes. The root element's parent is the
+    // The parent the child-indexed pseudo-classes count an element in. The root element's is the
     // document, which Selectors does not count as a parent here: the root is not :first-child,
     // :last-child, :only-child or :nth-*() of anything, as in Chromium and Firefox (Acid3 test 35).
-    private static List<DomElement> ElementSiblings(DomElement element) =>
-        element.ParentNode is { } parent and not DomDocument
-            ? [.. parent.ChildNodes.OfType<DomElement>()]
-            : [];
-    private static List<DomElement> TypeSiblings(DomElement element) => [.. ElementSiblings(element).Where(candidate => AsciiEquals(candidate.LocalName, element.LocalName))];
-    private static int ElementIndex(DomElement element) => ElementSiblings(element).FindIndex(candidate => ReferenceEquals(candidate, element)) + 1;
-    
-    private static int ElementIndexFromEnd(DomElement element)
+    private static DomNode? SiblingParent(DomElement element) =>
+        element.ParentNode is { } parent and not DomDocument ? parent : null;
+
+    private static bool IsFirstChild(DomElement element) =>
+        ReferenceEquals(SiblingParent(element)?.FirstElementChild, element);
+
+    private static bool IsLastChild(DomElement element) =>
+        ReferenceEquals(SiblingParent(element)?.LastElementChild, element);
+
+    private static bool IsFirstOfType(DomElement element, bool fromEnd)
     {
-        var siblings = ElementSiblings(element);
-        var index = siblings.FindIndex(candidate => ReferenceEquals(candidate, element));
-        return index < 0 ? 0 : siblings.Count - index;
-    }
-    
-    private static int TypeIndex(DomElement element) => TypeSiblings(element).FindIndex(candidate => ReferenceEquals(candidate, element)) + 1;
-    
-    private static int TypeIndexFromEnd(DomElement element)
-    {
-        var siblings = TypeSiblings(element);
-        var index = siblings.FindIndex(candidate => ReferenceEquals(candidate, element));
-        return index < 0 ? 0 : siblings.Count - index;
+        if (SiblingParent(element) is null)
+            return false;
+
+        foreach (var sibling in SiblingsBefore(element, fromEnd))
+        {
+            if (IsSameType(sibling, element))
+                return false;
+        }
+
+        return true;
     }
 
-    private static IEnumerable<DomElement> FollowingElementSiblings(DomElement element)
+    private static bool IsSameType(DomElement left, DomElement right) => AsciiEquals(left.LocalName, right.LocalName);
+
+    /// <summary>
+    /// The element siblings that come before <paramref name="element"/>, counting from the first child of
+    /// its parent or, with <paramref name="fromEnd"/>, from the last.
+    /// </summary>
+    /// <remarks>
+    /// Read by index from the parent's nodes. <see cref="DomNode.PreviousElementSibling"/> and
+    /// <see cref="DomNode.NextElementSibling"/> search those nodes for their own on every call, so that
+    /// a walk along them costs the square of the number of siblings, for each element it starts from.
+    /// </remarks>
+    private static IEnumerable<DomElement> SiblingsBefore(DomElement element, bool fromEnd)
     {
-        for (var sibling = element.NextElementSibling;
-             sibling is not null;
-             sibling = sibling.NextElementSibling)
-            yield return sibling;
+        if (element.ParentNode?.ChildNodes is not { } nodes)
+            yield break;
+
+        for (var index = fromEnd ? nodes.Count - 1 : 0; index >= 0 && index < nodes.Count; index += fromEnd ? -1 : 1)
+        {
+            if (ReferenceEquals(nodes[index], element))
+                yield break;
+            if (nodes[index] is DomElement sibling)
+                yield return sibling;
+        }
     }
 
     private static string ReadName(string source, ref int index)
@@ -1110,7 +1125,7 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
         while (index < source.Length)
         {
             if (source[index] == '\\') index = ConsumeEscape(source, index);
-            else if (IsNameCharacter(source[index]) || source[index] == '|') index++;
+            else if (CssSyntax.IsNameCharacter(source[index]) || source[index] == '|') index++;
             else break;
         }
         return index;
@@ -1266,11 +1281,19 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
         }
         return result.ToString();
     }
-    private static bool IsNameStart(char character) => char.IsLetter(character) || character is '_' or '-' || character >= 0x80;
-    private static bool IsNameCharacter(char character) => IsNameStart(character) || char.IsDigit(character);
+    private static bool IsNameStart(char character) => CssSyntax.IsNameStart(character) || character == '-';
     private static bool AsciiEquals(string left, string right) => string.Equals(left, right, StringComparison.OrdinalIgnoreCase);
-    private static bool IsNamed(DomElement element, params string[] names) => names.Any(name => AsciiEquals(element.LocalName, name));
-    private static bool IsFormControl(DomElement element) => IsNamed(element, "input", "button", "select", "textarea");
+
+    private static bool IsNamed(DomElement element, params ReadOnlySpan<string> names)
+    {
+        foreach (var name in names)
+        {
+            if (AsciiEquals(element.LocalName, name))
+                return true;
+        }
+
+        return false;
+    }
 
     /// <summary>An <c>a</c> or <c>area</c> that is a hyperlink, through <c>href</c> or SVG's <c>xlink:href</c>.</summary>
     internal static bool IsLink(DomElement element) =>
@@ -1286,313 +1309,6 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
     /// <summary>Whether a renderer's provider says <paramref name="element"/> is a visited link; markup never can.</summary>
     private bool IsVisitedLink(DomElement element) =>
         stateProvider is not null && (stateProvider.GetElementState(element) & CssElementState.Visited) != 0;
-
-    /// <summary>The control's value: the provider's live one, or its markup's.</summary>
-    private string ValueOf(DomElement element) =>
-        stateProvider?.GetValue(element) ?? (IsNamed(element, "textarea")
-            ? element.TextContent
-            : element.GetAttribute("value") ?? string.Empty);
-
-    /// <summary>
-    /// The controls <c>:user-valid</c> and <c>:user-invalid</c> can match: an input, a text area or a
-    /// select that takes part in constraint validation.
-    /// </summary>
-    private static bool IsUserValidityCandidate(DomElement element) =>
-        IsNamed(element, "input", "textarea", "select") && IsConstraintValidationCandidate(element);
-
-    /// <summary>
-    /// <c>:placeholder-shown</c>: a text area, or an input of a type that shows a placeholder, with a
-    /// placeholder to show and nothing in it.
-    /// </summary>
-    private bool IsPlaceholderShown(DomElement element)
-    {
-        if (!IsNamed(element, "textarea") && !(IsNamed(element, "input") && ShowsPlaceholder(element)))
-            return false;
-
-        return element.GetAttribute("placeholder") is { Length: > 0 } && ValueOf(element).Length == 0;
-    }
-
-    /// <summary>The <c>input</c> types with a placeholder: the text-like ones and <c>number</c>.</summary>
-    private static bool ShowsPlaceholder(DomElement input) =>
-        input.GetAttribute("type") is not { } type || IsTextLikeType(type) || AsciiEquals(type, "number");
-
-    /// <summary>The <c>input</c> types a user types free text into, which <c>minlength</c> and <c>maxlength</c> apply to.</summary>
-    private static bool IsTextLikeType(string type) =>
-        AsciiEquals(type, "text") || AsciiEquals(type, "search") || AsciiEquals(type, "url")
-            || AsciiEquals(type, "tel") || AsciiEquals(type, "email") || AsciiEquals(type, "password");
-    private static bool IsCheckable(DomElement element) => IsNamed(element, "input") && element.GetAttribute("type") is { } type && (AsciiEquals(type, "checkbox") || AsciiEquals(type, "radio"));
-
-    // ───────────────── HTML §4.10.16: constraint validation ─────────────────
-    //
-    // :valid/:invalid used to fall through to the recognized-but-unmodeled default and so matched
-    // EVERY element — including <html> and <body>, whose background propagates to the canvas. A
-    // bare `:invalid { background-color: … }` (the idiom WPT's form-validation tests use, with no
-    // tag qualifier) therefore painted the whole page instead of the failing control: WPT
-    // html/semantics/forms/constraints/form-validation-validity-textarea-defaultValue rendered a
-    // fully pink canvas against a reference with four pink boxes on white (issue #1552 problem 21).
-    // Matching is a strict narrowing of the lenient default, so it can only remove matches.
-    //
-    // Every rule below is what the reference browser does, measured on 43 constructed cases.
-
-    /// <summary>The <c>input</c> types barred from constraint validation (HTML §4.10.5.3): they
-    /// carry no constraints at all, so they match neither <c>:valid</c> nor <c>:invalid</c>.
-    /// <c>submit</c> is deliberately absent — the reference browser reports a submit button
-    /// <c>:valid</c>.</summary>
-    private static bool IsBarredInputType(DomElement element) =>
-        element.GetAttribute("type") is { } type &&
-        (AsciiEquals(type, "hidden") || AsciiEquals(type, "reset")
-            || AsciiEquals(type, "button") || AsciiEquals(type, "image"));
-
-    /// <summary>The <c>input</c> types that ignore the <c>required</c> attribute, so they are
-    /// <c>:optional</c> even when it is present.</summary>
-    private static bool IgnoresRequiredAttribute(DomElement element) =>
-        element.GetAttribute("type") is { } type &&
-        (AsciiEquals(type, "hidden") || AsciiEquals(type, "reset") || AsciiEquals(type, "button")
-            || AsciiEquals(type, "image") || AsciiEquals(type, "submit")
-            || AsciiEquals(type, "color") || AsciiEquals(type, "range"));
-
-    /// <summary>Whether the element is disabled for validation: its own <c>disabled</c> attribute,
-    /// or an ancestor <c>&lt;fieldset disabled&gt;</c>, which disables the controls it contains.
-    /// </summary>
-    private static bool IsDisabledForValidation(DomElement element) => IsActuallyDisabled(element);
-
-    /// <summary>The elements HTML lets be disabled: the listed controls a fieldset disables, the fieldset, and an optgroup or option.</summary>
-    private static bool CanBeDisabled(DomElement element) =>
-        IsNamed(element, "button", "input", "select", "textarea", "fieldset", "optgroup", "option");
-
-    /// <summary>
-    /// HTML §4.10.18.5, §4.10.15, §4.10.9 and §4.10.10: whether <paramref name="element"/> is disabled --
-    /// its own <c>disabled</c>; for an option, a disabled optgroup parent; for anything else, a disabled
-    /// fieldset it is in, unless it is in that fieldset's first legend.
-    /// </summary>
-    /// <remarks>
-    /// A control in the first legend of a disabled fieldset is enabled, and so took part in constraint
-    /// validation, which the fieldset test this replaces missed: it barred the legend's controls too.
-    /// </remarks>
-    private static bool IsActuallyDisabled(DomElement element)
-    {
-        if (element.HasAttribute("disabled"))
-            return true;
-
-        if (IsNamed(element, "optgroup"))
-            return false;
-
-        if (IsNamed(element, "option"))
-            return element.ParentNode is DomElement parent && IsNamed(parent, "optgroup") && parent.HasAttribute("disabled");
-
-        var child = element;
-        for (var node = element.ParentNode; node is DomElement ancestor; child = ancestor, node = ancestor.ParentNode)
-        {
-            if (IsNamed(ancestor, "fieldset") && ancestor.HasAttribute("disabled") && !ReferenceEquals(child, FirstLegendChild(ancestor)))
-                return true;
-        }
-
-        return false;
-    }
-
-    /// <summary>The first <c>legend</c> child of <paramref name="fieldset"/>, whose contents its <c>disabled</c> leaves alone.</summary>
-    private static DomElement? FirstLegendChild(DomElement fieldset)
-    {
-        foreach (var child in fieldset.ChildNodes)
-        {
-            if (child is DomElement element && IsNamed(element, "legend"))
-                return element;
-        }
-
-        return null;
-    }
-
-    /// <summary>
-    /// HTML §4.10.16.3: the elements <c>:valid</c>/<c>:invalid</c> can match — a
-    /// <c>&lt;form&gt;</c> or <c>&lt;fieldset&gt;</c>, which take their state from the controls
-    /// they contain, or a listed control that is a candidate for constraint validation. Disabled
-    /// and readonly controls are barred, as are the constraint-free input types.
-    /// </summary>
-    private static bool IsConstraintValidationCandidate(DomElement element)
-    {
-        if (IsNamed(element, "form", "fieldset"))
-            return true;
-
-        if (!IsFormControl(element))
-            return false;
-
-        if (IsDisabledForValidation(element) || element.HasAttribute("readonly"))
-            return false;
-
-        return !IsNamed(element, "input") || !IsBarredInputType(element);
-    }
-
-    /// <summary>The elements <c>:required</c>/<c>:optional</c> partition — every form control,
-    /// whether or not it is a validation candidate: the reference browser reports a barred
-    /// <c>&lt;input type=hidden required&gt;</c> and a <c>&lt;button&gt;</c> as <c>:optional</c>.
-    /// </summary>
-    private static bool SupportsRequiredState(DomElement element) => IsFormControl(element);
-
-    private static bool IsRequiredControl(DomElement element) =>
-        element.HasAttribute("required")
-        && !IsNamed(element, "button")
-        && (!IsNamed(element, "input") || !IgnoresRequiredAttribute(element));
-
-    /// <summary>
-    /// Whether the element is suffering from a constraint violation — the <c>:invalid</c> half,
-    /// asked only of an element <see cref="IsConstraintValidationCandidate"/> already admitted.
-    /// <para>
-    /// A <c>&lt;form&gt;</c>/<c>&lt;fieldset&gt;</c> is invalid when any control it contains is;
-    /// an empty one is valid. The value judged is the live one (<see cref="ValueOf"/>).
-    /// <c>minlength</c>/<c>maxlength</c> are consulted only for a value the user edited
-    /// (<see cref="CssElementState.UserEdited"/>): HTML makes "suffering from being too short/long"
-    /// conditional on it, and nothing in a static render ever has been — which is exactly what
-    /// <c>form-validation-validity-textarea-defaultValue</c> pins, expecting
-    /// <c>&lt;textarea minlength=5 required&gt;a&lt;/textarea&gt;</c> to be valid.
-    /// </para>
-    /// </summary>
-    private bool HasConstraintViolation(DomElement element)
-    {
-        if (IsNamed(element, "form", "fieldset"))
-        {
-            return element.Descendants().OfType<DomElement>().Any(descendant =>
-                !IsNamed(descendant, "form", "fieldset")
-                && IsConstraintValidationCandidate(descendant)
-                && HasConstraintViolation(descendant));
-        }
-
-        if (IsNamed(element, "button"))
-            return false;
-
-        if (IsRequiredControl(element) && IsValueMissing(element))
-            return true;
-
-        if (!IsNamed(element, "input", "textarea"))
-            return false;
-
-        var value = ValueOf(element);
-        if (value.Length == 0)
-            return false;   // an empty value is only ever a `required` violation, handled above
-
-        var type = element.GetAttribute("type") ?? "text";
-        if ((IsNamed(element, "textarea") || IsTextLikeType(type)) && IsWrongLengthUserEdit(element, value))
-            return true;
-
-        if (!IsNamed(element, "input"))
-            return false;
-        if (AsciiEquals(type, "email") && !IsWellFormedEmailAddress(value))
-            return true;
-        if (AsciiEquals(type, "url") && !Uri.IsWellFormedUriString(value.Trim(), UriKind.Absolute))
-            return true;
-
-        if (element.GetAttribute("pattern") is { Length: > 0 } pattern && !MatchesPatternAttribute(value, pattern))
-            return true;
-
-        return IsOutOfRange(element, type, value);
-    }
-
-    /// <summary>
-    /// Whether a required control has no value: the empty string for a text-like control, nothing
-    /// checked for a checkbox, no option with a non-empty value for a select.
-    /// <para>A radio button is never reported missing — the reference browser leaves an unchecked
-    /// required radio <c>:valid</c>, because the state belongs to the radio group rather than to
-    /// the one element.</para>
-    /// </summary>
-    private bool IsValueMissing(DomElement element)
-    {
-        if (IsNamed(element, "textarea"))
-            return ValueOf(element).Length == 0;
-
-        if (IsNamed(element, "select"))
-        {
-            if (stateProvider?.GetValue(element) is { } selected)
-                return selected.Length == 0;
-
-            return !element.Descendants().OfType<DomElement>().Any(option =>
-                IsNamed(option, "option")
-                && option.HasAttribute("selected")
-                && (option.GetAttribute("value") ?? option.TextContent).Length > 0);
-        }
-
-        if (!IsNamed(element, "input"))
-            return false;
-
-        if (element.GetAttribute("type") is { } type)
-        {
-            if (AsciiEquals(type, "radio"))
-                return false;
-            if (AsciiEquals(type, "checkbox"))
-                return !(stateProvider?.IsChecked(element) ?? element.HasAttribute("checked"));
-        }
-
-        return ValueOf(element).Length == 0;
-    }
-
-    /// <summary>
-    /// "Suffering from being too short" or "too long": a value the user edited that is shorter than its
-    /// control's <c>minlength</c> or longer than its <c>maxlength</c>, counted in UTF-16 code units.
-    /// </summary>
-    private bool IsWrongLengthUserEdit(DomElement element, string value)
-    {
-        if (!HasElementState(element, CssElementState.UserEdited))
-            return false;
-
-        if (element.GetAttribute("minlength") is { } minimumText
-            && int.TryParse(minimumText, NumberStyles.None, CultureInfo.InvariantCulture, out var minimum)
-            && value.Length < minimum)
-            return true;
-
-        return element.GetAttribute("maxlength") is { } maximumText
-            && int.TryParse(maximumText, NumberStyles.None, CultureInfo.InvariantCulture, out var maximum)
-            && value.Length > maximum;
-    }
-
-    /// <summary>HTML's <c>pattern</c> attribute is anchored at both ends and matched against the
-    /// whole value. A pattern that does not compile is ignored (no violation), per §4.10.5.3.
-    /// </summary>
-    private static bool MatchesPatternAttribute(string value, string pattern)
-    {
-        try
-        {
-            return Regex.IsMatch(value, "^(?:" + pattern + ")$", RegexOptions.None, TimeSpan.FromMilliseconds(250));
-        }
-        catch (ArgumentException)
-        {
-            return true;
-        }
-        catch (RegexMatchTimeoutException)
-        {
-            return true;
-        }
-    }
-
-    /// <summary>The <c>min</c>/<c>max</c> underflow/overflow violations, for the numeric input
-    /// types whose values this static matcher can compare.</summary>
-    private static bool IsOutOfRange(DomElement element, string type, string value)
-    {
-        if (!AsciiEquals(type, "number") && !AsciiEquals(type, "range"))
-            return false;
-
-        if (!double.TryParse(value, NumberStyles.Float, CultureInfo.InvariantCulture, out double number))
-            return AsciiEquals(type, "number");   // a non-numeric `type=number` value is a type mismatch
-
-        if (element.GetAttribute("min") is { } min
-            && double.TryParse(min, NumberStyles.Float, CultureInfo.InvariantCulture, out double minimum)
-            && number < minimum)
-            return true;
-
-        return element.GetAttribute("max") is { } max
-            && double.TryParse(max, NumberStyles.Float, CultureInfo.InvariantCulture, out double maximum)
-            && number > maximum;
-    }
-
-    /// <summary>HTML's <c>type=email</c> value sanity check — one <c>@</c> with a non-empty local
-    /// part and a dot-bearing domain. Deliberately looser than the spec's production: this decides
-    /// a paint colour, and a false <em>violation</em> is the visible failure.</summary>
-    private static bool IsWellFormedEmailAddress(string value)
-    {
-        int at = value.IndexOf('@');
-        if (at <= 0 || at != value.LastIndexOf('@') || at == value.Length - 1)
-            return false;
-
-        var domain = value[(at + 1)..];
-        return !domain.StartsWith('.') && !domain.EndsWith('.') && domain.Contains('.');
-    }
 
     // Every pseudo-class name the CSS/Selectors specs define as valid, plus the
     // four legacy single-colon pseudo-elements (:before/:after/:first-line/
@@ -1638,23 +1354,23 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
     private readonly record struct SelectorPart(char Combinator, string Compound);
     /// <param name="CaseInsensitive">The selector's <c>i</c> (true) or <c>s</c> (false) flag
     /// (Selectors 4 §6.3), or null for the document language's default.</param>
-    /// <param name="InNoNamespace">Whether the name was written with an escape. <c>[xlink\:href]</c> is the
-    /// attribute <c>xlink:href</c> in no namespace; SVG's is <c>href</c> in the XLink namespace, and only
-    /// its qualified name is the same.</param>
-    private readonly record struct AttributeFilter(string Name, string? Operator, string? Value, bool? CaseInsensitive, bool InNoNamespace);
-    /// <param name="Name">The name of the pseudo-class, unescaped.</param>
-    /// <param name="WrittenName">The name as the selector spells it.</param>
-    private readonly record struct Pseudo(string Name, string WrittenName, string? Argument, int Start, int Length);
+    private readonly record struct AttributeFilter(string Name, string? Operator, string? Value, bool? CaseInsensitive);
+    private readonly record struct Pseudo(string Name, string? Argument, int Start, int Length);
 
-    // An escape, as CssSyntax.IsValidEscape and ConsumeEscape read it. The group is atomic because an
-    // escape is only ever taken whole: `\abcdef1` can also be split seven ways, and a selector that did
-    // not match was tried with every split of every escape. Nine of them took eight seconds.
-    private const string EscapePattern = @"\\(?>[0-9a-fA-F]{1,6}\s?|[^\n\r\f])";
+    // CSS Syntax §4.3.7: up to six hex digits and the space that ends them, or any one character.
+    private const string EscapePattern = @"\\(?:[0-9a-fA-F]{1,6}\s?|[\s\S])";
 
-    // An attribute selector, or an escape outside one: the brackets of `.w-\[10px\]` are part of the
-    // class, and matching an escape is how the search gets past them. A value is a string or an
-    // identifier, either of which may hold escapes: `[class=second\ two]` is the value "second two",
-    // as Acid2's second line of face needs. So may the name, as in `[wire\:loading]`.
-    [GeneratedRegex(EscapePattern + @"|\[\s*(?<name>(?:[^\s~|^$*=\]\\]|" + EscapePattern + @")+)\s*(?:(?<op>[~|^$*]?=)\s*(?<value>(?:'(?:[^'\\]|\\[\s\S])*'|""(?:[^""\\]|\\[\s\S])*""|(?:[^\]\s\\'""]|" + EscapePattern + @")+))(?:\s+(?<flag>[iIsS]))?)?\s*\]", RegexOptions.Compiled)]
+    // An escape outside an attribute selector is matched too, first, so that its bracket opens none.
+    //
+    // A name may hold escapes (`[x-on\:click]`), and so may a value, which is a string or an identifier:
+    // `[class=second\ two]` is the value "second two", as Acid2's second line of face needs. Both runs are
+    // atomic, `(?>…)`. `\31` can be split in three ways, and going back over n of them to try each took
+    // time in 3^n for a selector that does not close.
+    [GeneratedRegex(
+        @"(?<escape>" + EscapePattern + @")|" +
+        @"\[\s*(?<name>(?>(?:[^\s~|^$*=\]\\]|" + EscapePattern + @")+))\s*" +
+        @"(?:(?<op>[~|^$*]?=)\s*" +
+        @"(?<value>'(?:[^'\\]|\\[\s\S])*'|""(?:[^""\\]|\\[\s\S])*""|(?>(?:[^\]\s\\'""]|" + EscapePattern + @")+))" +
+        @"(?:\s+(?<flag>[iIsS]))?)?\s*\]", RegexOptions.Compiled)]
     private static partial Regex AttributeRegex();
 }

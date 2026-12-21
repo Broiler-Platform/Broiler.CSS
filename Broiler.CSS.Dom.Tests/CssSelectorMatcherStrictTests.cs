@@ -152,6 +152,26 @@ public sealed class CssSelectorMatcherStrictTests
     }
 
     /// <summary>
+    /// The same holds within the subject compound: its type, id, classes and attributes are tested
+    /// before its pseudo-classes, so an element that fails one of those is a fact too, whether the
+    /// rest was modelled or not. The pseudo-class used to be tested first and cost the answer.
+    /// </summary>
+    [Theory]
+    [InlineData("div:read-only")]
+    [InlineData(":read-only#featured")]
+    [InlineData(".item:read-only")]
+    [InlineData("[data-state]:-webkit-autofill")]
+    [InlineData(":is(div:read-only, p:read-only)")]
+    public void A_Compound_That_Fails_Without_Its_Pseudo_Class_Has_A_Strict_Answer(string selector)
+    {
+        var (matcher, div, span) = CreateTree();
+
+        Assert.True(matcher.TryMatch(span, selector, out var matches));
+        Assert.False(matches);
+        Assert.False(matcher.TryMatch(div, selector, out _));
+    }
+
+    /// <summary>
     /// Nor does leniency a logical combinator short-circuited past: <c>:is()</c> stops at its
     /// first hit, so the unmodelled branch behind it never decides anything.
     /// </summary>
