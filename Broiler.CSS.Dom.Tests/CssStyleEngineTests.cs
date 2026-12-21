@@ -1678,6 +1678,71 @@ public sealed class CssStyleEngineTests
         Assert.Equal("green", EngineWith(css).GetComputedStyle(link, null, "::before").GetPropertyValue("color"));
     }
 
+    // <a class="btn x" title="::x" part="label">
+    private static DomElement LinkTitledWithTwoColons()
+    {
+        var (document, _, body) = NewDocument();
+        var link = document.CreateElement("a");
+        link.ClassName = "btn x";
+        link.SetAttribute("title", "::x");
+        link.SetAttribute("part", "label");
+        body.AppendChild(link);
+        return link;
+    }
+
+    // Two colons in an argument or a value do not make a rule one for a pseudo-element. Taken for that, it
+    // was skipped for the element, and so was every rule nested in a list that names a pseudo-element: the
+    // first of these is desugared to `:is(.btn, .btn::before).x`.
+    [Theory]
+    [InlineData(".btn, .btn::before { &.x { color: green; } }")]
+    [InlineData("a:is(::before, a) { color: green; }")]
+    [InlineData("a[title=\"::x\"] { color: green; }")]
+    [InlineData("a:not([title='::y'], :is(::before)) { color: green; }")]
+    [InlineData("body:where(::after, body) > a { color: green; }")]
+    public void Two_Colons_In_An_Argument_Or_A_Value_Do_Not_Cost_The_Element_Its_Rule(string css) =>
+        Assert.Equal("green", EngineWith(css).GetComputedStyle(LinkTitledWithTwoColons()).GetPropertyValue("color"));
+
+    // The selector's own pseudo-element does, and its rule still leaves the element alone.
+    [Theory]
+    [InlineData("a::before")]
+    [InlineData("a:before")]
+    [InlineData("::selection")]
+    [InlineData("a::before:hover")]
+    [InlineData("a::before:is(::after, a)")]
+    [InlineData("body::before a")]
+    [InlineData("a[title=\"::x\"]::before")]
+    [InlineData("a[title=\"::x\"]:before")]
+    [InlineData("a:is(::before, a)::marker")]
+    [InlineData("a:is(::before, a):first-line")]
+    public void A_Rule_For_A_Pseudo_Element_Does_Not_Style_The_Element(string selector)
+    {
+        var engine = EngineWith("a { color: green; } " + selector + " { color: red; }");
+
+        Assert.Equal("green", engine.GetComputedStyle(LinkTitledWithTwoColons()).GetPropertyValue("color"));
+    }
+
+    // What a ::before query takes. The last `::` of the text used to be taken for the selector's own, which
+    // lost a one-colon `:before` behind two colons in an argument or a value. Where the selector itself
+    // names two pseudo-elements, the last still decides: `::part(label)::before` is a rule for ::before.
+    [Theory]
+    [InlineData("a[title=\"::x\"]:before { color: green; }", true)]
+    [InlineData("a:is(::before, a):before { color: green; }", true)]
+    [InlineData(".btn, .btn::after { &:before { color: green; } }", true)]
+    [InlineData("a[title=\"::x\"]::before { color: green; }", true)]
+    [InlineData("::part(label)::before { color: green; }", true)]
+    [InlineData("a:is(::before, a) { color: green; }", false)]
+    [InlineData("a:not([title=\"::before\"]) { color: green; }", false)]
+    [InlineData("a::before:hover { color: green; }", false)]
+    [InlineData("a::marker:before { color: green; }", false)]
+    [InlineData(".btn, .btn::before { &:after { color: green; } }", false)]
+    public void Only_What_A_Selector_Ends_In_Is_Its_Pseudo_Element(string css, bool styled)
+    {
+        var before = EngineWith("a::before { color: blue; } " + css)
+            .GetComputedStyle(LinkTitledWithTwoColons(), null, "::before");
+
+        Assert.Equal(styled ? "green" : "blue", before.GetPropertyValue("color"));
+    }
+
     // Acid2's second line of face. `[class=second\ two]` is the value "second two"; the same
     // selector without the backslash is invalid and its rule is dropped.
     [Fact]

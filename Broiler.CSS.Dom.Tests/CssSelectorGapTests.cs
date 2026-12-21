@@ -25,6 +25,7 @@ public sealed class CssSelectorGapTests
     [InlineData("p::before, p:after, li::marker, ::selection, dialog::backdrop")]
     [InlineData("a:any-link:has(> img)")]
     [InlineData("input:placeholder-shown + label")]
+    [InlineData("a[title=\"::x\"], a[title='::x']:before")]
     public void A_Modeled_Selector_Has_No_Gaps(string selector) => Assert.Empty(Gaps(selector));
 
     [Theory]
@@ -42,16 +43,24 @@ public sealed class CssSelectorGapTests
     [InlineData("input::placeholder", "UnstyledPseudoElement ::placeholder")]
     [InlineData("::-webkit-scrollbar-thumb", "UnstyledPseudoElement ::-webkit-scrollbar-thumb")]
     [InlineData("p::before:hover", "UnstyledPseudoElement ::before:hover")]
+    [InlineData("p::before:not([title=\"::x\"])", "UnstyledPseudoElement ::before:not([title=\"::x\"])")]
+    [InlineData(":is(.btn, .btn::before).x", "UnstyledPseudoElement ::before")]
+    [InlineData("a:is([title=\"::x\"], :bogus)", "Invalid :bogus")]
     public void A_Gap_Is_Named_With_How_The_Cascade_Answers(string selector, string gap) =>
         Assert.Equal([gap], Gaps(selector));
 
-    /// <summary>What precedes the pseudo-element is a function left open, <c>a:not(</c>, and reading that threw.</summary>
+    /// <summary>Cut at the pseudo-element, these were a function left open, <c>a:not(</c>, and reading that threw.</summary>
     [Theory]
     [InlineData("a:not(::after)")]
     [InlineData("a:is(::before)")]
     [InlineData("a:has(::before)")]
     public void A_Pseudo_Element_In_An_Argument_Is_Unstyled(string selector) =>
         Assert.Equal(CssSelectorGapKind.UnstyledPseudoElement, Assert.Single(CssSelectorMatcher.DescribeGaps(selector)).Kind);
+
+    /// <summary>The cascade takes a selector that names two pseudo-elements for a rule for the last.</summary>
+    [Fact]
+    public void Of_Two_Pseudo_Elements_The_Last_Is_Judged() =>
+        Assert.Contains("UnstyledPseudoElement ::placeholder", Gaps("::part(label)::placeholder"));
 
     [Fact]
     public void Selector_Arguments_Are_Looked_Into_In_Source_Order()

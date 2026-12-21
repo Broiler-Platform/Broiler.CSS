@@ -1561,38 +1561,44 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
         return _matcher.Matches(element, baseSelector);
     }
 
+    /// <summary>
+    /// Whether <paramref name="selector"/> is for a pseudo-element, so that its rule does not style the
+    /// element itself.
+    /// </summary>
+    /// <remarks>
+    /// A <c>::</c> in an argument or a value does not make it one. It used to, which lost the rules of
+    /// <c>a[title="::x"]</c> and of everything nested in a list that names a pseudo-element:
+    /// <c>.btn, .btn::before { &amp;.x { … } }</c> is desugared to <c>:is(.btn, .btn::before).x</c>.
+    /// </remarks>
     private static bool ContainsPseudoElementSelector(string selector)
     {
-        if (selector.Contains("::"))
-            return true;
-
         return selector.EndsWith(":before", StringComparison.OrdinalIgnoreCase)
             || selector.EndsWith(":after", StringComparison.OrdinalIgnoreCase)
             || selector.EndsWith(":first-line", StringComparison.OrdinalIgnoreCase)
-            || selector.EndsWith(":first-letter", StringComparison.OrdinalIgnoreCase);
+            || selector.EndsWith(":first-letter", StringComparison.OrdinalIgnoreCase)
+            // Asked last: it has to read the selector, and most that have a `::` end in one of these.
+            || CssSelectorMatcher.PseudoElementStart(selector) >= 0;
     }
 
     private static bool TryStripPseudoElementSelector(string selector, string pseudoElement, out string baseSelector)
     {
         baseSelector = selector;
-        var normalized = pseudoElement[2..];
-        var doubleColonIndex = selector.LastIndexOf("::", StringComparison.Ordinal);
-        if (doubleColonIndex >= 0)
+        // Ending the selector, it is not in an argument or a value: those would still have to be closed.
+        if (selector.EndsWith(pseudoElement, StringComparison.OrdinalIgnoreCase))
         {
-            var suffix = selector[doubleColonIndex..];
-            if (!suffix.Equals(pseudoElement, StringComparison.OrdinalIgnoreCase))
-                return false;
-
             // A bare pseudo-element selector (e.g. `::backdrop`) has an empty base
             // and is equivalent to `*::backdrop`: it targets the pseudo-element of
             // any originating element. Match it as the universal selector rather
             // than rejecting it (which dropped author `::backdrop { … }` rules).
-            baseSelector = OriginatingSelector(selector[..doubleColonIndex]);
+            baseSelector = OriginatingSelector(selector[..^pseudoElement.Length]);
             return true;
         }
 
-        var singleColonSuffix = ":" + normalized;
-        if (!selector.EndsWith(singleColonSuffix, StringComparison.OrdinalIgnoreCase))
+        // The one-colon spelling, of a selector that names no other pseudo-element. A `::` in an argument
+        // or a value is not one: `a[title="::x"]:before` is for ::before.
+        var singleColonSuffix = pseudoElement[1..];
+        if (!selector.EndsWith(singleColonSuffix, StringComparison.OrdinalIgnoreCase)
+            || CssSelectorMatcher.PseudoElementStart(selector) >= 0)
             return false;
 
         baseSelector = OriginatingSelector(selector[..^singleColonSuffix.Length]);

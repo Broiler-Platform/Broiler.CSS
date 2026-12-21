@@ -43,7 +43,8 @@ public enum CssSelectorGapKind
     /// <summary>
     /// A pseudo-element the cascade does not style (<c>::placeholder</c>, <c>::-webkit-scrollbar</c>,
     /// <c>::part()</c>, or a supported one followed by more, such as <c>::before:hover</c>): its rule
-    /// reaches nothing.
+    /// reaches nothing. One in the list of an <c>:is()</c> or <c>:where()</c> only takes its own selector
+    /// out of the list, as in a browser: <c>:is(.btn, .btn::before)</c> matches <c>.btn</c>.
     /// </summary>
     UnstyledPseudoElement,
 }
@@ -71,10 +72,11 @@ public sealed partial class CssSelectorMatcher
     /// The selector arguments of <c>:is()</c>, <c>:where()</c>, <c>:not()</c>, <c>:has()</c>,
     /// <c>:-webkit-any()</c> and the <c>of S</c> of the <c>:nth-*()</c> pseudo-classes are looked into.
     /// A pseudo-element is judged as the cascade judges it: by the text after the selector's last
-    /// <c>::</c>, which must be one <see cref="CssStyleEngine.NormalizePseudoElement"/> knows. The
-    /// legacy single-colon <c>:before</c>, <c>:after</c>, <c>:first-line</c> and <c>:first-letter</c>
-    /// are pseudo-elements the cascade styles. Parts the compound scanner skips without a pseudo-class
-    /// (a namespace prefix, an escaped type selector, the column combinator) are not reported.
+    /// <c>::</c> that is not in an argument or an attribute's value, which must be one
+    /// <see cref="CssStyleEngine.NormalizePseudoElement"/> knows. The legacy single-colon
+    /// <c>:before</c>, <c>:after</c>, <c>:first-line</c> and <c>:first-letter</c> are pseudo-elements
+    /// the cascade styles. Parts the compound scanner skips without a pseudo-class (a namespace prefix,
+    /// an escaped type selector, the column combinator) are not reported.
     /// </para>
     /// </remarks>
     public static IReadOnlyList<CssSelectorGap> DescribeGaps(string? selectorList)
@@ -95,7 +97,7 @@ public sealed partial class CssSelectorMatcher
         if (depth > 32)
             return;
 
-        var pseudoElement = selector.LastIndexOf("::", StringComparison.Ordinal);
+        var pseudoElement = PseudoElementStart(selector, last: true);
         var subject = pseudoElement >= 0 ? selector[..pseudoElement] : selector;
         foreach (var part in SplitParts(subject))
         {
