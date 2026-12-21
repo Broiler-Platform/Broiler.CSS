@@ -21,8 +21,6 @@ namespace Broiler.CSS.Dom;
 /// </remarks>
 public sealed partial class CssStyleEngine
 {
-    private enum ContainerFeatureRange { Exact, Min, Max }
-
     /// <summary>
     /// Evaluates an <c>@container</c> prelude for (<paramref name="element"/>,
     /// <paramref name="pseudoElement"/>): resolves the query container and tests the size condition
@@ -512,121 +510,48 @@ public sealed partial class CssStyleEngine
         if (f.Length == 0)
             return false;
 
+        string name;
+        List<(MediaFeatureRange Range, string Value)> bounds;
+
         // Plain / min- / max- colon form: `width: 200px`, `min-width: 200px`, `max-width: 200px`.
         var colon = f.IndexOf(':');
         if (colon >= 0)
         {
-            var name = f[..colon].Trim().ToLowerInvariant();
-            var range = ContainerFeatureRange.Exact;
+            name = f[..colon].Trim().ToLowerInvariant();
+            var prefix = MediaFeatureRange.Plain;
             if (name.StartsWith("min-", StringComparison.Ordinal))
             {
-                range = ContainerFeatureRange.Min;
+                prefix = MediaFeatureRange.Min;
                 name = name[4..];
             }
             else if (name.StartsWith("max-", StringComparison.Ordinal))
             {
-                range = ContainerFeatureRange.Max;
+                prefix = MediaFeatureRange.Max;
                 name = name[4..];
             }
 
-            var actual = AxisSize(name, inlineSize, blockSize);
-            var bound = ParseFeatureLength(f[(colon + 1)..]);
-            if (actual is null || bound is null)
-                return false;
-
-            return range switch
-            {
-                ContainerFeatureRange.Min => actual.Value >= bound.Value,
-                ContainerFeatureRange.Max => actual.Value <= bound.Value,
-                _ => Math.Abs(actual.Value - bound.Value) < 0.5,
-            };
+            bounds = [(prefix, f[(colon + 1)..])];
         }
-
         // Range form with comparison operators: `width > 1px`, `200px <= width`, `1px < width < 5px`.
-        if (f.IndexOfAny(['<', '>', '=']) >= 0)
-            return EvaluateRangeFeature(f, inlineSize, blockSize);
-
-        // Boolean form: `(width)` is true when the size is known and non-zero.
-        var boolActual = AxisSize(f.ToLowerInvariant(), inlineSize, blockSize);
-        return boolActual is > 0;
-    }
-
-    private static bool EvaluateRangeFeature(string f, double? inlineSize, double? blockSize)
-    {
-        var (operands, ops) = SplitRange(f);
-
-        if (ops.Count == 1)
+        else if (!TryParseRangeCondition(f, out name, out bounds))
         {
-            var left = operands[0].Trim();
-            var right = operands[1].Trim();
-            var leftAxis = AxisSize(left.ToLowerInvariant(), inlineSize, blockSize);
-            var rightAxis = AxisSize(right.ToLowerInvariant(), inlineSize, blockSize);
+            // Boolean form: `(width)` is true when the size is known and non-zero.
+            return AxisSize(f.ToLowerInvariant(), inlineSize, blockSize) is > 0;
+        }
 
-            if (leftAxis is not null && rightAxis is null)
-            {
-                var bound = ParseFeatureLength(right);
-                return bound is not null && Compare(leftAxis.Value, ops[0], bound.Value);
-            }
-            if (rightAxis is not null && leftAxis is null)
-            {
-                var bound = ParseFeatureLength(left);
-                return bound is not null && Compare(bound.Value, ops[0], rightAxis.Value);
-            }
+        // A malformed range has no bounds.
+        if (bounds.Count == 0 || AxisSize(name, inlineSize, blockSize) is not { } actual)
             return false;
-        }
 
-        if (ops.Count == 2)
+        foreach (var (range, value) in bounds)
         {
-            // `<value> <op> <name> <op> <value>`
-            var low = ParseFeatureLength(operands[0]);
-            var actual = AxisSize(operands[1].Trim().ToLowerInvariant(), inlineSize, blockSize);
-            var high = ParseFeatureLength(operands[2]);
-            if (low is null || actual is null || high is null)
+            if (ParseFeatureLength(value) is not { } bound ||
+                CompareBound(actual, bound, range, equalityEpsilon: 0.5) != MediaMatch.Match)
                 return false;
-            return Compare(low.Value, ops[0], actual.Value) && Compare(actual.Value, ops[1], high.Value);
         }
 
-        return false;
+        return true;
     }
-
-    private static (List<string> Operands, List<string> Ops) SplitRange(string f)
-    {
-        var operands = new List<string>();
-        var ops = new List<string>();
-        var current = new StringBuilder();
-        for (var i = 0; i < f.Length; i++)
-        {
-            var c = f[i];
-            if (c is '<' or '>' or '=')
-            {
-                operands.Add(current.ToString());
-                current.Clear();
-                var op = c.ToString();
-                if (c is '<' or '>' && i + 1 < f.Length && f[i + 1] == '=')
-                {
-                    op += "=";
-                    i++;
-                }
-                ops.Add(op);
-            }
-            else
-            {
-                current.Append(c);
-            }
-        }
-        operands.Add(current.ToString());
-        return (operands, ops);
-    }
-
-    private static bool Compare(double a, string op, double b) => op switch
-    {
-        "<" => a < b,
-        "<=" => a <= b,
-        ">" => a > b,
-        ">=" => a >= b,
-        "=" => Math.Abs(a - b) < 0.5,
-        _ => false,
-    };
 
     private static double? AxisSize(string name, double? inlineSize, double? blockSize) => name switch
     {

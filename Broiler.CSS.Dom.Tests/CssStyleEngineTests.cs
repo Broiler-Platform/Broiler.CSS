@@ -195,6 +195,9 @@ public sealed class CssStyleEngineTests
     [InlineData("(800px < width)", 800, 600, false)]
     [InlineData("(800px <= width)", 800, 600, true)]
     [InlineData("(1000px > width)", 800, 600, true)]
+    // A negative length is a value, not the feature's name.
+    [InlineData("(-5px < width)", 800, 600, true)]
+    [InlineData("(-5px > width)", 800, 600, false)]
     // Two-sided form.
     [InlineData("(400px < width < 1000px)", 800, 600, true)]
     [InlineData("(800px < width < 1000px)", 800, 600, false)]
@@ -238,6 +241,8 @@ public sealed class CssStyleEngineTests
     [InlineData("(5px < 10px)")]
     [InlineData("(1px < width < 2px < 3px)")]
     [InlineData("(orientation > landscape)")]
+    [InlineData("-5px")]
+    [InlineData("not -5px")]
     public void MatchesMediaQuery_Malformed_Range_Never_Matches(string query) =>
         Assert.False(CssStyleEngine.MatchesMediaQuery(query, new CssEnvironment(800, 600)));
 
@@ -580,6 +585,19 @@ public sealed class CssStyleEngineTests
             }
 
             return state;
+        }
+    }
+
+    /// <summary>Counts how often a rule's :hover is tested against one element.</summary>
+    private sealed class CountingUserActionState(DomElement counted) : ICssSelectorStateProvider
+    {
+        public int Questions { get; private set; }
+
+        public CssUserActionState GetUserActionState(DomElement element)
+        {
+            if (ReferenceEquals(element, counted))
+                Questions++;
+            return CssUserActionState.None;
         }
     }
 
@@ -1008,6 +1026,75 @@ public sealed class CssStyleEngineTests
         Assert.Equal("green", engine.GetComputedStyle(div).GetPropertyValue("color"));
     }
 
+    // Every element had a map of its own, its parent's copied and resolved again, though few elements
+    // declare a custom property: the variables a page keeps on :root were copied for each element.
+    [Fact]
+    public void Elements_That_Declare_No_Custom_Property_Share_Their_Parents()
+    {
+        var (_, _, body) = NewDocument();
+        var own = body.OwnerDocument.CreateElement("div");
+        own.ClassName = "own";
+        var inside = body.OwnerDocument.CreateElement("div");
+        var beside = body.OwnerDocument.CreateElement("div");
+        body.AppendChild(own);
+        own.AppendChild(inside);
+        body.AppendChild(beside);
+
+        var engine = EngineWith(
+            "html { --a: red; --b: blue; } .own { --a: green; } div { color: var(--a); background-color: var(--b); }");
+
+        foreach (var (element, color) in new[] { (own, "green"), (inside, "green"), (beside, "red") })
+        {
+            Assert.Equal(color, engine.GetCascadedStyle(element)["color"]);
+            Assert.Equal("blue", engine.GetCascadedStyle(element)["background-color"]);
+        }
+
+        // The root's, which body and the second div share, and .own's, which the div inside it shares.
+        Assert.Equal(2, engine.DistinctCustomPropertyMapCount);
+    }
+
+    [Fact]
+    public void A_Pseudo_Elements_Own_Custom_Properties_Cover_Its_Elements()
+    {
+        var (_, _, body) = NewDocument();
+        var div = body.OwnerDocument.CreateElement("div");
+        body.AppendChild(div);
+
+        var engine = EngineWith(
+            "div { --a: red; color: var(--a); } " +
+            "div::before { --a: green; color: var(--a); } div::after { color: var(--a); }");
+
+        Assert.Equal("green", engine.GetCascadedStyle(div, "::before")["color"]);
+        Assert.Equal("green", engine.GetComputedStyle(div, pseudoElement: "::before").GetPropertyValue("--a"));
+        Assert.Equal("red", engine.GetCascadedStyle(div, "::after")["color"]);
+        Assert.Equal("red", engine.GetCascadedStyle(div)["--a"]);
+    }
+
+    // A style's custom properties come from the cascade with inline style, the renderer's other
+    // properties from the one without it. For an element without inline style, and for a pseudo-element,
+    // the two are one cascade, but the rules were matched for each.
+    [Theory]
+    [InlineData(null, null, 1)]
+    [InlineData("", null, 1)]
+    [InlineData("width: 1px", null, 2)]
+    [InlineData("width: 1px", "::before", 1)]
+    public void Rules_Are_Matched_Once_Where_Inline_Style_Adds_Nothing(string? style, string? pseudoElement, int expected)
+    {
+        var (_, _, body) = NewDocument();
+        var div = body.OwnerDocument.CreateElement("div");
+        if (style is not null)
+            div.SetAttribute("style", style);
+        body.AppendChild(div);
+
+        var state = new CountingUserActionState(div);
+        var engine = EngineWith($"div:hover{pseudoElement} {{ color: red; }}", state);
+        engine.GetCascadedStyle(div, pseudoElement);
+        engine.GetCascadedStyle(div, pseudoElement, includeInlineStyle: true);
+        engine.GetComputedStyle(div, pseudoElement: pseudoElement);
+
+        Assert.Equal(expected, state.Questions);
+    }
+
     [Fact]
     public void Media_Query_Applies_Only_When_Environment_Matches()
     {
@@ -1195,6 +1282,84 @@ public sealed class CssStyleEngineTests
 
         // Non-inheriting registered property resets to its registered initial value.
         Assert.Equal("2px", style.GetPropertyValue("--g"));
+    }
+
+    /// <summary>
+    /// The CSS-wide keywords on a custom property, unregistered and registered either way, whose parent
+    /// declares <c>--a: 2px</c>. An empty expectation is a property that is not there: an unregistered
+    /// one has no initial value.
+    /// </summary>
+    [Theory]
+    [InlineData("", "inherit", "2px")]
+    [InlineData("", "initial", "")]
+    [InlineData("", "unset", "2px")]
+    [InlineData("", "revert", "2px")]
+    [InlineData("", "revert-layer", "2px")]
+    [InlineData("", "Initial", "")]
+    [InlineData("true", "inherit", "2px")]
+    [InlineData("true", "initial", "1px")]
+    [InlineData("true", "unset", "2px")]
+    [InlineData("true", "revert", "2px")]
+    [InlineData("false", "inherit", "2px")]
+    [InlineData("false", "initial", "1px")]
+    [InlineData("false", "unset", "1px")]
+    [InlineData("false", "revert", "1px")]
+    [InlineData("false", "revert-layer", "1px")]
+    public void Css_Wide_Keywords_Apply_To_Custom_Properties(string registeredInherits, string keyword, string expected)
+    {
+        var (_, _, body) = NewDocument();
+        var div = body.OwnerDocument.CreateElement("div");
+        body.AppendChild(div);
+
+        var registration = registeredInherits.Length == 0
+            ? ""
+            : $"@property --a {{ syntax: \"<length>\"; inherits: {registeredInherits}; initial-value: 1px; }}";
+        var engine = EngineWith($"{registration} body {{ --a: 2px; }} div {{ --a: {keyword}; }}");
+
+        Assert.Equal(expected, engine.GetComputedStyle(div).GetPropertyValue("--a"));
+    }
+
+    [Fact]
+    public void GetCascadedDeclaredValues_Returns_A_Copy_Of_The_Memo()
+    {
+        var (_, _, body) = NewDocument();
+        var engine = EngineWith("body { color: green; }");
+
+        var owned = Assert.IsAssignableFrom<IDictionary<string, string>>(engine.GetCascadedDeclaredValues(body));
+        owned["color"] = "tampered";
+
+        Assert.Equal("green", engine.GetCascadedDeclaredValues(body)["color"]);
+        Assert.Equal("green", engine.GetCascadedStyle(body)["color"]);
+    }
+
+    // The map a style is computed in grew from empty, one doubling after another, and four steps each
+    // listed all its names to look for the few they change: with the page's variables in it, most of
+    // what styling an element allocated.
+    [Fact]
+    public void A_Style_Allocates_Its_Map_Once()
+    {
+        const int variables = 500;
+        var (_, _, body) = NewDocument();
+        var first = body.OwnerDocument.CreateElement("div");
+        var second = body.OwnerDocument.CreateElement("div");
+        body.AppendChild(first);
+        body.AppendChild(second);
+
+        var engine = EngineWith(
+            $"html {{ {string.Concat(Enumerable.Range(0, variables).Select(index => $"--v{index}: {index}px;"))} }} div {{ color: red; }}");
+        var style = engine.GetCascadedStyle(first);
+        Assert.Equal(variables + 1, style.Count);
+
+        var before = GC.GetAllocatedBytesForCurrentThread();
+        var map = new Dictionary<string, string>(style.Count, StringComparer.OrdinalIgnoreCase);
+        var oneMap = GC.GetAllocatedBytesForCurrentThread() - before;
+        GC.KeepAlive(map);
+
+        before = GC.GetAllocatedBytesForCurrentThread();
+        engine.GetCascadedStyle(second);
+        var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+
+        Assert.InRange(allocated, oneMap, 2 * oneMap);
     }
 
     [Fact]
@@ -1497,6 +1662,39 @@ public sealed class CssStyleEngineTests
         Assert.Equal("green", cascaded["color"]);
     }
 
+    // The renderer inherits by itself, so its cascade needs the parent's computed style only where a
+    // declaration refers to it. It computed the parent's style, and with it every ancestor's, for each
+    // element it was asked about.
+    [Theory]
+    [InlineData("color: red", "color", "red", 0)]
+    [InlineData("color: initial", "color", "rgb(0, 0, 0)", 0)]
+    [InlineData("color: inherit", "color", "green", 3)]
+    [InlineData("color: unset", "color", "green", 3)]
+    [InlineData("color: UnSet", "color", "green", 3)]
+    [InlineData("color: revert", "color", "green", 3)]
+    [InlineData("width: unset", "width", "auto", 0)]
+    [InlineData("font: inherit", "font-size", "20px", 3)]
+    [InlineData("font-weight: bold", "font-weight", "700", 0)]
+    [InlineData("font-weight: bolder", "font-weight", "900", 3)]
+    [InlineData("font-weight: lighter", "font-weight", "400", 3)]
+    public void GetCascadedStyle_Computes_Ancestors_Only_Where_A_Declaration_Refers_To_Them(
+        string declaration, string property, string expected, int computedStyles)
+    {
+        var (_, _, body) = NewDocument();
+        var parent = body.OwnerDocument.CreateElement("div");
+        parent.Id = "p";
+        var child = body.OwnerDocument.CreateElement("div");
+        child.Id = "c";
+        body.AppendChild(parent);
+        parent.AppendChild(child);
+
+        var engine = EngineWith($"#p {{ color: green; font-weight: 700; font-size: 20px; }} #c {{ {declaration}; }}");
+
+        Assert.Equal(expected, engine.GetCascadedStyle(child)[property]);
+        // html, body and the parent, or none of them.
+        Assert.Equal(computedStyles, engine.MemoizedComputedStyleCount);
+    }
+
     // ---- `inherit` takes the parent's computed value ------------------------
 
     // Acid3's score: `* { font: inherit }` and `#result { font-size: 5em }` over a 20px root. The
@@ -1741,6 +1939,33 @@ public sealed class CssStyleEngineTests
             .GetComputedStyle(LinkTitledWithTwoColons(), null, "::before");
 
         Assert.Equal(styled ? "green" : "blue", before.GetPropertyValue("color"));
+    }
+
+    // An escaped colon is part of the name it is in and starts no pseudo-element: `.x\:before` is the
+    // class "x:before", and `#\:r1\::before` the id ":r1:", as React makes them, and a one-colon :before.
+    // The first styled the ::before of every .x, and never the element it names.
+    [Theory]
+    [InlineData(@".x\:before", "class", "x:before", null, true)]
+    [InlineData(@".x\:before", "class", "x", "::before", false)]
+    [InlineData(@".x\:before:before", "class", "x:before", "::before", true)]
+    [InlineData(@".before\:block::before", "class", "before:block", "::before", true)]
+    [InlineData(@".before\:block::before", "class", "before:block", null, false)]
+    [InlineData(@"#\:r1\:", "id", ":r1:", null, true)]
+    [InlineData(@"#\:r1\::not(.x)", "id", ":r1:", null, true)]
+    [InlineData(@"#\:r1\::before", "id", ":r1:", "::before", true)]
+    [InlineData(@"#\:r1\::before", "id", ":r1:", null, false)]
+    [InlineData(@"#\:r1\:::before", "id", ":r1:", "::before", true)]
+    [InlineData(@"#\:r1\:::before", "id", ":r1:", null, false)]
+    public void An_Escaped_Colon_Starts_No_Pseudo_Element(string selector, string attribute, string value, string? pseudoElement, bool applies)
+    {
+        var (document, _, body) = NewDocument();
+        var div = document.CreateElement("div");
+        div.SetAttribute(attribute, value);
+        body.AppendChild(div);
+
+        var engine = EngineWith(selector + " { color: green; }");
+
+        Assert.Equal(applies, engine.GetCascadedDeclaredValues(div, pseudoElement).ContainsKey("color"));
     }
 
     // Acid2's second line of face. `[class=second\ two]` is the value "second two"; the same

@@ -62,6 +62,11 @@ public sealed class CssSelectorGapTests
     public void Of_Two_Pseudo_Elements_The_Last_Is_Judged() =>
         Assert.Contains("UnstyledPseudoElement ::placeholder", Gaps("::part(label)::placeholder"));
 
+    /// <summary>The escaped colon ends an id, so what follows is one colon and a pseudo-class.</summary>
+    [Fact]
+    public void An_Escaped_Colon_Starts_No_Pseudo_Element() =>
+        Assert.Equal(["Interactive :hover"], Gaps(@"#\:r1\::hover"));
+
     [Fact]
     public void Selector_Arguments_Are_Looked_Into_In_Source_Order()
     {
