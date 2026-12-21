@@ -279,6 +279,66 @@ public sealed class CssImportResolutionTests
         Assert.IsType<CssStyleRule>(resolved.Rules[0]);
     }
 
+    // CSS Cascade 5 §2: a named layer takes its place in the layer order whether its sheet loads or not.
+    [Theory]
+    [InlineData("\"\"", "", CssImportResolver.DefaultMaxDepth)]                                // no URL
+    [InlineData("\"sheet.css\"", "supports(hologram: on)", CssImportResolver.DefaultMaxDepth)] // not to be fetched
+    [InlineData("\"sheet.css\"", "", 0)]                                                      // too deep
+    [InlineData("\"page.css\"", "", CssImportResolver.DefaultMaxDepth)]                        // imports itself
+    [InlineData("\"missing.css\"", "", CssImportResolver.DefaultMaxDepth)]                     // not available
+    public void Import_Without_Its_Sheet_Declares_A_Named_Layer_And_Nothing_Else(string url, string supports, int maxDepth)
+    {
+        var loader = new MockLoader()
+            .Add("sheet.css", "div { color: red; }")
+            .Add("page.css", "div { color: red; }");
+
+        var statement = Assert.IsType<CssAtRule>(Assert.Single(Resolve("layer(theme)")));
+        Assert.Equal("layer", statement.Name);
+        Assert.Equal("theme", statement.Prelude);
+        Assert.False(statement.HasBlock);
+
+        Assert.Empty(Resolve("layer"));
+        Assert.Empty(Resolve(""));
+
+        IReadOnlyList<CssRule> Resolve(string layer) => CssImportResolver.ResolveImports(
+            new CssParser().ParseStyleSheet($"@import {url} {layer} {supports} screen;"), loader, "page.css", maxDepth).Rules;
+    }
+
+    [Fact]
+    public void Same_Sheet_Can_Be_Imported_Twice()
+    {
+        var loader = new MockLoader()
+            .Add("shared.css", "div { color: red; }");
+
+        var sheet = new CssParser().ParseStyleSheet("@import 'shared.css'; @import 'shared.css' layer(theme);");
+
+        // The second import is not a cycle: the first has been resolved by then.
+        var resolved = CssImportResolver.ResolveImports(sheet, loader);
+
+        Assert.Equal(2, loader.Requests.Count);
+        Assert.Collection(resolved.Rules,
+            static rule => Assert.IsType<CssStyleRule>(rule),
+            static rule => Assert.Single(Assert.IsType<CssAtRule>(rule).Rules));
+    }
+
+    [Fact]
+    public void Charset_Of_An_Imported_Sheet_Is_Left_Out()
+    {
+        var loader = new MockLoader()
+            .Add("outer.css", "@charset \"utf-8\"; @import 'inner.css'; div { color: red; }")
+            .Add("inner.css", "@charset \"utf-8\"; div { color: blue; }");
+
+        var sheet = new CssParser().ParseStyleSheet("@charset \"utf-8\"; @import 'outer.css';");
+
+        var resolved = CssImportResolver.ResolveImports(sheet, loader);
+
+        // The importing sheet keeps its own.
+        Assert.Collection(resolved.Rules,
+            static rule => Assert.Equal("charset", Assert.IsType<CssAtRule>(rule).Name),
+            static rule => Assert.IsType<CssStyleRule>(rule),
+            static rule => Assert.IsType<CssStyleRule>(rule));
+    }
+
     [Fact]
     public void Direct_Self_Cycle_Is_Prevented()
     {
