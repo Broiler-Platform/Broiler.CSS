@@ -57,6 +57,7 @@ public sealed class CssSelectorGapTests
     [InlineData(":is(.btn, .btn::before).x > b", "::before")]
     [InlineData("a:is(::marker, a)::before", "::marker")]
     [InlineData("a::part(y)::before", "::part(y)::before")]
+    [InlineData("a:is(:before, a):after", ":before")]
     public void A_Pseudo_Element_In_An_Argument_Is_Unstyled(string selector, string text) =>
         Assert.Equal(["UnstyledPseudoElement " + text], Gaps(selector));
 

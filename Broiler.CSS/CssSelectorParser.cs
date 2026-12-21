@@ -25,7 +25,42 @@ public static class CssSelectorParser
     /// </summary>
     private static CssSpecificity CalculateForgivingSpecificity(string? argument) =>
         CalculateMaximumSpecificity(CssSyntax.SplitTopLevel(argument ?? string.Empty, ',')
-            .Where(static selector => PseudoElementStart(selector, 0, selector.Length) < 0));
+            .Where(static selector => !NamesPseudoElement(selector)));
+
+    /// <summary>
+    /// Whether <paramref name="selector"/> names a pseudo-element, in either spelling. One in the argument
+    /// of a pseudo-class makes the selector as invalid as one of its own, except in a list that is
+    /// forgiving itself.
+    /// </summary>
+    private static bool NamesPseudoElement(string selector)
+    {
+        for (var index = 0; index < selector.Length;)
+        {
+            if (selector[index] != ':')
+            {
+                // Step into an argument; pass over a string, a bracketed group and an escape.
+                index = selector[index] == '(' ? index + 1 : SkipCompoundUnit(selector, index);
+                continue;
+            }
+
+            var nameStart = index + 1;
+            if (nameStart < selector.Length && selector[nameStart] == ':')
+                return true;
+
+            index = ConsumeName(selector, nameStart);
+            var name = selector[nameStart..index].ToLowerInvariant();
+            if (IsOneColonPseudoElement(name))
+                return true;
+            if (name is "is" or "where" or "-webkit-any" && index < selector.Length && selector[index] == '(')
+                index = SkipCompoundUnit(selector, index);
+        }
+
+        return false;
+    }
+
+    /// <summary>Whether <paramref name="name"/>, in lower case, is a pseudo-element that may be written with one colon.</summary>
+    private static bool IsOneColonPseudoElement(string name) =>
+        name is "before" or "after" or "first-line" or "first-letter";
 
     private static CssSpecificity CalculateMaximumSpecificity(IEnumerable<string> selectors)
     {
@@ -100,7 +135,7 @@ public static class CssSelectorParser
                         index = close < 0 ? compound.Length : close + 1;
                     }
 
-                    if (pseudoElement || name is "before" or "after" or "first-line" or "first-letter")
+                    if (pseudoElement || IsOneColonPseudoElement(name))
                     {
                         types++;
                     }

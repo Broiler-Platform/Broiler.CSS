@@ -1884,6 +1884,7 @@ public sealed class CssStyleEngineTests
     [InlineData("a:not(:is(::before)) { color: green; }", null)]
     [InlineData("a[title=\"::x\"] { color: green; }", null)]
     [InlineData(".btn, .btn::before { &.x { color: green; } }", null)]
+    [InlineData(".btn:before, .btn { &.x { color: green; } }", null)]
     [InlineData("body, body::before { a { color: green; } }", null)]
     [InlineData("a:is(a, ::after):before { color: green; }", "::before")]
     [InlineData("a[title=\"::x\"]:before { color: green; }", "::before")]
@@ -1908,6 +1909,10 @@ public sealed class CssStyleEngineTests
     [InlineData("::selection")]
     [InlineData("a::part(y)::before", "::before")]
     [InlineData("a::before::marker", "::marker")]
+    [InlineData("a:is(:before, ::after)")]
+    [InlineData("a:not(:before, ::after)")]
+    [InlineData(":host(::before)")]
+    [InlineData(":is(a::before, a:after)")]
     public void A_Rule_For_A_Pseudo_Element_Styles_Nothing_Else(string selector, string? pseudoElement = null)
     {
         var (document, _, body) = NewDocument();
@@ -1922,6 +1927,7 @@ public sealed class CssStyleEngineTests
     // What :is() drops has no specificity either, so the later of two otherwise equal rules wins.
     [Theory]
     [InlineData(".btn, .btn::before { &.x { color: red; } }")]
+    [InlineData(".btn, .btn:before { &.x { color: red; } }")]
     [InlineData("a:is(.btn, #id::before) { color: red; }")]
     public void A_Dropped_Argument_Does_Not_Make_Its_Rule_Win(string css)
     {
