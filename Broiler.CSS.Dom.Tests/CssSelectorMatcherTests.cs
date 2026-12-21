@@ -332,6 +332,133 @@ public sealed class CssSelectorMatcherTests
         Assert.False(matcher.Matches(intro, ":nth-child(1 of webkit, fast)"));
     }
 
+    // Each child-indexed pseudo-class against its definition, from either end, over siblings of several
+    // types with text and comments between them.
+    [Theory]
+    [InlineData("odd", 2, 1)]
+    [InlineData("EVEN", 2, 0)]
+    [InlineData("3", 0, 3)]
+    [InlineData("n", 1, 0)]
+    [InlineData("2n + 1", 2, 1)]
+    [InlineData("3n-1", 3, -1)]
+    [InlineData("-n+2", -1, 2)]
+    [InlineData("+n+4", 1, 4)]
+    [InlineData("0n+2", 0, 2)]
+    [InlineData("-2n+5", -2, 5)]
+    public void Child_Indexed_Pseudo_Classes_Follow_Their_Definitions(string argument, int a, int b)
+    {
+        var document = new DomDocument();
+        var parent = document.CreateElement("section");
+        document.AppendChild(parent);
+        foreach (var node in "text p div comment p p span text div p comment".Split(' '))
+        {
+            parent.AppendChild(node switch
+            {
+                "text" => document.CreateTextNode("x"),
+                "comment" => document.CreateComment("x"),
+                _ => document.CreateElement(node),
+            });
+        }
+
+        var matcher = new CssSelectorMatcher();
+        var siblings = parent.ChildElements.ToList();
+        Assert.Equal(7, siblings.Count);
+        foreach (var element in siblings)
+        {
+            Check(element, "child", siblings);
+            Check(element, "of-type", siblings.FindAll(sibling => sibling.LocalName == element.LocalName));
+        }
+
+        void Check(DomElement element, string suffix, List<DomElement> counted)
+        {
+            var position = counted.IndexOf(element) + 1;
+            var positionFromEnd = counted.Count - counted.IndexOf(element);
+            Assert.Equal(position == 1, matcher.Matches(element, $":first-{suffix}"));
+            Assert.Equal(positionFromEnd == 1, matcher.Matches(element, $":last-{suffix}"));
+            Assert.Equal(counted.Count == 1, matcher.Matches(element, $":only-{suffix}"));
+            Assert.Equal(IsListed(position), matcher.Matches(element, $":nth-{suffix}({argument})"));
+            Assert.Equal(IsListed(positionFromEnd), matcher.Matches(element, $":nth-last-{suffix}({argument})"));
+        }
+
+        bool IsListed(int position) => Enumerable.Range(0, 10).Any(n => a * n + b == position);
+    }
+
+    [Theory]
+    [InlineData(":nth-child(n-2147483647)", true)]
+    [InlineData(":nth-child(-n+2147483647)", true)]
+    [InlineData(":nth-child(-n-2147483647)", false)]    // threw an OverflowException
+    [InlineData(":nth-child(foo)", false)]
+    [InlineData(":nth-child()", false)]
+    [InlineData(":nth-child", false)]
+    public void Nth_Child_Answers_For_Any_Argument(string selector, bool expected) =>
+        Assert.Equal(expected, new CssSelectorMatcher().Matches(CreateTree().First, selector));
+
+    [Fact]
+    public void Subsequent_Sibling_Combinator_Looks_At_Every_Sibling_On_Its_Side()
+    {
+        var document = new DomDocument();
+        var parent = document.CreateElement("section");
+        document.AppendChild(parent);
+        var first = document.CreateElement("p");
+        first.ClassName = "first";
+        var middle = document.CreateElement("div");
+        var last = document.CreateElement("p");
+        last.ClassName = "last";
+        parent.AppendChild(document.CreateTextNode("x"));
+        parent.AppendChild(first);
+        parent.AppendChild(document.CreateTextNode("x"));
+        parent.AppendChild(middle);
+        parent.AppendChild(document.CreateComment("x"));
+        parent.AppendChild(last);
+        var matcher = new CssSelectorMatcher();
+
+        Assert.True(matcher.Matches(last, ".first ~ p"));
+        Assert.True(matcher.Matches(last, "div ~ p"));
+        Assert.True(matcher.Matches(last, ".first ~ div ~ p"));
+        Assert.False(matcher.Matches(last, "div ~ .first ~ p"));
+        Assert.False(matcher.Matches(last, ".last ~ p"));
+        Assert.False(matcher.Matches(first, "p ~ p"));
+        Assert.False(matcher.Matches(parent, "* ~ section"));
+
+        Assert.True(matcher.Matches(first, "p:has(~ .last)"));
+        Assert.True(matcher.Matches(first, "p:has(~ div ~ p)"));
+        Assert.False(matcher.Matches(first, "p:has(~ .first)"));
+        Assert.False(matcher.Matches(last, "p:has(~ *)"));
+    }
+
+    // Each of these listed all the siblings of the element it was tested on, some twice: styling a table
+    // of 1,000 rows listed them for every cell.
+    [Theory]
+    [InlineData(":first-child")]
+    [InlineData(":last-child")]
+    [InlineData(":only-child")]
+    [InlineData(":nth-child(odd)")]
+    [InlineData(":nth-last-child(odd)")]
+    [InlineData(":first-of-type")]
+    [InlineData(":last-of-type")]
+    [InlineData(":only-of-type")]
+    [InlineData(":nth-of-type(odd)")]
+    [InlineData(":nth-last-of-type(odd)")]
+    public void Child_Indexed_Pseudo_Classes_Do_Not_List_The_Siblings(string selector)
+    {
+        const int siblings = 4000;
+        var document = new DomDocument();
+        var list = document.CreateElement("ul");
+        document.AppendChild(list);
+        for (var index = 0; index < siblings; index++)
+            list.AppendChild(document.CreateElement("li"));
+        var middle = (DomElement)list.ChildNodes[siblings / 2];
+        var matcher = new CssSelectorMatcher();
+        matcher.Matches(middle, selector);
+
+        var before = GC.GetAllocatedBytesForCurrentThread();
+        matcher.Matches(middle, selector);
+        var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+
+        // A list of them takes 8 bytes for each.
+        Assert.InRange(allocated, 0, siblings);
+    }
+
     [Fact]
     public void Specificity_Is_Owned_By_The_Css_Kernel()
     {

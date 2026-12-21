@@ -101,9 +101,7 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
                     MatchesCompound(previous, compound, scope) &&
                     MatchBackwards(parts, index - 1, previous, scope);
             case '~':
-                for (var sibling = current.PreviousElementSibling;
-                     sibling is not null;
-                     sibling = sibling.PreviousElementSibling)
+                foreach (var sibling in SiblingsBefore(current, fromEnd: false))
                 {
                     if (MatchesCompound(sibling, compound, scope) &&
                         MatchBackwards(parts, index - 1, sibling, scope))
@@ -166,7 +164,20 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
         AttributeFilter[] Attributes,
         bool ScannedLeniently);
 
-    private readonly record struct PseudoClass(string Name, string? Argument);
+    /// <param name="Nth">Its argument read as <c>An+B [of S]</c>, for an <c>:nth-*()</c> with a valid one.</param>
+    private readonly record struct PseudoClass(string Name, string? Argument, NthArgument? Nth);
+
+    /// <summary>An <c>An+B</c>, and the selector list that may follow it: <c>An+B of S</c>.</summary>
+    private sealed record NthArgument(int A, int B, string? Of)
+    {
+        /// <summary>Whether <paramref name="position"/> is <c>An+B</c> for some <c>n</c> from 0 up.</summary>
+        public bool Includes(int position)
+        {
+            // In 64 bits: an author's -n-2147483647 overflows in 32.
+            var offset = (long)position - B;
+            return A == 0 ? offset == 0 : offset % A == 0 && offset / A >= 0;
+        }
+    }
 
     // What a compound says is a function of its text alone. The cascade tests the same compounds
     // against every element, and reading one again for each -- its pseudo-classes, its attribute
@@ -202,7 +213,12 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
         var pseudos = ExtractPseudos(compound);
         var pseudoClasses = new PseudoClass[pseudos.Count];
         for (var index = 0; index < pseudos.Count; index++)
-            pseudoClasses[index] = new PseudoClass(pseudos[index].Name.ToLowerInvariant(), pseudos[index].Argument is { } argument ? CssSyntax.TrimPreservingEscapes(argument) : null);
+        {
+            var name = pseudos[index].Name.ToLowerInvariant();
+            var argument = pseudos[index].Argument is { } text ? CssSyntax.TrimPreservingEscapes(text) : null;
+            var nth = argument is not null && name.StartsWith("nth-", StringComparison.Ordinal) ? ParseNth(argument) : null;
+            pseudoClasses[index] = new PseudoClass(name, argument, nth);
+        }
         if (pseudos.Count > 0)
             compound = RemovePseudos(compound, pseudos);
 
@@ -320,16 +336,16 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
             var name = pseudo.Name;
             var matches = name switch
             {
-                "first-child" => ElementIndex(element) == 1,
-                "last-child" => ElementIndexFromEnd(element) == 1,
-                "only-child" => ElementSiblings(element).Count == 1,
-                "first-of-type" => TypeIndex(element) == 1,
-                "last-of-type" => TypeIndexFromEnd(element) == 1,
-                "only-of-type" => TypeSiblings(element).Count == 1,
-                "nth-child" => argument is not null && MatchesNth(element, argument, false, false),
-                "nth-last-child" => argument is not null && MatchesNth(element, argument, true, false),
-                "nth-of-type" => argument is not null && MatchesNth(element, argument, false, true),
-                "nth-last-of-type" => argument is not null && MatchesNth(element, argument, true, true),
+                "first-child" => IsFirstChild(element),
+                "last-child" => IsLastChild(element),
+                "only-child" => IsFirstChild(element) && IsLastChild(element),
+                "first-of-type" => IsFirstOfType(element, fromEnd: false),
+                "last-of-type" => IsFirstOfType(element, fromEnd: true),
+                "only-of-type" => IsFirstOfType(element, fromEnd: false) && IsFirstOfType(element, fromEnd: true),
+                "nth-child" => MatchesNth(element, pseudo.Nth, fromEnd: false, ofType: false),
+                "nth-last-child" => MatchesNth(element, pseudo.Nth, fromEnd: true, ofType: false),
+                "nth-of-type" => MatchesNth(element, pseudo.Nth, fromEnd: false, ofType: true),
+                "nth-last-of-type" => MatchesNth(element, pseudo.Nth, fromEnd: true, ofType: true),
                 "empty" => IsEmpty(element),
                 "root" => IsRoot(element),
                 "scope" => scope is not null && ReferenceEquals(element, scope),
@@ -512,28 +528,28 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
             ' ' => element.Descendants().OfType<DomElement>(),
             '>' => element.ChildElements,
             '+' => element.NextElementSibling is { } next ? [next] : [],
-            '~' => FollowingElementSiblings(element),
+            '~' => SiblingsBefore(element, fromEnd: true),
             _ => [],
         };
         return candidates.Where(candidate => MatchesCompound(candidate, part.Compound, scope ?? element));
     }
 
-    private bool MatchesNth(DomElement element, string expression, bool fromEnd, bool ofType)
+    private bool MatchesNth(DomElement element, NthArgument? nth, bool fromEnd, bool ofType)
     {
-        SplitNthArgument(expression, out var nth, out var filter);
-        var siblings = ofType
-            ? TypeSiblings(element)
-            : ElementSiblings(element);
-        if (filter is not null)
-            siblings = [.. siblings.Where(candidate => MatchesAny(candidate, filter, null))];
-        // `:nth-child(An+B of S)` only matches elements that themselves match S, so an
-        // element missing from the filtered list never matches. Guarding the lookup is
-        // what enforces that: `siblings.Count - (-1)` is a positive position that the
-        // An+B test would otherwise happily accept.
-        var index = siblings.FindIndex(candidate => ReferenceEquals(candidate, element));
-        if (index < 0)
+        // `:nth-child(An+B of S)` only matches elements that themselves match S.
+        if (nth is null || SiblingParent(element) is null || !IsCounted(element))
             return false;
-        return EvaluateNth(fromEnd ? siblings.Count - index : index + 1, nth);
+
+        var position = 1;
+        foreach (var sibling in SiblingsBefore(element, fromEnd))
+        {
+            if ((!ofType || IsSameType(sibling, element)) && IsCounted(sibling))
+                position++;
+        }
+
+        return nth.Includes(position);
+
+        bool IsCounted(DomElement candidate) => nth.Of is null || MatchesAny(candidate, nth.Of, null);
     }
 
     private static bool MatchesAttribute(DomElement element, AttributeFilter filter)
@@ -977,57 +993,73 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
         selector = null;
     }
 
-    private static bool EvaluateNth(int index, string expression)
+    private static NthArgument? ParseNth(string argument)
     {
+        SplitNthArgument(argument, out var expression, out var selector);
         var compact = expression.Replace(" ", "").ToLowerInvariant();
-        if (compact == "odd") return index % 2 == 1;
-        if (compact == "even") return index % 2 == 0;
+        if (compact == "odd") return new NthArgument(2, 1, selector);
+        if (compact == "even") return new NthArgument(2, 0, selector);
         if (int.TryParse(compact, NumberStyles.Integer, CultureInfo.InvariantCulture, out var exact))
-            return index == exact;
+            return new NthArgument(0, exact, selector);
         var n = compact.IndexOf('n');
         if (n < 0)
-            return false;
+            return null;
         var aText = compact[..n];
         var a = aText is "" or "+" ? 1 : aText == "-" ? -1 :
             int.TryParse(aText, NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsedA) ? parsedA : 0;
         var b = int.TryParse(compact[(n + 1)..], NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsedB) ? parsedB : 0;
-        return a == 0
-            ? index == b
-            : (index - b) % a == 0 && (index - b) / a >= 0;
+        return new NthArgument(a, b, selector);
     }
 
-    // An element's siblings for the child-indexed pseudo-classes. The root element's parent is the
+    // The parent the child-indexed pseudo-classes count an element in. The root element's is the
     // document, which Selectors does not count as a parent here: the root is not :first-child,
     // :last-child, :only-child or :nth-*() of anything, as in Chromium and Firefox (Acid3 test 35).
-    private static List<DomElement> ElementSiblings(DomElement element) =>
-        element.ParentNode is { } parent and not DomDocument
-            ? [.. parent.ChildNodes.OfType<DomElement>()]
-            : [];
-    private static List<DomElement> TypeSiblings(DomElement element) => [.. ElementSiblings(element).Where(candidate => AsciiEquals(candidate.LocalName, element.LocalName))];
-    private static int ElementIndex(DomElement element) => ElementSiblings(element).FindIndex(candidate => ReferenceEquals(candidate, element)) + 1;
-    
-    private static int ElementIndexFromEnd(DomElement element)
+    private static DomNode? SiblingParent(DomElement element) =>
+        element.ParentNode is { } parent and not DomDocument ? parent : null;
+
+    private static bool IsFirstChild(DomElement element) =>
+        ReferenceEquals(SiblingParent(element)?.FirstElementChild, element);
+
+    private static bool IsLastChild(DomElement element) =>
+        ReferenceEquals(SiblingParent(element)?.LastElementChild, element);
+
+    private static bool IsFirstOfType(DomElement element, bool fromEnd)
     {
-        var siblings = ElementSiblings(element);
-        var index = siblings.FindIndex(candidate => ReferenceEquals(candidate, element));
-        return index < 0 ? 0 : siblings.Count - index;
-    }
-    
-    private static int TypeIndex(DomElement element) => TypeSiblings(element).FindIndex(candidate => ReferenceEquals(candidate, element)) + 1;
-    
-    private static int TypeIndexFromEnd(DomElement element)
-    {
-        var siblings = TypeSiblings(element);
-        var index = siblings.FindIndex(candidate => ReferenceEquals(candidate, element));
-        return index < 0 ? 0 : siblings.Count - index;
+        if (SiblingParent(element) is null)
+            return false;
+
+        foreach (var sibling in SiblingsBefore(element, fromEnd))
+        {
+            if (IsSameType(sibling, element))
+                return false;
+        }
+
+        return true;
     }
 
-    private static IEnumerable<DomElement> FollowingElementSiblings(DomElement element)
+    private static bool IsSameType(DomElement left, DomElement right) => AsciiEquals(left.LocalName, right.LocalName);
+
+    /// <summary>
+    /// The element siblings that come before <paramref name="element"/>, counting from the first child of
+    /// its parent or, with <paramref name="fromEnd"/>, from the last.
+    /// </summary>
+    /// <remarks>
+    /// Read by index from the parent's nodes. <see cref="DomNode.PreviousElementSibling"/> and
+    /// <see cref="DomNode.NextElementSibling"/> search those nodes for their own on every call, so that
+    /// a walk along them costs the square of the number of siblings, for each element it starts from.
+    /// </remarks>
+    private static IEnumerable<DomElement> SiblingsBefore(DomElement element, bool fromEnd)
     {
-        for (var sibling = element.NextElementSibling;
-             sibling is not null;
-             sibling = sibling.NextElementSibling)
-            yield return sibling;
+        if (element.ParentNode?.ChildNodes is not { } nodes)
+            yield break;
+
+        for (var index = fromEnd ? nodes.Count - 1 : 0; index >= 0 && index < nodes.Count; index += fromEnd ? -1 : 1)
+        {
+            if (ReferenceEquals(nodes[index], element))
+                yield break;
+            if (nodes[index] is DomElement sibling)
+                yield return sibling;
+        }
     }
 
     private static string ReadName(string source, ref int index)
