@@ -115,7 +115,7 @@ public static class CssLengthParser
     /// <summary>
     /// Element <c>zoom</c> factor applied to <em>absolute</em> used lengths
     /// (<c>px</c>/<c>mm</c>/<c>cm</c>/<c>in</c>/<c>pt</c>/<c>pc</c>/<c>q</c>/<c>rem</c>/<c>rlh</c>)
-    /// during evaluation — including the sub-terms of a <c>calc()</c>/<c>min()</c>/<c>max()</c>
+    /// during evaluation — including the sub-terms of a <c>calc()</c>/<c>min()</c>/<c>max()</c>/<c>clamp()</c>
     /// expression, which is why the scaling lives here rather than as a post-multiply at the call
     /// site. Font-relative units (<c>em</c>/<c>ex</c>/<c>ch</c>/<c>ic</c>/<c>lh</c>) are deliberately
     /// excluded: they already ride the caller's zoomed <c>emFactor</c>/<c>lineHeightFactor</c>.
@@ -631,10 +631,7 @@ public static class CssLengthParser
         if (string.IsNullOrWhiteSpace(expression) || expression[^1] != ')')
             return false;
 
-        static bool StartsWithFunction(string value, string functionName)
-            => value.StartsWith(functionName + "(", StringComparison.OrdinalIgnoreCase);
-
-        if (StartsWithFunction(expression, "calc"))
+        if (expression.StartsWith("calc(", StringComparison.OrdinalIgnoreCase))
         {
             var content = expression[5..^1];
             return HasBalancedParens(content) &&
@@ -651,23 +648,14 @@ public static class CssLengthParser
                        out evaluation);
         }
 
-        if (!StartsWithFunction(expression, "min") && !StartsWithFunction(expression, "max"))
+        if (ReadComparisonFunction(expression, out var function) is not { } arguments)
             return false;
 
-        var isMax = StartsWithFunction(expression, "max");
-        var argsContent = expression[4..^1];
-        if (!HasBalancedParens(argsContent))
-            return false;
-
-        var parts = SplitTopLevelArguments(argsContent);
-        if (parts.Count == 0)
-            return false;
-
-        double? candidate = null;
-        foreach (var part in parts)
+        var values = new double[arguments.Count];
+        for (var i = 0; i < values.Length; i++)
         {
             if (!TryEvaluateLengthExpressionCore(
-                    part,
+                    arguments[i],
                     hundredPercent,
                     emFactor,
                     defaultUnit,
@@ -682,16 +670,69 @@ public static class CssLengthParser
                 return false;
             }
 
-            candidate = candidate.HasValue
-                ? (isMax ? Math.Max(candidate.Value, value.Pixels) : Math.Min(candidate.Value, value.Pixels))
-                : value.Pixels;
+            values[i] = value.Pixels;
         }
 
-        if (!candidate.HasValue)
-            return false;
-
-        evaluation = new LengthEvaluation(candidate.Value, IsUnitless: false);
+        evaluation = new LengthEvaluation(Compare(function, values), IsUnitless: false);
         return true;
+    }
+
+    /// <summary>The comparison functions of CSS Values 4 §10.2.</summary>
+    private enum ComparisonFunction
+    {
+        Min,
+        Max,
+        Clamp,
+    }
+
+    /// <summary>
+    /// The arguments, not yet evaluated, of the <c>min()</c>, <c>max()</c> or <c>clamp()</c> call that
+    /// <paramref name="expression"/> is as a whole, and which of the three it is. Null when it is
+    /// anything else, a <c>clamp()</c> without exactly three arguments included.
+    /// </summary>
+    /// <remarks>
+    /// There are two length evaluators here: the one behind
+    /// <see cref="ParseLength(string, double, double, bool)"/>, which resolves against the caller's font
+    /// and percentage bases, and the one behind <see cref="ParseToPixels(string, int, int, string)"/>,
+    /// which has none. Both read these functions through this method, so that neither can know one the
+    /// other does not: <c>clamp()</c> was 0 to the first and a length to the second.
+    /// </remarks>
+    private static List<string>? ReadComparisonFunction(string expression, out ComparisonFunction function)
+    {
+        function = default;
+        if (expression.Length == 0 || expression[^1] != ')')
+            return null;
+
+        if (expression.StartsWith("min(", StringComparison.OrdinalIgnoreCase))
+            function = ComparisonFunction.Min;
+        else if (expression.StartsWith("max(", StringComparison.OrdinalIgnoreCase))
+            function = ComparisonFunction.Max;
+        else if (expression.StartsWith("clamp(", StringComparison.OrdinalIgnoreCase))
+            function = ComparisonFunction.Clamp;
+        else
+            return null;
+
+        // `min(…) + max(…)` starts and ends as one call would, but its parentheses do not nest as one.
+        var body = expression[(expression.IndexOf('(') + 1)..^1];
+        if (!HasBalancedParens(body))
+            return null;
+
+        var arguments = SplitTopLevelArguments(body);
+        return function == ComparisonFunction.Clamp && arguments.Count != 3 ? null : arguments;
+    }
+
+    /// <summary>The value of a comparison function over its evaluated arguments, of which there is at least one.</summary>
+    private static double Compare(ComparisonFunction function, double[] values)
+    {
+        // clamp(min, val, max) == max(min, min(val, max)); the minimum wins a crossover.
+        if (function == ComparisonFunction.Clamp)
+            return Math.Max(values[0], Math.Min(values[1], values[2]));
+
+        var result = values[0];
+        for (var i = 1; i < values.Length; i++)
+            result = function == ComparisonFunction.Max ? Math.Max(result, values[i]) : Math.Min(result, values[i]);
+
+        return result;
     }
 
     private static bool TryParseSimpleLength(
@@ -1036,44 +1077,21 @@ public static class CssLengthParser
         string? rootWritingMode, int depth, out double result)
     {
         result = double.NaN;
-        if (value.Length == 0 || value[^1] != ')')
+
+        // A min() or max() of one argument is that argument, number or length, and is unwrapped by
+        // the caller (NormalizeSingleValueLengthFunction) rather than evaluated as a length here.
+        if (ReadComparisonFunction(value, out var function) is not { Count: >= 2 } arguments)
             return false;
 
-        static bool StartsWithFunction(string candidate, string functionName)
-            => candidate.StartsWith(functionName + "(", StringComparison.OrdinalIgnoreCase);
-
-        var isClamp = StartsWithFunction(value, "clamp");
-        var isMax = StartsWithFunction(value, "max");
-        if (!isClamp && !isMax && !StartsWithFunction(value, "min"))
-            return false;
-
-        var body = value[(isClamp ? 6 : 4)..^1];
-        if (!HasBalancedParens(body))
-            return false;
-
-        var parts = SplitTopLevelArguments(body);
-        if (parts.Count < 2 || (isClamp && parts.Count != 3))
-            return false;
-
-        var values = new double[parts.Count];
-        for (var i = 0; i < parts.Count; i++)
+        var values = new double[arguments.Count];
+        for (var i = 0; i < values.Length; i++)
         {
-            values[i] = ParseToPixels(parts[i], viewportWidth, viewportHeight, rootWritingMode, depth + 1, out _);
+            values[i] = ParseToPixels(arguments[i], viewportWidth, viewportHeight, rootWritingMode, depth + 1, out _);
             if (double.IsNaN(values[i]))
                 return true;
         }
 
-        if (isClamp)
-        {
-            // clamp(min, val, max) == max(min, min(val, max)); the minimum wins a crossover.
-            result = Math.Max(values[0], Math.Min(values[1], values[2]));
-            return true;
-        }
-
-        result = values[0];
-        for (var i = 1; i < values.Length; i++)
-            result = isMax ? Math.Max(result, values[i]) : Math.Min(result, values[i]);
-
+        result = Compare(function, values);
         return true;
     }
 
@@ -1213,7 +1231,7 @@ public static class CssLengthParser
     /// Whether every <c>(</c> in <paramref name="value"/> has a matching <c>)</c> and no
     /// <c>)</c> appears before its opener — i.e. the parentheses nest correctly. Canonical
     /// CSS-syntax utility shared with the HtmlBridge length parser (used to validate the
-    /// body of a <c>calc()</c>/<c>min()</c>/<c>max()</c> before evaluating it).
+    /// body of a <c>calc()</c>/<c>min()</c>/<c>max()</c>/<c>clamp()</c> before evaluating it).
     /// </summary>
     public static bool HasBalancedParens(string value)
     {
