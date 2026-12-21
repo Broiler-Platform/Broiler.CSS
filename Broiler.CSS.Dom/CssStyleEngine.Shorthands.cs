@@ -61,76 +61,34 @@ public sealed partial class CssStyleEngine
 
         if (computed.TryGetValue("border-inline", out var biVal))
         {
-            if (!computed.ContainsKey("border-left")) computed["border-left"] = biVal;
-            if (!computed.ContainsKey("border-right")) computed["border-right"] = biVal;
+            computed.TryAdd("border-left", biVal);
+            computed.TryAdd("border-right", biVal);
             ExpandBorderSideShorthand(computed, biVal, "left");
             ExpandBorderSideShorthand(computed, biVal, "right");
         }
 
         if (computed.TryGetValue("border-block", out var bbVal))
         {
-            if (!computed.ContainsKey("border-top")) computed["border-top"] = bbVal;
-            if (!computed.ContainsKey("border-bottom")) computed["border-bottom"] = bbVal;
+            computed.TryAdd("border-top", bbVal);
+            computed.TryAdd("border-bottom", bbVal);
             ExpandBorderSideShorthand(computed, bbVal, "top");
             ExpandBorderSideShorthand(computed, bbVal, "bottom");
         }
 
         if (computed.TryGetValue("margin-block", out var mbVal))
-        {
-            var parts = SplitCssValues(mbVal);
-            if (parts.Length >= 1)
-            {
-                if (!computed.ContainsKey("margin-top")) computed["margin-top"] = parts[0];
-                if (!computed.ContainsKey("margin-bottom")) computed["margin-bottom"] = parts.Length > 1 ? parts[1] : parts[0];
-            }
-        }
+            ExpandAxisShorthand(computed, mbVal, "margin-top", "margin-bottom");
 
         if (computed.TryGetValue("margin-inline", out var miVal))
-        {
-            var parts = SplitCssValues(miVal);
-            if (parts.Length >= 1)
-            {
-                if (!computed.ContainsKey("margin-left")) computed["margin-left"] = parts[0];
-                if (!computed.ContainsKey("margin-right")) computed["margin-right"] = parts.Length > 1 ? parts[1] : parts[0];
-            }
-        }
+            ExpandAxisShorthand(computed, miVal, "margin-left", "margin-right");
 
         if (computed.TryGetValue("padding-block", out var pbVal))
-        {
-            var parts = SplitCssValues(pbVal);
-            if (parts.Length >= 1)
-            {
-                if (!computed.ContainsKey("padding-top")) computed["padding-top"] = parts[0];
-                if (!computed.ContainsKey("padding-bottom")) computed["padding-bottom"] = parts.Length > 1 ? parts[1] : parts[0];
-            }
-        }
+            ExpandAxisShorthand(computed, pbVal, "padding-top", "padding-bottom");
 
         if (computed.TryGetValue("padding-inline", out var piVal))
-        {
-            var parts = SplitCssValues(piVal);
-            if (parts.Length >= 1)
-            {
-                if (!computed.ContainsKey("padding-left")) computed["padding-left"] = parts[0];
-                if (!computed.ContainsKey("padding-right")) computed["padding-right"] = parts.Length > 1 ? parts[1] : parts[0];
-            }
-        }
+            ExpandAxisShorthand(computed, piVal, "padding-left", "padding-right");
 
         if (computed.TryGetValue("inset", out var insetVal))
-        {
-            var insetParts = SplitCssValues(insetVal);
-            if (insetParts.Length > 0)
-            {
-                string iTop = insetParts[0];
-                string iRight = insetParts.Length > 1 ? insetParts[1] : iTop;
-                string iBottom = insetParts.Length > 2 ? insetParts[2] : iTop;
-                string iLeft = insetParts.Length > 3 ? insetParts[3] : iRight;
-
-                if (!computed.ContainsKey("top")) computed["top"] = iTop;
-                if (!computed.ContainsKey("right")) computed["right"] = iRight;
-                if (!computed.ContainsKey("bottom")) computed["bottom"] = iBottom;
-                if (!computed.ContainsKey("left")) computed["left"] = iLeft;
-            }
-        }
+            ExpandBoxShorthand(computed, insetVal, "top", "right", "bottom", "left");
 
         if (computed.TryGetValue("background", out var bgVal))
             ExpandBackgroundShorthand(computed, bgVal);
@@ -144,12 +102,12 @@ public sealed partial class CssStyleEngine
         var whole = value.Trim().ToLowerInvariant();
         if (whole is "inherit" or "initial" or "unset" or "revert" or "revert-layer")
         {
-            if (!computed.ContainsKey("font-style")) computed["font-style"] = whole;
-            if (!computed.ContainsKey("font-variant")) computed["font-variant"] = whole;
-            if (!computed.ContainsKey("font-weight")) computed["font-weight"] = whole;
-            if (!computed.ContainsKey("font-size")) computed["font-size"] = whole;
-            if (!computed.ContainsKey("line-height")) computed["line-height"] = whole;
-            if (!computed.ContainsKey("font-family")) computed["font-family"] = whole;
+            computed.TryAdd("font-style", whole);
+            computed.TryAdd("font-variant", whole);
+            computed.TryAdd("font-weight", whole);
+            computed.TryAdd("font-size", whole);
+            computed.TryAdd("line-height", whole);
+            computed.TryAdd("font-family", whole);
             return;
         }
 
@@ -228,13 +186,13 @@ public sealed partial class CssStyleEngine
         if (!hasNonEmptyFamily)
             return;
 
-        if (!computed.ContainsKey("font-style")) computed["font-style"] = fontStyle;
-        if (!computed.ContainsKey("font-variant")) computed["font-variant"] = fontVariant;
-        if (!computed.ContainsKey("font-weight")) computed["font-weight"] = fontWeight;
-        if (!computed.ContainsKey("font-size")) computed["font-size"] = fontSize;
+        computed.TryAdd("font-style", fontStyle);
+        computed.TryAdd("font-variant", fontVariant);
+        computed.TryAdd("font-weight", fontWeight);
+        computed.TryAdd("font-size", fontSize);
         var resolvedLineHeight = !string.IsNullOrWhiteSpace(lineHeight) ? lineHeight : "normal";
-        if (!computed.ContainsKey("line-height")) computed["line-height"] = resolvedLineHeight;
-        if (!computed.ContainsKey("font-family")) computed["font-family"] = fontFamily;
+        computed.TryAdd("line-height", resolvedLineHeight);
+        computed.TryAdd("font-family", fontFamily);
     }
 
     /// <summary>
@@ -336,10 +294,20 @@ public sealed partial class CssStyleEngine
 
         var (top, right, bottom, left) = CssBoxShorthand.SelectTrbl(parts);
 
-        if (!computed.ContainsKey(topProp)) computed[topProp] = top;
-        if (!computed.ContainsKey(rightProp)) computed[rightProp] = right;
-        if (!computed.ContainsKey(bottomProp)) computed[bottomProp] = bottom;
-        if (!computed.ContainsKey(leftProp)) computed[leftProp] = left;
+        computed.TryAdd(topProp, top);
+        computed.TryAdd(rightProp, right);
+        computed.TryAdd(bottomProp, bottom);
+        computed.TryAdd(leftProp, left);
+    }
+
+    /// <summary>The two sides of a logical box shorthand. A single value stands for both.</summary>
+    private static void ExpandAxisShorthand(IDictionary<string, string> computed, string value, string startProp, string endProp)
+    {
+        var parts = SplitCssValues(value);
+        if (parts.Length == 0) return;
+
+        computed.TryAdd(startProp, parts[0]);
+        computed.TryAdd(endProp, parts.Length > 1 ? parts[1] : parts[0]);
     }
 
     /// <summary>
@@ -391,9 +359,9 @@ public sealed partial class CssStyleEngine
         var whole = value.Trim().ToLowerInvariant();
         if (whole is "inherit" or "initial" or "unset" or "revert" or "revert-layer")
         {
-            if (!computed.ContainsKey("border-width")) computed["border-width"] = whole;
-            if (!computed.ContainsKey("border-style")) computed["border-style"] = whole;
-            if (!computed.ContainsKey("border-color")) computed["border-color"] = whole;
+            computed.TryAdd("border-width", whole);
+            computed.TryAdd("border-style", whole);
+            computed.TryAdd("border-color", whole);
             ExpandBoxShorthand(computed, whole, "border-top-width", "border-right-width", "border-bottom-width", "border-left-width");
             ExpandBoxShorthand(computed, whole, "border-top-style", "border-right-style", "border-bottom-style", "border-left-style");
             ExpandBoxShorthand(computed, whole, "border-top-color", "border-right-color", "border-bottom-color", "border-left-color");
@@ -402,9 +370,9 @@ public sealed partial class CssStyleEngine
 
         var (width, style, color) = ResolveBorderComponents(value);
 
-        if (!computed.ContainsKey("border-width")) computed["border-width"] = width;
-        if (!computed.ContainsKey("border-style")) computed["border-style"] = style;
-        if (!computed.ContainsKey("border-color")) computed["border-color"] = color;
+        computed.TryAdd("border-width", width);
+        computed.TryAdd("border-style", style);
+        computed.TryAdd("border-color", color);
 
         ExpandBoxShorthand(computed, width, "border-top-width", "border-right-width", "border-bottom-width", "border-left-width");
         ExpandBoxShorthand(computed, style, "border-top-style", "border-right-style", "border-bottom-style", "border-left-style");
@@ -421,9 +389,9 @@ public sealed partial class CssStyleEngine
         var whole = value.Trim().ToLowerInvariant();
         if (whole is "inherit" or "initial" or "unset" or "revert" or "revert-layer")
         {
-            if (!computed.ContainsKey("outline-width")) computed["outline-width"] = whole;
-            if (!computed.ContainsKey("outline-style")) computed["outline-style"] = whole;
-            if (!computed.ContainsKey("outline-color")) computed["outline-color"] = whole;
+            computed.TryAdd("outline-width", whole);
+            computed.TryAdd("outline-style", whole);
+            computed.TryAdd("outline-color", whole);
             return;
         }
 
@@ -442,9 +410,9 @@ public sealed partial class CssStyleEngine
                 color ??= part;
         }
 
-        if (width != null && !computed.ContainsKey("outline-width")) computed["outline-width"] = width;
-        if (style != null && !computed.ContainsKey("outline-style")) computed["outline-style"] = style;
-        if (color != null && !computed.ContainsKey("outline-color")) computed["outline-color"] = color;
+        if (width != null) computed.TryAdd("outline-width", width);
+        if (style != null) computed.TryAdd("outline-style", style);
+        if (color != null) computed.TryAdd("outline-color", color);
     }
 
     private static void ExpandBorderSideShorthand(IDictionary<string, string> computed, string value, string side)
@@ -452,23 +420,17 @@ public sealed partial class CssStyleEngine
         var whole = value.Trim().ToLowerInvariant();
         if (whole is "inherit" or "initial" or "unset" or "revert" or "revert-layer")
         {
-            if (!computed.ContainsKey($"border-{side}-width"))
-                computed[$"border-{side}-width"] = whole;
-            if (!computed.ContainsKey($"border-{side}-style"))
-                computed[$"border-{side}-style"] = whole;
-            if (!computed.ContainsKey($"border-{side}-color"))
-                computed[$"border-{side}-color"] = whole;
+            computed.TryAdd($"border-{side}-width", whole);
+            computed.TryAdd($"border-{side}-style", whole);
+            computed.TryAdd($"border-{side}-color", whole);
             return;
         }
 
         var (width, style, color) = ResolveBorderComponents(value);
 
-        if (!computed.ContainsKey($"border-{side}-width"))
-            computed[$"border-{side}-width"] = width;
-        if (!computed.ContainsKey($"border-{side}-style"))
-            computed[$"border-{side}-style"] = style;
-        if (!computed.ContainsKey($"border-{side}-color"))
-            computed[$"border-{side}-color"] = color;
+        computed.TryAdd($"border-{side}-width", width);
+        computed.TryAdd($"border-{side}-style", style);
+        computed.TryAdd($"border-{side}-color", color);
     }
 
     // CSS Backgrounds 3 §3.10: the `background` shorthand accepts multiple
@@ -499,8 +461,7 @@ public sealed partial class CssStyleEngine
         if (whole is "inherit" or "initial" or "unset" or "revert" or "revert-layer")
         {
             foreach (var longhand in BackgroundLonghandProperties)
-                if (!computed.ContainsKey(longhand))
-                    computed[longhand] = whole;
+                computed.TryAdd(longhand, whole);
             return;
         }
 
@@ -615,22 +576,21 @@ public sealed partial class CssStyleEngine
             clips.Add(clip ?? origin ?? "border-box");
         }
 
-        if (!computed.ContainsKey("background-color"))
-            computed["background-color"] = color ?? "transparent";
-        if (!computed.ContainsKey("background-image"))
-            computed["background-image"] = string.Join(", ", images);
-        if (!computed.ContainsKey("background-repeat"))
-            computed["background-repeat"] = string.Join(", ", repeats);
-        if (!computed.ContainsKey("background-attachment"))
-            computed["background-attachment"] = string.Join(", ", attachments);
-        if (!computed.ContainsKey("background-position"))
-            computed["background-position"] = string.Join(", ", positions);
-        if (!computed.ContainsKey("background-size"))
-            computed["background-size"] = string.Join(", ", sizes);
-        if (!computed.ContainsKey("background-origin"))
-            computed["background-origin"] = string.Join(", ", origins);
-        if (!computed.ContainsKey("background-clip"))
-            computed["background-clip"] = string.Join(", ", clips);
+        computed.TryAdd("background-color", color ?? "transparent");
+        AddLayers("background-image", images);
+        AddLayers("background-repeat", repeats);
+        AddLayers("background-attachment", attachments);
+        AddLayers("background-position", positions);
+        AddLayers("background-size", sizes);
+        AddLayers("background-origin", origins);
+        AddLayers("background-clip", clips);
+
+        // The cascade has usually set the longhands already, so the layers are joined only when needed.
+        void AddLayers(string longhand, List<string> values)
+        {
+            if (!computed.ContainsKey(longhand))
+                computed[longhand] = string.Join(", ", values);
+        }
     }
 
     private static bool IsGradientFunction(string lowerToken) =>
