@@ -124,13 +124,6 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
         if (compound.StripsPseudoElement)
             _answeredLeniently = true;
 
-        if (!MatchesPseudoClasses(element, compound.PseudoClasses, scope))
-            return false;
-
-        // Read only once the pseudo-classes matched, where the scan that found it used to run.
-        if (compound.ScannedLeniently)
-            _answeredLeniently = true;
-
         if (compound.Type is { } type && !AsciiEquals(element.LocalName, type))
             return false;
         if (compound.Id is { } id && !string.Equals(element.Id, id, StringComparison.Ordinal))
@@ -143,6 +136,16 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
             if (!MatchesAttribute(element, filter))
                 return false;
         }
+
+        // The pseudo-classes come last because they cost the most: some look at every sibling or every
+        // descendant, or ask the host. They are also the ones this may have to guess at, and a compound
+        // that fails on its type or a class is a plain "no".
+        if (!MatchesPseudoClasses(element, compound.PseudoClasses, scope))
+            return false;
+
+        // Whatever the scan skipped only matters now that everything it did read has matched.
+        if (compound.ScannedLeniently)
+            _answeredLeniently = true;
 
         return true;
     }

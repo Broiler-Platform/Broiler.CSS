@@ -271,6 +271,25 @@ public sealed class CssSelectorMatcherTests
 
     // A matcher with no provider -- the renderer's, handed a page as markup -- reads the state the
     // markup carries; one with a provider asks the provider alone, so a page cannot claim a state.
+    // A pseudo-class can cost a walk over all siblings or descendants, or a call to the host, and it
+    // was tested before the type and the classes that rule most elements out.
+    [Theory]
+    [InlineData("p:hover", 1)]
+    [InlineData(".item:hover", 1)]
+    [InlineData("p[data-state='active']:hover", 1)]
+    [InlineData("span:hover", 0)]
+    [InlineData("#other:hover", 0)]
+    [InlineData(".missing:hover", 0)]
+    [InlineData("p[data-state='idle']:hover", 0)]
+    public void Pseudo_Classes_Are_Tested_Only_Where_The_Rest_Of_The_Compound_Matches(string selector, int questions)
+    {
+        var tree = CreateTree();
+        var provider = new CountingUserActionStateProvider();
+
+        Assert.False(new CssSelectorMatcher(provider).Matches(tree.First, selector));
+        Assert.Equal(questions, provider.Questions);
+    }
+
     [Fact]
     public void Matches_User_Action_State_Carried_In_Markup_Only_Without_A_Provider()
     {
@@ -833,6 +852,17 @@ public sealed class CssSelectorMatcherTests
             States.TryGetValue(element, out var state) ? state : CssElementState.None;
 
         public string? GetValue(DomElement element) => Values.TryGetValue(element, out var value) ? value : null;
+    }
+
+    private sealed class CountingUserActionStateProvider : ICssSelectorStateProvider
+    {
+        public int Questions { get; private set; }
+
+        public CssUserActionState GetUserActionState(DomElement element)
+        {
+            Questions++;
+            return CssUserActionState.None;
+        }
     }
 
     private sealed class UserActionStateProvider(Dictionary<DomElement, CssUserActionState> states) : ICssSelectorStateProvider
