@@ -1572,20 +1572,41 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
 
     private static bool ContainsPseudoElementSelector(string selector)
     {
-        if (selector.Contains("::"))
+        if (LastDoubleColon(selector) >= 0)
             return true;
 
-        return selector.EndsWith(":before", StringComparison.OrdinalIgnoreCase)
-            || selector.EndsWith(":after", StringComparison.OrdinalIgnoreCase)
-            || selector.EndsWith(":first-line", StringComparison.OrdinalIgnoreCase)
-            || selector.EndsWith(":first-letter", StringComparison.OrdinalIgnoreCase);
+        return EndsWithOneColon(selector, ":before")
+            || EndsWithOneColon(selector, ":after")
+            || EndsWithOneColon(selector, ":first-line")
+            || EndsWithOneColon(selector, ":first-letter");
     }
+
+    /// <summary>
+    /// The offset of the last <c>::</c> of <paramref name="selector"/>, or <c>-1</c> when it has none. An
+    /// escaped colon is part of a name and starts no pseudo-element: <c>#\:r1\::before</c> is the id
+    /// <c>:r1:</c> and a one-colon <c>:before</c>.
+    /// </summary>
+    internal static int LastDoubleColon(string selector)
+    {
+        var index = selector.LastIndexOf("::", StringComparison.Ordinal);
+        while (index > 0 && IsEscaped(selector, index))
+            index = selector.LastIndexOf("::", index, StringComparison.Ordinal);
+        return index;
+    }
+
+    /// <summary>
+    /// Whether <paramref name="selector"/> ends with <paramref name="suffix"/>, a colon and a name. The class
+    /// <c>.x\:before</c> does not.
+    /// </summary>
+    private static bool EndsWithOneColon(string selector, string suffix) =>
+        selector.EndsWith(suffix, StringComparison.OrdinalIgnoreCase)
+        && !IsEscaped(selector, selector.Length - suffix.Length);
 
     private static bool TryStripPseudoElementSelector(string selector, string pseudoElement, out string baseSelector)
     {
         baseSelector = selector;
         var normalized = pseudoElement[2..];
-        var doubleColonIndex = selector.LastIndexOf("::", StringComparison.Ordinal);
+        var doubleColonIndex = LastDoubleColon(selector);
         if (doubleColonIndex >= 0)
         {
             var suffix = selector[doubleColonIndex..];
@@ -1601,7 +1622,7 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
         }
 
         var singleColonSuffix = ":" + normalized;
-        if (!selector.EndsWith(singleColonSuffix, StringComparison.OrdinalIgnoreCase))
+        if (!EndsWithOneColon(selector, singleColonSuffix))
             return false;
 
         baseSelector = OriginatingSelector(selector[..^singleColonSuffix.Length]);

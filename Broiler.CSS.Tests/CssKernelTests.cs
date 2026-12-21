@@ -306,4 +306,22 @@ public sealed class CssKernelTests
         var styleRule = Assert.IsType<CssStyleRule>(Assert.Single(sheet.Rules));
         Assert.Equal("blue", styleRule.Declarations.GetPropertyValue("color"));
     }
+
+    /// <summary>
+    /// An escaped ampersand is part of a class name, as in Tailwind's <c>.\[\&amp;\>p\]\:mt-0</c>, and an
+    /// escaped quote opens no string. The first was replaced by the parent, and the second hid the
+    /// nesting selector after it.
+    /// </summary>
+    [Theory]
+    [InlineData(@".\[\&\]\:c", @".p .\[\&\]\:c")]
+    [InlineData(@"&.\[\&\]\:c", @".p.\[\&\]\:c")]
+    [InlineData(@".content-\[\'\] &", @".content-\[\'\] .p")]
+    [InlineData(@"[title=""&""] &", @"[title=""&""] .p")]
+    public void Nested_Selector_Keeps_Escaped_Characters(string nested, string expected)
+    {
+        var sheet = new CssParser().ParseStyleSheet(".p { " + nested + " { color: red; } }");
+
+        var rule = Assert.IsType<CssStyleRule>(sheet.Rules[^1]);
+        Assert.Equal(expected, Assert.Single(rule.Selectors.Selectors).Text);
+    }
 }
