@@ -96,43 +96,43 @@ public sealed partial class CssStyleEngine
     private void MergeResolvedCustomProperties(Dictionary<string, string> computed, DomElement element,
         string? pseudoElement, Dictionary<string, CustomPropertyRegistration> registrations)
     {
-        var resolvedForElement = GetResolvedCustomProperties(element, registrations);
-
-        if (pseudoElement is null)
-        {
-            // The element's own map already holds every custom property its cascade declares, inline
-            // style among them, so nothing in `computed` adds to it. Overlaying them again would also
-            // let a cascade without inline style (the renderer's) put a sheet's value back over the
-            // element's inline one.
-            RemoveCustomProperties(computed);
-            foreach (var kv in resolvedForElement)
-                computed[kv.Key] = kv.Value;
-            return;
-        }
+        // The element's own map already holds every custom property its cascade declares, inline
+        // style among them, so nothing in `computed` adds to it. Overlaying them again would also
+        // let a cascade without inline style (the renderer's) put a sheet's value back over the
+        // element's inline one.
+        var resolved = GetResolvedCustomProperties(element, registrations);
 
         // A pseudo-element's own custom properties go over its originating element's.
-        Dictionary<string, string>? explicitCustomProperties = null;
-        foreach (var kv in computed)
+        if (pseudoElement is not null && DeclaresCustomProperty(computed))
         {
-            if (kv.Key.StartsWith("--", StringComparison.Ordinal))
-                (explicitCustomProperties ??= new(StringComparer.OrdinalIgnoreCase))[kv.Key] = kv.Value;
-        }
+            var parentResolved = element.ParentElement is { } parentElement
+                ? GetResolvedCustomProperties(parentElement, registrations)
+                : null;
+            var overlaid = new Dictionary<string, string>(resolved, StringComparer.OrdinalIgnoreCase);
+            foreach (var kv in computed)
+            {
+                if (kv.Key.StartsWith("--", StringComparison.Ordinal))
+                    overlaid[kv.Key] = kv.Value;
+            }
 
-        var parentResolved = element.ParentElement is { } parentElement
-            ? GetResolvedCustomProperties(parentElement, registrations)
-            : null;
-        var resolved = new Dictionary<string, string>(resolvedForElement, StringComparer.OrdinalIgnoreCase);
-        if (explicitCustomProperties is not null)
-        {
-            foreach (var kv in explicitCustomProperties)
-                resolved[kv.Key] = kv.Value;
+            FinalizeResolvedCustomProperties(overlaid, parentResolved, registrations);
+            resolved = overlaid;
         }
-
-        FinalizeResolvedCustomProperties(resolved, parentResolved, registrations);
 
         RemoveCustomProperties(computed);
         foreach (var kv in resolved)
             computed[kv.Key] = kv.Value;
+    }
+
+    private static bool DeclaresCustomProperty(IReadOnlyDictionary<string, string> declarations)
+    {
+        foreach (var kv in declarations)
+        {
+            if (kv.Key.StartsWith("--", StringComparison.Ordinal))
+                return true;
+        }
+
+        return false;
     }
 
     private static void RemoveCustomProperties(Dictionary<string, string> computed)
@@ -154,7 +154,8 @@ public sealed partial class CssStyleEngine
     /// <summary>
     /// The resolved custom properties of <paramref name="element"/>: its parent's, less the registered
     /// ones that do not inherit, with its own cascaded ones (inline style included) over them, finalized.
-    /// The map is shared and must not be changed.
+    /// The map is shared, also with the elements that take their parent's unchanged, and must not be
+    /// changed.
     /// </summary>
     /// <remarks>
     /// An element's map is a function of its parent's and its own cascade, so it is memoized per element
@@ -204,35 +205,37 @@ public sealed partial class CssStyleEngine
 
     private int _customPropertyResolutionCount;
 
+    /// <summary>How many different custom-property maps are memoized: a test's measure of their sharing.</summary>
+    internal int DistinctCustomPropertyMapCount =>
+        _customPropertyCache.Values.Distinct(ReferenceEqualityComparer.Instance).Count();
+
     /// <summary>How many computed styles are memoized: a test's measure of which ones a query needed.</summary>
     internal int MemoizedComputedStyleCount => _cache.Count;
 
     private IReadOnlyDictionary<string, string> ResolveCustomProperties(DomElement element,
-        IReadOnlyDictionary<string, string>? parentResolved, Dictionary<string, CustomPropertyRegistration> registrations)
+        IReadOnlyDictionary<string, string> parentResolved, Dictionary<string, CustomPropertyRegistration> registrations)
     {
         Interlocked.Increment(ref _customPropertyResolutionCount);
-        Dictionary<string, string>? resolved = null;
-        if (parentResolved is { Count: > 0 })
+        var declared = GetCascadedDeclarationMap(element, pseudoElement: null, includeInlineStyle: true);
+
+        // An element that declares none has its parent's, already finalized, unless an @property rule
+        // stops one from inheriting. Most elements are like that: a page keeps its variables on :root.
+        if (registrations.Count == 0 && !DeclaresCustomProperty(declared))
+            return parentResolved;
+
+        var resolved = new Dictionary<string, string>(parentResolved.Count, StringComparer.OrdinalIgnoreCase);
+        foreach (var kv in parentResolved)
         {
-            resolved = new Dictionary<string, string>(parentResolved.Count, StringComparer.OrdinalIgnoreCase);
-            foreach (var kv in parentResolved)
-            {
-                if (!registrations.TryGetValue(kv.Key, out var registration) || registration.Inherits)
-                    resolved[kv.Key] = kv.Value;
-            }
+            if (!registrations.TryGetValue(kv.Key, out var registration) || registration.Inherits)
+                resolved[kv.Key] = kv.Value;
         }
 
-        foreach (var kv in GetCascadedDeclarationMap(element, pseudoElement: null, includeInlineStyle: true))
+        foreach (var kv in declared)
         {
             if (kv.Key.StartsWith("--", StringComparison.Ordinal))
-                (resolved ??= new(StringComparer.OrdinalIgnoreCase))[kv.Key] = kv.Value;
+                resolved[kv.Key] = kv.Value;
         }
 
-        // Nothing inherited, declared or registered: the common case, and nothing to finalize.
-        if (resolved is null && registrations.Count == 0)
-            return EmptyReadOnlyMap;
-
-        resolved ??= new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         FinalizeResolvedCustomProperties(resolved, parentResolved, registrations);
         return resolved;
     }

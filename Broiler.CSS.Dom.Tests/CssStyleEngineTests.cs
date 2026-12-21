@@ -1021,6 +1021,50 @@ public sealed class CssStyleEngineTests
         Assert.Equal("green", engine.GetComputedStyle(div).GetPropertyValue("color"));
     }
 
+    // Every element had a map of its own, its parent's copied and resolved again, though few elements
+    // declare a custom property: the variables a page keeps on :root were copied for each element.
+    [Fact]
+    public void Elements_That_Declare_No_Custom_Property_Share_Their_Parents()
+    {
+        var (_, _, body) = NewDocument();
+        var own = body.OwnerDocument.CreateElement("div");
+        own.ClassName = "own";
+        var inside = body.OwnerDocument.CreateElement("div");
+        var beside = body.OwnerDocument.CreateElement("div");
+        body.AppendChild(own);
+        own.AppendChild(inside);
+        body.AppendChild(beside);
+
+        var engine = EngineWith(
+            "html { --a: red; --b: blue; } .own { --a: green; } div { color: var(--a); background-color: var(--b); }");
+
+        foreach (var (element, color) in new[] { (own, "green"), (inside, "green"), (beside, "red") })
+        {
+            Assert.Equal(color, engine.GetCascadedStyle(element)["color"]);
+            Assert.Equal("blue", engine.GetCascadedStyle(element)["background-color"]);
+        }
+
+        // The root's, which body and the second div share, and .own's, which the div inside it shares.
+        Assert.Equal(2, engine.DistinctCustomPropertyMapCount);
+    }
+
+    [Fact]
+    public void A_Pseudo_Elements_Own_Custom_Properties_Cover_Its_Elements()
+    {
+        var (_, _, body) = NewDocument();
+        var div = body.OwnerDocument.CreateElement("div");
+        body.AppendChild(div);
+
+        var engine = EngineWith(
+            "div { --a: red; color: var(--a); } " +
+            "div::before { --a: green; color: var(--a); } div::after { color: var(--a); }");
+
+        Assert.Equal("green", engine.GetCascadedStyle(div, "::before")["color"]);
+        Assert.Equal("green", engine.GetComputedStyle(div, pseudoElement: "::before").GetPropertyValue("--a"));
+        Assert.Equal("red", engine.GetCascadedStyle(div, "::after")["color"]);
+        Assert.Equal("red", engine.GetCascadedStyle(div)["--a"]);
+    }
+
     // A style's custom properties come from the cascade with inline style, the renderer's other
     // properties from the one without it. For an element without inline style, and for a pseudo-element,
     // the two are one cascade, but the rules were matched for each.
