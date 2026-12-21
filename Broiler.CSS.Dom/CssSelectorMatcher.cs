@@ -243,15 +243,17 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
                 if (match.Groups["escape"].Success)
                     return match.Value;
 
+                var name = match.Groups["name"].Value;
                 attributes.Add(new AttributeFilter(
-                    Unescape(match.Groups["name"].Value),
+                    Unescape(name),
                     match.Groups["op"].Success ? match.Groups["op"].Value : null,
                     match.Groups["value"].Success
                         ? AttributeValue(match.Groups["value"].Value)
                         : null,
                     match.Groups["flag"].Success
                         ? char.ToLowerInvariant(match.Groups["flag"].Value[0]) == 'i'
-                        : null));
+                        : null,
+                    name.Contains('\\')));
                 return string.Empty;
             });
         }
@@ -274,7 +276,7 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
                     index++;
                     break;
                 default:
-                    if (IsNameStart(compound[index]))
+                    if (IsNameStart(compound[index]) || CssSyntax.IsValidEscape(compound, index))
                     {
                         var start = index;
                         index = ConsumeName(compound, index);
@@ -284,11 +286,11 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
                     }
                     else
                     {
-                        // Nothing this scanner models: a leading namespace separator, an escaped
-                        // type selector, the `||` column combinator that SplitParts leaves as its
-                        // own compound, the remains of an attribute selector the pattern did not
-                        // recognise. Skipping it is lenient in the same way an unmodelled
-                        // pseudo-class is, and is recorded the same way.
+                        // Nothing this scanner models: a leading namespace separator, the `||`
+                        // column combinator that SplitParts leaves as its own compound, the
+                        // remains of an attribute selector the pattern did not recognise.
+                        // Skipping it is lenient in the same way an unmodelled pseudo-class is,
+                        // and is recorded the same way.
                         scannedLeniently = true;
                         index++;
                     }
@@ -608,6 +610,8 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
     {
         if (!element.TryGetAttributeByQualifiedName(filter.Name, out var actual))
             return false;
+        if (filter.InNoNamespace && !HasAttributeInNoNamespace(element, filter.Name))
+            return false;
         if (filter.Operator is null || filter.Value is null)
             return true;
 
@@ -625,6 +629,11 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
             _ => false,
         };
     }
+
+    // On its own, so that MatchesAttribute has no closure to allocate for every selector it tests.
+    private static bool HasAttributeInNoNamespace(DomElement element, string name) =>
+        element.Attributes.Values.Any(attribute =>
+            attribute.NamespaceUri is null && AsciiEquals(attribute.QualifiedName, name));
 
     /// <summary>
     /// HTML §4.16.2 ("Case-sensitivity of selectors"): on an HTML element, the values of these
@@ -956,9 +965,12 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
 
             var nameStart = index + 1;
             var nameEnd = nameStart;
-            while (nameEnd < compound.Length &&
-                   (char.IsLetter(compound[nameEnd]) || compound[nameEnd] == '-'))
-                nameEnd++;
+            while (nameEnd < compound.Length)
+            {
+                if (CssSyntax.IsValidEscape(compound, nameEnd)) nameEnd = CssSyntax.ConsumeEscape(compound, nameEnd);
+                else if (char.IsLetter(compound[nameEnd]) || compound[nameEnd] == '-') nameEnd++;
+                else break;
+            }
             if (nameEnd == nameStart)
                 continue;
 
@@ -967,13 +979,17 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
             if (end < compound.Length && compound[end] == '(')
             {
                 var close = FindMatching(compound, end, '(', ')');
+                // That scan does not read comments, and `:is(.a/*(*/)` looks unclosed to it. CssSyntax's does. It
+                // only comes second, so that a selector the first one can read is read as before.
+                if (close < 0) close = CssSyntax.FindMatching(compound, end, '(', ')');
                 // CSS Syntax 3, "consume a function": one left open ends where the text does, so its
                 // argument is everything that follows, which for `a:is(` is nothing.
                 if (close < 0) close = compound.Length;
                 argument = compound[(end + 1)..close];
                 end = Math.Min(close + 1, compound.Length);
             }
-            result.Add(new Pseudo(compound[nameStart..nameEnd], argument, index, end - index));
+            var name = compound[nameStart..nameEnd];
+            result.Add(new Pseudo(Unescape(name), name, argument, index, end - index));
             index = end - 1;
         }
         return result;
@@ -1362,8 +1378,13 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
     private readonly record struct SelectorPart(char Combinator, string Compound);
     /// <param name="CaseInsensitive">The selector's <c>i</c> (true) or <c>s</c> (false) flag
     /// (Selectors 4 §6.3), or null for the document language's default.</param>
-    private readonly record struct AttributeFilter(string Name, string? Operator, string? Value, bool? CaseInsensitive);
-    private readonly record struct Pseudo(string Name, string? Argument, int Start, int Length);
+    /// <param name="InNoNamespace">Whether the name was written with an escape. <c>[xlink\:href]</c> is the
+    /// attribute <c>xlink:href</c> in no namespace; SVG's is <c>href</c> in the XLink namespace, and only
+    /// its qualified name is the same.</param>
+    private readonly record struct AttributeFilter(string Name, string? Operator, string? Value, bool? CaseInsensitive, bool InNoNamespace);
+    /// <param name="Name">The name of the pseudo-class, unescaped.</param>
+    /// <param name="WrittenName">The name as the selector spells it.</param>
+    private readonly record struct Pseudo(string Name, string WrittenName, string? Argument, int Start, int Length);
 
     // CSS Syntax §4.3.7: up to six hex digits and the space that ends them, or any one character.
     private const string EscapePattern = @"\\(?:[0-9a-fA-F]{1,6}\s?|[\s\S])";
