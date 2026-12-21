@@ -368,8 +368,9 @@ public sealed partial class CssStyleEngine
     // ---- Media Queries 4 range syntax --------------------------------------
 
     /// <summary>
-    /// Parses a <c>&lt;mf-range&gt;</c> (Media Queries 4 §2.4) into the feature name and the
-    /// one or two bounds it asserts. Returns <see langword="false"/> when the condition holds
+    /// Parses a <c>&lt;mf-range&gt;</c> (Media Queries 4 §2.4), which the size features of a
+    /// container query are written in too, into the feature name and the one or two bounds it
+    /// asserts. Returns <see langword="false"/> when the condition holds
     /// no top-level comparison operator at all, which means it is a legacy
     /// <c>(name)</c>/<c>(name: value)</c> term for the caller to parse instead.
     /// <para>
@@ -731,7 +732,8 @@ public sealed partial class CssStyleEngine
     }
 
     // A media type or feature name must be a CSS <ident>: letters, digits,
-    // hyphens, underscores and non-ASCII, never starting with a digit.
+    // hyphens, underscores and non-ASCII, never starting with a digit, nor with
+    // a hyphen and a digit: -5px is a length.
     private static bool IsMediaIdent(string value)
     {
         if (value.Length == 0)
@@ -742,7 +744,7 @@ public sealed partial class CssStyleEngine
             var c = value[i];
             if (char.IsLetter(c) || c is '-' or '_' || c > 0x7F)
                 continue;
-            if (char.IsDigit(c) && i > 0)
+            if (char.IsDigit(c) && i > 0 && (i > 1 || value[0] != '-'))
                 continue;
             return false;
         }
