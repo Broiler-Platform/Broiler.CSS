@@ -47,6 +47,7 @@ public sealed class CssSelectorMatcherPseudoElementTests
     [InlineData("a:not(:not(::before))")]
     [InlineData("a:not(:has(::before))")]
     [InlineData("a:not(:nth-child(1 of ::before))")]
+    [InlineData(@"a:n\ot(::before)")]
     public void A_Pseudo_Element_In_An_Argument_Matches_Nothing(string selector)
     {
         var matcher = new CssSelectorMatcher();
