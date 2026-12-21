@@ -220,8 +220,12 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
         {
             compound = AttributePattern.Replace(compound, match =>
             {
+                // An escape outside an attribute selector, which the pattern matches to get past it.
+                if (!match.Groups["name"].Success)
+                    return match.Value;
+
                 attributes.Add(new AttributeFilter(
-                    match.Groups["name"].Value.Trim(),
+                    Unescape(match.Groups["name"].Value),
                     match.Groups["op"].Success ? match.Groups["op"].Value : null,
                     match.Groups["value"].Success
                         ? AttributeValue(match.Groups["value"].Value)
@@ -251,7 +255,7 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
                     index++;
                     break;
                 default:
-                    if (IsNameStart(compound[index]))
+                    if (IsNameStart(compound[index]) || CssSyntax.IsValidEscape(compound, index))
                     {
                         var start = index;
                         index = ConsumeName(compound, index);
@@ -261,11 +265,11 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
                     }
                     else
                     {
-                        // Nothing this scanner models: a leading namespace separator, an escaped
-                        // type selector, the `||` column combinator that SplitParts leaves as its
-                        // own compound, the remains of an attribute selector the pattern did not
-                        // recognise. Skipping it is lenient in the same way an unmodelled
-                        // pseudo-class is, and is recorded the same way.
+                        // Nothing this scanner models: a leading namespace separator, the `||`
+                        // column combinator that SplitParts leaves as its own compound, the
+                        // remains of an attribute selector the pattern did not recognise.
+                        // Skipping it is lenient in the same way an unmodelled pseudo-class is,
+                        // and is recorded the same way.
                         scannedLeniently = true;
                         index++;
                     }
@@ -928,6 +932,13 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
         var brackets = 0;
         for (var index = 0; index < compound.Length; index++)
         {
+            // An escape is part of a name: the colon of `.sm\:flex` starts no pseudo-class, and the
+            // brackets of `.w-\[10px\]` open and close nothing.
+            if (CssSyntax.IsValidEscape(compound, index))
+            {
+                index = CssSyntax.ConsumeEscape(compound, index) - 1;
+                continue;
+            }
             if (compound[index] == '[') { brackets++; continue; }
             if (compound[index] == ']') { brackets = Math.Max(0, brackets - 1); continue; }
             if (brackets > 0 || compound[index] != ':' ||
@@ -936,9 +947,12 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
 
             var nameStart = index + 1;
             var nameEnd = nameStart;
-            while (nameEnd < compound.Length &&
-                   (char.IsLetter(compound[nameEnd]) || compound[nameEnd] == '-'))
-                nameEnd++;
+            while (nameEnd < compound.Length)
+            {
+                if (CssSyntax.IsValidEscape(compound, nameEnd)) nameEnd = CssSyntax.ConsumeEscape(compound, nameEnd);
+                else if (char.IsLetter(compound[nameEnd]) || compound[nameEnd] == '-') nameEnd++;
+                else break;
+            }
             if (nameEnd == nameStart)
                 continue;
 
@@ -947,7 +961,7 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
             if (end < compound.Length && compound[end] == '(')
             {
                 var close = FindMatching(compound, end, '(', ')');
-                // That scan does not read escapes, and `:is(.a\(b)` looks unclosed to it. CssSyntax's does. It
+                // That scan does not read comments, and `:is(.a/*(*/)` looks unclosed to it. CssSyntax's does. It
                 // only comes second, so that a selector the first one can read is read as before.
                 if (close < 0) close = CssSyntax.FindMatching(compound, end, '(', ')');
                 // CSS Syntax 3, "consume a function": one left open ends where the text does, so its
@@ -956,7 +970,8 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
                 argument = compound[(end + 1)..close];
                 end = Math.Min(close + 1, compound.Length);
             }
-            result.Add(new Pseudo(compound[nameStart..nameEnd], argument, index, end - index));
+            var name = compound[nameStart..nameEnd];
+            result.Add(new Pseudo(Unescape(name), name, argument, index, end - index));
             index = end - 1;
         }
         return result;
@@ -1162,6 +1177,7 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
                 continue;
             }
             if (character is '"' or '\'') quote = character;
+            else if (CssSyntax.IsValidEscape(source, index)) index = CssSyntax.ConsumeEscape(source, index) - 1;
             else if (character == left) depth++;
             else if (character == right && --depth == 0) return index;
         }
@@ -1620,10 +1636,19 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
     /// <param name="CaseInsensitive">The selector's <c>i</c> (true) or <c>s</c> (false) flag
     /// (Selectors 4 §6.3), or null for the document language's default.</param>
     private readonly record struct AttributeFilter(string Name, string? Operator, string? Value, bool? CaseInsensitive);
-    private readonly record struct Pseudo(string Name, string? Argument, int Start, int Length);
+    /// <param name="Name">The name of the pseudo-class, unescaped.</param>
+    /// <param name="WrittenName">The name as the selector spells it.</param>
+    private readonly record struct Pseudo(string Name, string WrittenName, string? Argument, int Start, int Length);
 
-    // A value is a string or an identifier, either of which may hold escapes: `[class=second\ two]`
-    // is the value "second two", as Acid2's second line of face needs.
-    [GeneratedRegex(@"\[\s*(?<name>[^\s~|^$*=\]]+)\s*(?:(?<op>[~|^$*]?=)\s*(?<value>(?:'(?:[^'\\]|\\[\s\S])*'|""(?:[^""\\]|\\[\s\S])*""|(?:[^\]\s\\'""]|\\(?:[0-9a-fA-F]{1,6}\s?|[\s\S]))+))(?:\s+(?<flag>[iIsS]))?)?\s*\]", RegexOptions.Compiled)]
+    // An escape, as CssSyntax.IsValidEscape and ConsumeEscape read it. The group is atomic because an
+    // escape is only ever taken whole: `\abcdef1` can also be split seven ways, and a selector that did
+    // not match was tried with every split of every escape. Nine of them took eight seconds.
+    private const string EscapePattern = @"\\(?>[0-9a-fA-F]{1,6}\s?|[^\n\r\f])";
+
+    // An attribute selector, or an escape outside one: the brackets of `.w-\[10px\]` are part of the
+    // class, and matching an escape is how the search gets past them. A value is a string or an
+    // identifier, either of which may hold escapes: `[class=second\ two]` is the value "second two",
+    // as Acid2's second line of face needs. So may the name, as in `[wire\:loading]`.
+    [GeneratedRegex(EscapePattern + @"|\[\s*(?<name>(?:[^\s~|^$*=\]\\]|" + EscapePattern + @")+)\s*(?:(?<op>[~|^$*]?=)\s*(?<value>(?:'(?:[^'\\]|\\[\s\S])*'|""(?:[^""\\]|\\[\s\S])*""|(?:[^\]\s\\'""]|" + EscapePattern + @")+))(?:\s+(?<flag>[iIsS]))?)?\s*\]", RegexOptions.Compiled)]
     private static partial Regex AttributeRegex();
 }
