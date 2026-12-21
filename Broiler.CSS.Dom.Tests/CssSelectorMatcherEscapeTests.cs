@@ -130,6 +130,64 @@ public sealed class CssSelectorMatcherEscapeTests
     }
 
     /// <summary>
+    /// SVG's <c>xlink:href</c> is <c>href</c> in the XLink namespace, and <c>[xlink\:href]</c> an attribute
+    /// in no namespace with a colon in its name. They have the same qualified name, but do not match.
+    /// </summary>
+    [Fact]
+    public void An_Escaped_Attribute_Name_Is_In_No_Namespace()
+    {
+        var link = CreateLink("link");
+        link.SetAttributeNS("http://www.w3.org/1999/xlink", "xlink:href", "#");
+
+        AssertAnswer(false, link, @"[xlink\:href]");
+        AssertAnswer(true, link, @"a:not([xlink\:href])");
+
+        var plain = CreateLink("link");
+        plain.SetAttribute("xlink:href", "#");
+
+        AssertAnswer(true, plain, @"[xlink\:href]");
+    }
+
+    /// <summary>
+    /// A type selector may begin with an escape: <c>\:a</c> is the type <c>:a</c>, which no link is. The
+    /// scan for the type skipped a leading backslash and read on after it, so that <c>\:a</c> matched every
+    /// link, <c>\61</c> every element and <c>\64 iv</c> none.
+    /// </summary>
+    [Theory]
+    [InlineData(@"\61", "a", true)]
+    [InlineData(@"\61", "b", false)]
+    [InlineData(@"\61 .link", "a", true)]
+    [InlineData(@"\64 iv", "div", true)]
+    [InlineData(@"\:a", "a", false)]
+    [InlineData(@"\:a", ":a", true)]
+    [InlineData(@":is(\:a, \[a)", "a", false)]
+    public void A_Type_Selector_May_Begin_With_An_Escape(string selector, string tag, bool expected) =>
+        AssertAnswer(expected, CreateLink("link", tag), selector);
+
+    [Theory]
+    [InlineData(@"a:f\69rst-child", true)]
+    [InlineData(@"a:n\ot(.missing)", true)]
+    [InlineData(@"a:n\ot(.link)", false)]
+    public void A_Pseudo_Class_Name_May_Hold_Escapes(string selector, bool expected) =>
+        AssertAnswer(expected, CreateLink("link"), selector);
+
+    /// <summary>
+    /// <c>:first-child\:x</c> is one pseudo-class, which does not exist, and not <c>:first-child</c> with
+    /// <c>\:x</c> left over for the class before it.
+    /// </summary>
+    [Fact]
+    public void An_Escape_Does_Not_End_The_Name_Of_A_Pseudo_Class()
+    {
+        const string Selector = @".link:first-child\:x";
+
+        Assert.True(new CssSelectorMatcher().TryMatch(CreateLink("link:x"), Selector, out var matches));
+        Assert.False(matches);
+        Assert.Equal(
+            [new CssSelectorGap(@":first-child\:x", CssSelectorGapKind.Invalid)],
+            CssSelectorMatcher.DescribeGaps(Selector));
+    }
+
+    /// <summary>
     /// An escape can be read in only one way. The pattern that reads attribute selectors could split
     /// <c>\31</c> in three, and tried every combination before it gave up on a selector like this one:
     /// 16 escapes took it six seconds, and each one more close to three times as long.
@@ -149,5 +207,34 @@ public sealed class CssSelectorMatcherEscapeTests
         var matching = Task.Run(() => new CssSelectorMatcher().Matches(element, selector), TestContext.Current.CancellationToken);
 
         await matching.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
+    }
+
+    // The link of <section><a class="{className}"></a><p></p></section>, or another element in its place.
+    private static DomElement CreateLink(string className, string tag = "a")
+    {
+        var document = new DomDocument();
+        var section = document.CreateElement("section");
+        var link = document.CreateElement(tag);
+        link.ClassName = className;
+        document.AppendChild(section);
+        section.AppendChild(link);
+        section.AppendChild(document.CreateElement("p"));
+        return link;
+    }
+
+    /// <summary>
+    /// Asserts that the matcher answers <paramref name="expected"/> and knows it, that a rule with the
+    /// selector applies accordingly, and that nothing in the selector is reported as not modeled.
+    /// </summary>
+    private static void AssertAnswer(bool expected, DomElement element, string selector)
+    {
+        Assert.True(new CssSelectorMatcher().TryMatch(element, selector, out var matches));
+        Assert.Equal(expected, matches);
+
+        var engine = new CssStyleEngine();
+        engine.AddStyleSheet(new CssParser().ParseStyleSheet(selector + " { color: green; }"));
+        Assert.Equal(expected, engine.GetComputedStyle(element).GetPropertyValue("color") == "green");
+
+        Assert.Empty(CssSelectorMatcher.DescribeGaps(selector));
     }
 }
