@@ -87,6 +87,29 @@ public sealed class CssKernelTests
             CssSelectorParser.CalculateSpecificity(selector));
     }
 
+    /// <summary>
+    /// A selector with a pseudo-element in it is not valid in the forgiving list <c>:is()</c> takes, and
+    /// what is not valid there has no specificity (Selectors 4). Two colons in a string are no
+    /// pseudo-element.
+    /// </summary>
+    [Theory]
+    [InlineData(":is(.btn, .btn::before).x", 0, 2, 0)]
+    [InlineData(":is(a, #id::before)", 0, 0, 1)]
+    [InlineData(":is(a, b:is(#id::before))", 0, 0, 1)]
+    [InlineData(":is(::before)", 0, 0, 0)]
+    [InlineData(":is(a, [title='::x'])", 0, 1, 0)]
+    [InlineData(":is(.btn)::before", 0, 1, 1)]
+    public void Selector_Specificity_Leaves_Out_What_Is_Drops(
+        string selector,
+        int ids,
+        int classes,
+        int types)
+    {
+        Assert.Equal(
+            new CssSpecificity(ids, classes, types),
+            CssSelectorParser.CalculateSpecificity(selector));
+    }
+
     [Theory]
     [InlineData("12px", CssUnit.Px)]
     [InlineData("25%", CssUnit.Percent)]

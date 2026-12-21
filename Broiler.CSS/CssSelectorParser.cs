@@ -15,10 +15,22 @@ public static class CssSelectorParser
         return new CssSelectorList(selectors);
     }
 
-    public static CssSpecificity CalculateSpecificity(string? selector)
+    public static CssSpecificity CalculateSpecificity(string? selector) =>
+        CalculateMaximumSpecificity(CssSyntax.SplitTopLevel(selector ?? string.Empty, ','));
+
+    /// <summary>
+    /// The specificity of <c>:is()</c>: that of its most specific argument, leaving out one with a
+    /// pseudo-element in it. The list is forgiving, and what is not valid in it is dropped and has no
+    /// specificity (Selectors 4). A rule nested in <c>.btn, .btn::before</c> is an <c>:is()</c> of that list.
+    /// </summary>
+    private static CssSpecificity CalculateForgivingSpecificity(string? argument) =>
+        CalculateMaximumSpecificity(CssSyntax.SplitTopLevel(argument ?? string.Empty, ',')
+            .Where(static selector => PseudoElementStart(selector, 0, selector.Length) < 0));
+
+    private static CssSpecificity CalculateMaximumSpecificity(IEnumerable<string> selectors)
     {
         var maximum = default(CssSpecificity);
-        foreach (var candidate in CssSyntax.SplitTopLevel(selector ?? string.Empty, ','))
+        foreach (var candidate in selectors)
         {
             var specificity = CalculateComplexSpecificity(candidate);
             if (specificity.CompareTo(maximum) > 0)
@@ -97,7 +109,8 @@ public static class CssSelectorParser
                         var pseudoSpecificity = name switch
                         {
                             "where" => default,
-                            "is" or "not" or "has" => CalculateSpecificity(argument),
+                            "is" => CalculateForgivingSpecificity(argument),
+                            "not" or "has" => CalculateSpecificity(argument),
                             "nth-child" or "nth-last-child" =>
                                 new CssSpecificity(0, 1, 0) + CalculateSpecificity(ExtractNthOfSelector(argument)),
                             _ => new CssSpecificity(0, 1, 0),

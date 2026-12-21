@@ -1209,18 +1209,22 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
     }
 
     /// <summary>
-    /// The offset of the first <c>::</c> of <paramref name="source"/> outside parentheses, brackets and
-    /// strings, or <c>-1</c> when there is none.
+    /// Where the pseudo-element of <paramref name="source"/> starts: the offset of its first <c>::</c>
+    /// outside parentheses, brackets and strings, or <c>-1</c> when there is none.
     /// </summary>
     /// <remarks>
     /// One inside them belongs to an argument or a value. Cut at it, <c>a:not(::after)</c> was the unclosed
     /// <c>a:not(</c>, <c>a:not(b::after)</c> was <c>a:not(b</c>, and <c>[title="::"]</c> was half a selector.
+    /// An escaped colon is part of a name: <c>#\:r1\::before</c> is the id <c>:r1:</c> and a one-colon
+    /// <c>:before</c>, which this does not report.
     /// </remarks>
-    private static int PseudoElementStart(string source)
+    internal static int PseudoElementStart(string source)
     {
-        // MatchesAny asks this for every element, and hardly any selector has one.
-        if (!source.Contains("::", StringComparison.Ordinal))
-            return -1;
+        // The cascade asks this of every rule an element might match. Most have no `::`, and in most that
+        // do nothing is opened or escaped before it.
+        var first = source.IndexOf("::", StringComparison.Ordinal);
+        if (first < 0 || source.AsSpan(0, first).IndexOfAny("([\"'\\") < 0)
+            return first;
 
         var parentheses = 0;
         var brackets = 0;

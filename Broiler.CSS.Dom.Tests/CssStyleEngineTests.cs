@@ -1876,6 +1876,63 @@ public sealed class CssStyleEngineTests
         Assert.Equal("green", EngineWith(css).GetComputedStyle(link, null, "::before").GetPropertyValue("color"));
     }
 
+    // Two colons inside an argument or a string are not the selector's own pseudo-element. Any `::` made
+    // the engine pass the rule over for the element itself, and with it every rule nested in a list that
+    // names a pseudo-element, which is desugared to an :is() of that list.
+    [Theory]
+    [InlineData("a:is(::before, a) { color: green; }", null)]
+    [InlineData("a:not(:is(::before)) { color: green; }", null)]
+    [InlineData("a[title=\"::x\"] { color: green; }", null)]
+    [InlineData(".btn, .btn::before { &.x { color: green; } }", null)]
+    [InlineData("body, body::before { a { color: green; } }", null)]
+    [InlineData("a:is(a, ::after):before { color: green; }", "::before")]
+    [InlineData("a[title=\"::x\"]:before { color: green; }", "::before")]
+    public void Two_Colons_In_An_Argument_Or_A_String_Do_Not_Hide_The_Rule(string css, string? pseudoElement)
+    {
+        var (document, _, body) = NewDocument();
+        var link = document.CreateElement("a");
+        link.ClassName = "btn x";
+        link.SetAttribute("title", "::x");
+        body.AppendChild(link);
+
+        Assert.Equal("green", EngineWith(css).GetComputedStyle(link, null, pseudoElement).GetPropertyValue("color"));
+    }
+
+    // The selector's own pseudo-element starts at its first `::`, and the rule is for that alone. A second
+    // one belongs to the first: `a::part(y)::before` is not the ::before of the link.
+    [Theory]
+    [InlineData("a::before")]
+    [InlineData("a:before")]
+    [InlineData("a::before:hover")]
+    [InlineData("a:is(a, ::after)::before")]
+    [InlineData("::selection")]
+    [InlineData("a::part(y)::before", "::before")]
+    [InlineData("a::before::marker", "::marker")]
+    public void A_Rule_For_A_Pseudo_Element_Styles_Nothing_Else(string selector, string? pseudoElement = null)
+    {
+        var (document, _, body) = NewDocument();
+        var link = document.CreateElement("a");
+        body.AppendChild(link);
+
+        var engine = EngineWith(selector + " { color: green; }");
+
+        Assert.False(engine.GetCascadedDeclaredValues(link, pseudoElement).ContainsKey("color"));
+    }
+
+    // What :is() drops has no specificity either, so the later of two otherwise equal rules wins.
+    [Theory]
+    [InlineData(".btn, .btn::before { &.x { color: red; } }")]
+    [InlineData("a:is(.btn, #id::before) { color: red; }")]
+    public void A_Dropped_Argument_Does_Not_Make_Its_Rule_Win(string css)
+    {
+        var (document, _, body) = NewDocument();
+        var link = document.CreateElement("a");
+        link.ClassName = "btn x";
+        body.AppendChild(link);
+
+        Assert.Equal("green", EngineWith(css + " .btn.x { color: green; }").GetComputedStyle(link).GetPropertyValue("color"));
+    }
+
     // An escaped colon is part of the name it is in and starts no pseudo-element: `.x\:before` is the
     // class "x:before", and `#\:r1\::before` the id ":r1:", as React makes them, and a one-colon :before.
     // The first styled the ::before of every .x, and never the element it names.

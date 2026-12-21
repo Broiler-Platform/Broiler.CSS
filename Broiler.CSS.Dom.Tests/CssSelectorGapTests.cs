@@ -25,6 +25,7 @@ public sealed class CssSelectorGapTests
     [InlineData("p::before, p:after, li::marker, ::selection, dialog::backdrop")]
     [InlineData("a:any-link:has(> img)")]
     [InlineData("input:placeholder-shown + label")]
+    [InlineData("a[title='::x']::before, a[title='::x']")]
     public void A_Modeled_Selector_Has_No_Gaps(string selector) => Assert.Empty(Gaps(selector));
 
     [Theory]
@@ -45,13 +46,19 @@ public sealed class CssSelectorGapTests
     public void A_Gap_Is_Named_With_How_The_Cascade_Answers(string selector, string gap) =>
         Assert.Equal([gap], Gaps(selector));
 
-    /// <summary>What precedes the pseudo-element is a function left open, <c>a:not(</c>, and reading that threw.</summary>
+    /// <summary>
+    /// The pseudo-element is named by itself. Cutting the selector at its last <c>::</c> left a function
+    /// open, <c>a:not(</c>, and reading that threw; then the name came with what follows it, <c>::after)</c>.
+    /// </summary>
     [Theory]
-    [InlineData("a:not(::after)")]
-    [InlineData("a:is(::before)")]
-    [InlineData("a:has(::before)")]
-    public void A_Pseudo_Element_In_An_Argument_Is_Unstyled(string selector) =>
-        Assert.Equal(CssSelectorGapKind.UnstyledPseudoElement, Assert.Single(CssSelectorMatcher.DescribeGaps(selector)).Kind);
+    [InlineData("a:not(::after)", "::after")]
+    [InlineData("a:is(::before)", "::before")]
+    [InlineData("a:has(::before)", "::before")]
+    [InlineData(":is(.btn, .btn::before).x > b", "::before")]
+    [InlineData("a:is(::marker, a)::before", "::marker")]
+    [InlineData("a::part(y)::before", "::part(y)::before")]
+    public void A_Pseudo_Element_In_An_Argument_Is_Unstyled(string selector, string text) =>
+        Assert.Equal(["UnstyledPseudoElement " + text], Gaps(selector));
 
     /// <summary>The escaped colon ends an id, so what follows is one colon and a pseudo-class.</summary>
     [Fact]
