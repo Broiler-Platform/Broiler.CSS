@@ -240,6 +240,13 @@ public static class CssColor4
         if (!TryBindOriginChannels(space, origin, out var bindings, out var channelNames))
             return false;
 
+        // A hue the origin does not have is 0 to the keyword, like any missing component (§4.4).
+        if (bindings.ContainsKey("h"))
+        {
+            var polar = space == "hsla" ? "hsl" : space;
+            bindings["h"] = HueOf(polar, originToken, ToMixSpace(polar, origin)) ?? 0;
+        }
+
         if (!TrySplitComponents(remainder, out var parts, out var alphaToken) || parts.Count != 3)
             return false;
 
@@ -1062,11 +1069,10 @@ public static class CssColor4
         else if (head.Length != 2)
             return false;
 
-        if (!TryMixOperand(arguments[1], out var first, out var firstPercent) ||
-            !TryMixOperand(arguments[2], out var second, out var secondPercent))
-        {
+        if (!TryMixOperand(arguments[1], out var first) || !TryMixOperand(arguments[2], out var second))
             return false;
-        }
+
+        var (firstPercent, secondPercent) = (first.Percent, second.Percent);
 
         // §3.2: an omitted percentage is whatever the other leaves over; both omitted is 50/50; and
         // a pair summing under 100% scales the result's alpha rather than the colours.
@@ -1106,13 +1112,17 @@ public static class CssColor4
         return true;
     }
 
+    /// <summary>A colour to mix, with its share of the mix if it states one.</summary>
+    /// <param name="Written">The colour as it is written, which may spell out a hue (<see cref="HueOf"/>).</param>
+    private readonly record struct MixOperand(
+        (double R, double G, double B, double A) Color, string Written, double? Percent);
+
     /// <summary>One <c>&lt;color&gt; &amp;&amp; &lt;percentage&gt;?</c> operand of a
     /// <c>color-mix()</c>, in either order.</summary>
-    private static bool TryMixOperand(
-        string argument, out (double R, double G, double B, double A) color, out double? percent)
+    private static bool TryMixOperand(string argument, out MixOperand operand)
     {
-        color = default;
-        percent = null;
+        operand = default;
+        double? percent = null;
 
         var tokens = SplitTopLevel(argument, ' ');
         var colorTokens = new List<string>();
@@ -1131,7 +1141,11 @@ public static class CssColor4
             colorTokens.Add(token);
         }
 
-        return colorTokens.Count == 1 && TryResolveAnyColor(colorTokens[0], out color);
+        if (colorTokens.Count != 1 || !TryResolveAnyColor(colorTokens[0], out var color))
+            return false;
+
+        operand = new MixOperand(color, colorTokens[0], percent);
+        return true;
     }
 
     /// <summary>
@@ -1168,8 +1182,7 @@ public static class CssColor4
 
     private static bool TryMixInSpace(
         string space, string hueMethod,
-        (double R, double G, double B, double A) first,
-        (double R, double G, double B, double A) second,
+        MixOperand first, MixOperand second,
         double p1, double p2,
         out (double R, double G, double B, double A) mixed)
     {
@@ -1179,9 +1192,9 @@ public static class CssColor4
         // `transparent` fades the other colour and does not blacken it. Channels are premultiplied by
         // their alpha, mixed, and divided by the alpha of the result, which comes to these weights. If
         // that is 0 there is nothing to weigh and nothing to see.
-        var alpha = (first.A * p1) + (second.A * p2);
-        var w1 = alpha > 0 ? first.A * p1 / alpha : 0;
-        var w2 = alpha > 0 ? second.A * p2 / alpha : 0;
+        var alpha = (first.Color.A * p1) + (second.Color.A * p2);
+        var w1 = alpha > 0 ? first.Color.A * p1 / alpha : 0;
+        var w2 = alpha > 0 ? second.Color.A * p2 / alpha : 0;
 
         switch (space)
         {
@@ -1197,19 +1210,26 @@ public static class CssColor4
             case "hsl":
             case "hwb":
             {
-                var a = ToMixSpace(space, first);
-                var b = ToMixSpace(space, second);
-                var isPolar = space is "lch" or "oklch" or "hsl" or "hwb";
-
-                // In hsl/hwb the hue is the first component; in lch/oklch it is the third.
-                var hueIndex = space is "hsl" or "hwb" ? 0 : 2;
+                var a = ToMixSpace(space, first.Color);
+                var b = ToMixSpace(space, second.Color);
                 var components = new double[3];
                 for (var index = 0; index < 3; index++)
+                    components[index] = (a[index] * w1) + (b[index] * w2);
+
+                if (space is "lch" or "oklch" or "hsl" or "hwb")
                 {
-                    // A hue is an angle and not an amount, so it goes by the percentages alone.
-                    components[index] = isPolar && index == hueIndex
-                        ? InterpolateHue(a[index], b[index], p2, hueMethod)
-                        : (a[index] * w1) + (b[index] * w2);
+                    // A hue is an angle and not an amount, so it goes by the percentages alone. A colour
+                    // without one takes the other's (§12.2), and only then is the arc between them chosen:
+                    // the longer one from a hue to itself is the whole circle. If neither has a hue, nor
+                    // does the mix, and a missing component is 0.
+                    var hueA = HueOf(space, first.Written, a);
+                    var hueB = HueOf(space, second.Written, b);
+                    var hue = (hueA ?? hueB) is { } from && (hueB ?? hueA) is { } to
+                        ? InterpolateHue(from, to, p2, hueMethod)
+                        : 0;
+
+                    // In hsl/hwb the hue is the first component; in lch/oklch it is the third.
+                    components[space is "hsl" or "hwb" ? 0 : 2] = hue;
                 }
 
                 var rgb = FromMixSpace(space, components);
@@ -1220,6 +1240,83 @@ public static class CssColor4
             default:
                 return false;
         }
+    }
+
+    /// <summary>The least chroma that has a hue, in <c>lch()</c> and <c>oklch()</c> alike. Chromium draws
+    /// the line here, so that <c>#6c757d</c> is a grey to the second and slightly blue to the first.</summary>
+    private const double LeastChromaWithHue = 0.02;
+
+    /// <summary>How far apart the channels of a grey may be, on a scale of 1, from rounding alone.</summary>
+    private const double GreyTolerance = 1e-6;
+
+    /// <summary>
+    /// The hue that a colour brings to the polar <paramref name="space"/>, or null when it has none, as
+    /// white, black and the greys do not.
+    /// </summary>
+    /// <param name="written">The colour as it is written, which may spell the hue out.</param>
+    /// <param name="converted">Its components in <paramref name="space"/>, from <see cref="ToMixSpace"/>.</param>
+    /// <remarks>
+    /// <para>
+    /// CSS Color 4 §4.4 makes the hue of a colour without chroma powerless, and missing once it is
+    /// converted. The conversion itself always yields a number: for a grey it is 0 in <c>hsl()</c> and
+    /// <c>hwb()</c>, which is red, and in <c>lch()</c> and <c>oklch()</c> the angle between two rounding
+    /// errors. Mixed as if it were the colour's own, it made white and blue in <c>oklch</c> green.
+    /// </para>
+    /// <para>
+    /// A hue that is spelled out is no rounding error, so a grey keeps one that is written for the same
+    /// space: the 0 of <c>oklch(1 0 0)</c>, a common way to write white, pulls a mix in <c>oklch</c>
+    /// towards pink, as it does in a browser. <c>none</c> is no hue in any space, whatever the chroma.
+    /// </para>
+    /// <para>
+    /// Any other colour has the hue it converts to, even if it is written with one. The two differ only
+    /// outside sRGB, where the conversion starts from the colour it was mapped to, and the written hue
+    /// would not go with that colour's lightness and chroma.
+    /// </para>
+    /// </remarks>
+    private static double? HueOf(string space, string written, double[] converted)
+    {
+        var isWritten = TryReadWrittenHue(written, out var writtenSpace, out var token);
+        if (isWritten && token.Equals("none", StringComparison.OrdinalIgnoreCase))
+            return null;
+
+        var (hasHue, hue) = space switch
+        {
+            "hsl" => (converted[1] > 0, converted[0]),
+            "hwb" => (converted[1] + converted[2] < 1 - GreyTolerance, converted[0]),
+            _ => (converted[1] >= LeastChromaWithHue, converted[2]),
+        };
+        if (hasHue)
+            return hue;
+
+        return isWritten && writtenSpace == space && TryAngle(token, out var spelledOut)
+            ? NormalizeDegrees(spelledOut)
+            : null;
+    }
+
+    /// <summary>The hue in a colour as it is written, and the polar space it is written in: <c>120</c>
+    /// and <c>oklch</c> for <c>oklch(0.5 0 120)</c>.</summary>
+    private static bool TryReadWrittenHue(string written, out string space, out string hue)
+    {
+        space = hue = string.Empty;
+        if (written.Equals("currentcolor", StringComparison.OrdinalIgnoreCase))
+            written = _currentColor?.Trim() ?? string.Empty;
+
+        // Three components, or four with the alpha of a legacy hsla(); a relative colour, whose origin is
+        // written among them, has five.
+        if (!TryReadFunctionName(written, 0, out var name, out var openParen) || !written.EndsWith(')') ||
+            !TrySplitComponents(written[(openParen + 1)..^1], out var parts, out _) || parts.Count is not (3 or 4))
+        {
+            return false;
+        }
+
+        space = name == "hsla" ? "hsl" : name;
+        hue = space switch
+        {
+            "hsl" or "hwb" => parts[0],
+            "lch" or "oklch" => parts[2],
+            _ => string.Empty,
+        };
+        return hue.Length > 0;
     }
 
     private static double[] ToMixSpace(string space, (double R, double G, double B, double A) color)
@@ -1671,7 +1768,7 @@ public static class CssColor4
         var lightness = (max + min) / 2.0;
         var delta = max - min;
 
-        if (delta <= 0)
+        if (delta < GreyTolerance)
             return (0, 0, lightness);
 
         var saturation = delta / (1 - Math.Abs((2 * lightness) - 1));

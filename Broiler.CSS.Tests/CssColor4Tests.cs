@@ -186,6 +186,10 @@ public sealed class CssColor4Tests
     [InlineData("xyz")]
     [InlineData("xyz-d50")]
     [InlineData("xyz-d65")]
+    [InlineData("lch")]
+    [InlineData("oklch")]
+    [InlineData("hsl")]
+    [InlineData("hwb")]
     public void MixingInTransparentOnlyFades(string space)
     {
         Assert.Equal("rgba(51, 102, 153, 0.5)", CssColor4.NormalizeColorFunctions($"color-mix(in {space}, #336699, transparent)"));
@@ -228,6 +232,82 @@ public sealed class CssColor4Tests
         var shorter = Resolve("color-mix(in hsl, hsl(20 100% 50%), hsl(320 100% 50%))");
         var longer = Resolve("color-mix(in hsl longer hue, hsl(20 100% 50%), hsl(320 100% 50%))");
         Assert.NotEqual((shorter.R, shorter.G, shorter.B), (longer.R, longer.G, longer.B));
+    }
+
+    /// <summary>
+    /// White, black and the greys have no hue, so in a polar space they take the other colour's (CSS
+    /// Color 4 §12.2). They were mixed with the number their conversion yields: 0, which is red, in
+    /// <c>hsl</c> and <c>hwb</c>, and in <c>lch</c> and <c>oklch</c> the angle between two rounding
+    /// errors, which made white and blue green. The expected colours are the values Chromium computes.
+    /// </summary>
+    [Theory]
+    [InlineData("color-mix(in oklch, white, blue)", "oklch(0.725987 0.15663 264.051)")]
+    [InlineData("color-mix(in oklch, blue, black)", "oklch(0.225991 0.156605 264.051)")]
+    [InlineData("color-mix(in lch, gray, red)", "lch(53.9372 53.4327 40.856)")]
+    [InlineData("color-mix(in hsl, white, blue)", "color(srgb 0.625 0.625 0.875)")]
+    [InlineData("color-mix(in hwb, white, blue)", "color(srgb 0.5 0.5 1)")]
+    // A grey with a touch of blue. Both spaces draw the line at a chroma of 0.02, which is far more
+    // colour in oklch than in lch.
+    [InlineData("color-mix(in lch, #6c757d, red)", "lch(51.4827 56.4462 324.912)")]
+    [InlineData("color-mix(in oklch, #6c757d, red)", "oklch(0.592748 0.137089 29.2346)")]
+    // The longer way from a hue to itself is all the way round.
+    [InlineData("color-mix(in oklch longer hue, white, blue)", "oklch(0.725987 0.15663 84.0509)")]
+    public void AColorWithoutAHueTakesTheOthers(string mix, string computed)
+    {
+        var expected = Resolve(computed);
+        AssertClose(mix, expected.R, expected.G, expected.B);
+    }
+
+    /// <summary>A hue that is spelled out counts in the space it is written for, whatever the chroma,
+    /// and in no other; <c>none</c> is no hue in any. Again as Chromium has it.</summary>
+    [Theory]
+    [InlineData("color-mix(in oklch, oklch(1 0 0), blue)", "oklch(0.725991 0.156605 312.025)")]
+    [InlineData("color-mix(in hsl, hsla(120, 0%, 40%, 1), blue)", "color(srgb 0.225 0.675 0.675)")]
+    [InlineData("color-mix(in hwb, hwb(120 60% 40%), blue)", "color(srgb 0.3 0.8 0.8)")]
+    [InlineData("color-mix(in oklch, lch(50 0 120), blue)", "oklch(0.510473 0.156612 264.051)")]
+    [InlineData("color-mix(in oklch, oklch(0.5 0.1 none), blue)", "oklch(0.475991 0.206605 264.051)")]
+    [InlineData("color-mix(in oklch, lch(50 20 none), blue)", "oklch(0.513743 0.186649 264.051)")]
+    public void AWrittenHueCountsInItsOwnSpace(string mix, string computed)
+    {
+        var expected = Resolve(computed);
+        AssertClose(mix, expected.R, expected.G, expected.B);
+    }
+
+    [Fact]
+    public void AWrittenHueReachesAMixThroughCurrentColor()
+    {
+        Assert.Equal(
+            CssColor4.NormalizeColorFunctions("color-mix(in oklch, oklch(1 0 0), blue)"),
+            CssColor4.NormalizeColorFunctions("color-mix(in oklch, currentcolor, blue)", "oklch(1 0 0)"));
+    }
+
+    /// <summary>With no hue on either side there is none in the mix, and the longer way round does not
+    /// make one up.</summary>
+    [Fact]
+    public void TwoColorsWithoutAHueMixToOneWithout()
+    {
+        var grey = Resolve("color-mix(in oklch longer hue, white, black)");
+        Assert.Equal((grey.R, grey.R), (grey.G, grey.B));
+
+        Assert.Equal(
+            Resolve("oklch(0.5 0.1 0 / 0.25)"),
+            Resolve("color-mix(in oklch longer hue, transparent, oklch(0.5 0.1 none) 25%)"));
+    }
+
+    /// <summary>
+    /// A grey converted from another space has channels a rounding error apart, which is no hue and no
+    /// saturation. Chromium takes it for both here, so the expected colours are not its own but those of
+    /// the grey's <c>rgb()</c> spelling.
+    /// </summary>
+    [Theory]
+    [InlineData("hsl", "oklch(1 0 0)", "white")]
+    [InlineData("hsl", "lab(40 0 0)", "rgb(94 94 94 / 1)")]
+    [InlineData("hwb", "oklch(0.5 0 120)", "rgb(99 99 99 / 1)")]
+    [InlineData("hwb", "color(xyz-d65 0 0 0)", "black")]
+    public void AConvertedGreyHasNoHueEither(string space, string converted, string plain)
+    {
+        var expected = Resolve($"color-mix(in {space}, {plain}, #336699)");
+        AssertClose($"color-mix(in {space}, {converted}, #336699)", expected.R, expected.G, expected.B);
     }
 
     /// <summary>Without a <c>currentcolor</c> the caller supplies, the mix is left unconverted
@@ -315,6 +395,35 @@ public sealed class CssColor4Tests
             Resolve("rgb(64 128 192 / 1)"),
             Resolve("color(from rgb(64 128 192 / 1) xyz-d65 x y z)"));
         Assert.False(CssColor4.TryParse("color(from red xyz-d65 r g b)", out _));
+    }
+
+    /// <summary>A grey has no hue to lend a relative colour either: the keyword is 0, unless the origin
+    /// spells a hue out for the same space.</summary>
+    [Theory]
+    [InlineData("lch(from gray 42 67.5 calc(h + 40))", "lch(42 67.5 40)")]
+    [InlineData("oklch(from white 0.6 0.168 calc(h + 40))", "oklch(0.6 0.168 40)")]
+    [InlineData("oklch(from #6c757d l 0.1 h)", "oklch(0.557531 0.1 0)")]
+    [InlineData("oklch(from oklch(0.5 0 120) l 0.1 h)", "oklch(0.5 0.1 120)")]
+    [InlineData("oklch(from oklch(0.6 0 510) l 0.1 calc(h / 2))", "oklch(0.6 0.1 75)")]
+    [InlineData("oklch(from lch(50 0 120) l 0.1 h)", "oklch(0.568964 0.1 0)")]
+    [InlineData("hsla(from hsl(120 0% 40% / 1) h 50 40)", "hsl(120 50% 40% / 1)")]
+    [InlineData("hsl(from lab(50 0 0) h 50 40)", "hsl(0 50% 40% / 1)")]
+    public void ARelativeColorsHueIsZeroForAGreyOrigin(string relative, string absolute)
+    {
+        var expected = Resolve(absolute);
+        AssertClose(relative, expected.R, expected.G, expected.B);
+    }
+
+    /// <summary>A colour outside sRGB is mapped into it before its channels are read, hue and all, so
+    /// naming them straight through is still an identity: its hue as written would not go with the
+    /// lightness and chroma it was mapped to.</summary>
+    [Theory]
+    [InlineData("lch(from lch(79.421 49.131 232.562) l c h)", "lch(79.421 49.131 232.562)")]
+    [InlineData("oklch(from oklch(0.8 0.3 150) l c h)", "oklch(0.8 0.3 150)")]
+    public void AnOriginOutsideSrgbKeepsTheHueItIsMappedTo(string relative, string absolute)
+    {
+        var expected = Resolve(absolute);
+        AssertClose(relative, expected.R, expected.G, expected.B);
     }
 
     // ---------------------------------------------------------------- gamut mapping
