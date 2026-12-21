@@ -126,7 +126,7 @@ public sealed partial class CssStyleEngine
         if (v.Length == 0)
             return false;
 
-        if (v is "inherit" or "initial" or "unset" or "revert" or "revert-layer")
+        if (IsCssWideKeyword(v))
             return true;
         if (v is "currentcolor" or "transparent")
             return true;

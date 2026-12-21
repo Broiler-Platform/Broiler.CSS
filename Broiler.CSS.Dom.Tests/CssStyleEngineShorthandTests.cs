@@ -40,6 +40,24 @@ public sealed class CssStyleEngineShorthandTests
     public void Shorthand_Fills_In_Its_Longhands(string declarations, string added) =>
         Assert.Equal(added, Expand(declarations));
 
+    // CSS Cascade §7.3. The keywords are matched without regard to case, and written in lower case.
+    [Theory]
+    [InlineData("font: inherit",
+        "font-style: inherit; font-variant: inherit; font-weight: inherit; font-size: inherit; line-height: inherit; font-family: inherit")]
+    [InlineData("margin: initial", "margin-top: initial; margin-right: initial; margin-bottom: initial; margin-left: initial")]
+    [InlineData("border: Unset",
+        "border-width: unset; border-style: unset; border-color: unset; " +
+        "border-top-width: unset; border-right-width: unset; border-bottom-width: unset; border-left-width: unset; " +
+        "border-top-style: unset; border-right-style: unset; border-bottom-style: unset; border-left-style: unset; " +
+        "border-top-color: unset; border-right-color: unset; border-bottom-color: unset; border-left-color: unset")]
+    [InlineData("border-left: revert", "border-left-width: revert; border-left-style: revert; border-left-color: revert")]
+    [InlineData("outline: REVERT-LAYER", "outline-width: revert-layer; outline-style: revert-layer; outline-color: revert-layer")]
+    [InlineData("background: inherit; background-clip: content-box",
+        "background-color: inherit; background-image: inherit; background-repeat: inherit; background-attachment: inherit; " +
+        "background-position: inherit; background-size: inherit; background-origin: inherit")]
+    public void Css_Wide_Keyword_Goes_To_Each_Longhand(string declarations, string added) =>
+        Assert.Equal(added, Expand(declarations));
+
     [Theory]
     [InlineData("inset: 1px 2px; left: 9px", "top: 1px; right: 2px; bottom: 1px")]
     [InlineData("INSET: 1px; Top: 9px", "right: 1px; bottom: 1px; left: 1px")]

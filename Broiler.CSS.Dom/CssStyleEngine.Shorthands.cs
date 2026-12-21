@@ -94,22 +94,27 @@ public sealed partial class CssStyleEngine
             ExpandBackgroundShorthand(computed, bgVal);
     }
 
+    /// <summary>
+    /// CSS Cascade §7.3: a CSS-wide keyword that is the whole value of a shorthand is the value of each
+    /// of its <paramref name="longhands"/>. False when <paramref name="value"/> is anything else.
+    /// </summary>
+    private static bool TryExpandCssWideKeyword(
+        IDictionary<string, string> computed, string value, params ReadOnlySpan<string> longhands)
+    {
+        if (!IsCssWideKeyword(value))
+            return false;
+
+        var keyword = value.Trim().ToLowerInvariant();
+        foreach (var longhand in longhands)
+            computed.TryAdd(longhand, keyword);
+        return true;
+    }
+
     private static void ExpandFontShorthand(IDictionary<string, string> computed, string value)
     {
-        if (string.IsNullOrWhiteSpace(value))
+        if (string.IsNullOrWhiteSpace(value) || TryExpandCssWideKeyword(computed, value,
+                "font-style", "font-variant", "font-weight", "font-size", "line-height", "font-family"))
             return;
-
-        var whole = value.Trim().ToLowerInvariant();
-        if (whole is "inherit" or "initial" or "unset" or "revert" or "revert-layer")
-        {
-            computed.TryAdd("font-style", whole);
-            computed.TryAdd("font-variant", whole);
-            computed.TryAdd("font-weight", whole);
-            computed.TryAdd("font-size", whole);
-            computed.TryAdd("line-height", whole);
-            computed.TryAdd("font-family", whole);
-            return;
-        }
 
         var tokens = SplitCssValues(value);
         if (tokens.Length == 0)
@@ -325,6 +330,13 @@ public sealed partial class CssStyleEngine
     /// </remarks>
     private static (string Width, string Style, string Color) ResolveBorderComponents(string value)
     {
+        // A CSS-wide keyword is the value of each component.
+        if (IsCssWideKeyword(value))
+        {
+            var keyword = value.Trim().ToLowerInvariant();
+            return (keyword, keyword, keyword);
+        }
+
         string? width = null, style = null, color = null;
 
         foreach (var part in SplitCssValues(value))
@@ -356,18 +368,6 @@ public sealed partial class CssStyleEngine
 
     private static void ExpandBorderShorthand(IDictionary<string, string> computed, string value)
     {
-        var whole = value.Trim().ToLowerInvariant();
-        if (whole is "inherit" or "initial" or "unset" or "revert" or "revert-layer")
-        {
-            computed.TryAdd("border-width", whole);
-            computed.TryAdd("border-style", whole);
-            computed.TryAdd("border-color", whole);
-            ExpandBoxShorthand(computed, whole, "border-top-width", "border-right-width", "border-bottom-width", "border-left-width");
-            ExpandBoxShorthand(computed, whole, "border-top-style", "border-right-style", "border-bottom-style", "border-left-style");
-            ExpandBoxShorthand(computed, whole, "border-top-color", "border-right-color", "border-bottom-color", "border-left-color");
-            return;
-        }
-
         var (width, style, color) = ResolveBorderComponents(value);
 
         computed.TryAdd("border-width", width);
@@ -386,14 +386,8 @@ public sealed partial class CssStyleEngine
     /// </summary>
     private static void ExpandOutlineShorthand(IDictionary<string, string> computed, string value)
     {
-        var whole = value.Trim().ToLowerInvariant();
-        if (whole is "inherit" or "initial" or "unset" or "revert" or "revert-layer")
-        {
-            computed.TryAdd("outline-width", whole);
-            computed.TryAdd("outline-style", whole);
-            computed.TryAdd("outline-color", whole);
+        if (TryExpandCssWideKeyword(computed, value, "outline-width", "outline-style", "outline-color"))
             return;
-        }
 
         var parts = SplitCssValues(value);
         string? width = null, style = null, color = null;
@@ -417,15 +411,6 @@ public sealed partial class CssStyleEngine
 
     private static void ExpandBorderSideShorthand(IDictionary<string, string> computed, string value, string side)
     {
-        var whole = value.Trim().ToLowerInvariant();
-        if (whole is "inherit" or "initial" or "unset" or "revert" or "revert-layer")
-        {
-            computed.TryAdd($"border-{side}-width", whole);
-            computed.TryAdd($"border-{side}-style", whole);
-            computed.TryAdd($"border-{side}-color", whole);
-            return;
-        }
-
         var (width, style, color) = ResolveBorderComponents(value);
 
         computed.TryAdd($"border-{side}-width", width);
@@ -457,13 +442,8 @@ public sealed partial class CssStyleEngine
         // keyword (see the `inherit`/`auto` branch) and leave background-color at its initial
         // `transparent`, so an author `background: inherit` never inherited the parent's colour.
         // Kept verbatim like a longhand CSS-wide keyword; the renderer resolves it against the parent.
-        var whole = value.Trim().ToLowerInvariant();
-        if (whole is "inherit" or "initial" or "unset" or "revert" or "revert-layer")
-        {
-            foreach (var longhand in BackgroundLonghandProperties)
-                computed.TryAdd(longhand, whole);
+        if (TryExpandCssWideKeyword(computed, value, BackgroundLonghandProperties))
             return;
-        }
 
         var layers = SplitOnTopLevelCommas(value);
         if (layers.Count == 0)

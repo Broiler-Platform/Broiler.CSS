@@ -34,7 +34,7 @@ public sealed partial class CssStyleEngine
         var v = value.Trim().ToLowerInvariant();
 
         // CSS-wide keywords are always valid.
-        if (v is "inherit" or "initial" or "unset" or "revert" or "revert-layer")
+        if (IsCssWideKeyword(v))
             return true;
 
         // Custom-property references and env() are validated after substitution,

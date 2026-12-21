@@ -2180,6 +2180,7 @@ public sealed class CssStyleEngineTests
     [InlineData("((color: green))", true)]                                 // 003 nested condition
     [InlineData("(color: green !important)", true)]                        // 004 !important ignored
     [InlineData("(color: rainbow)", false)]                                // 005 invalid <color>
+    [InlineData("(color: Unset)", true)]                                   // a CSS-wide keyword
     [InlineData("(color: rainbow) or (color: green)", true)]               // 006
     [InlineData("(color: green) or (color: rainbow)", true)]               // 007
     [InlineData("(color: green) and (color: blue)", true)]                 // 008
