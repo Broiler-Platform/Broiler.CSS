@@ -375,7 +375,7 @@ public static class CssSelectorParser
                 index = ConsumeEscape(text, index);
                 continue;
             }
-            if (!IsNameCharacter(text[index]))
+            if (!CssSyntax.IsNameCharacter(text[index]))
                 break;
             index++;
         }
@@ -565,11 +565,7 @@ public static class CssSelectorParser
         return index;
     }
 
-    private static bool IsNameStart(char character) =>
-        char.IsLetter(character) || character is '_' or '-' || character >= 0x80;
+    private static bool IsNameStart(char character) => CssSyntax.IsNameStart(character) || character == '-';
 
     private static bool StartsName(char character) => IsNameStart(character) || character == '\\';
-
-    private static bool IsNameCharacter(char character) =>
-        IsNameStart(character) || char.IsDigit(character);
 }

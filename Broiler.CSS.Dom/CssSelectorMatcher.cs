@@ -1122,7 +1122,7 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
         while (index < source.Length)
         {
             if (source[index] == '\\') index = ConsumeEscape(source, index);
-            else if (IsNameCharacter(source[index]) || source[index] == '|') index++;
+            else if (CssSyntax.IsNameCharacter(source[index]) || source[index] == '|') index++;
             else break;
         }
         return index;
@@ -1277,8 +1277,7 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
         }
         return result.ToString();
     }
-    private static bool IsNameStart(char character) => char.IsLetter(character) || character is '_' or '-' || character >= 0x80;
-    private static bool IsNameCharacter(char character) => IsNameStart(character) || char.IsDigit(character);
+    private static bool IsNameStart(char character) => CssSyntax.IsNameStart(character) || character == '-';
     private static bool AsciiEquals(string left, string right) => string.Equals(left, right, StringComparison.OrdinalIgnoreCase);
 
     private static bool IsNamed(DomElement element, params ReadOnlySpan<string> names)

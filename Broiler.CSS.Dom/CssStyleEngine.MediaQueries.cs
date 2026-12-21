@@ -736,17 +736,14 @@ public sealed partial class CssStyleEngine
     // a hyphen and a digit: -5px is a length.
     private static bool IsMediaIdent(string value)
     {
-        if (value.Length == 0)
+        var start = value.StartsWith('-') ? 1 : 0;
+        if (value.Length == 0 || (value.Length > start && char.IsAsciiDigit(value[start])))
             return false;
 
-        for (var i = 0; i < value.Length; i++)
+        foreach (var c in value)
         {
-            var c = value[i];
-            if (char.IsLetter(c) || c is '-' or '_' || c > 0x7F)
-                continue;
-            if (char.IsDigit(c) && i > 0 && (i > 1 || value[0] != '-'))
-                continue;
-            return false;
+            if (!CssSyntax.IsNameCharacter(c))
+                return false;
         }
         return true;
     }
