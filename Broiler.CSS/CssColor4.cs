@@ -237,7 +237,7 @@ public static class CssColor4
             remainder = spaceSplit[spaceEnd..].ToString();
         }
 
-        if (!TryBindOriginChannels(space, origin, out var bindings, out var channelNames))
+        if (!TryBindOriginChannels(space, origin, out var bindings, out var percentReferences))
             return false;
 
         if (!TrySplitComponents(remainder, out var parts, out var alphaToken) || parts.Count != 3)
@@ -246,7 +246,7 @@ public static class CssColor4
         var resolved = new double[3];
         for (var index = 0; index < 3; index++)
         {
-            if (!TryRelativeComponent(parts[index], bindings, channelNames[index], out resolved[index]))
+            if (!TryRelativeComponent(parts[index], bindings, percentReferences[index], out resolved[index]))
                 return false;
         }
 
@@ -255,7 +255,7 @@ public static class CssColor4
         double alpha;
         if (alphaToken is null)
             alpha = origin.A;
-        else if (!TryRelativeComponent(alphaToken, bindings, "alpha", out alpha))
+        else if (!TryRelativeComponent(alphaToken, bindings, percentReference: 1.0, out alpha))
             return false;
 
         return TryResolveAnyColor(BuildAbsolute(name, space, resolved, Clamp(alpha, 0, 1)), out rgba);
@@ -296,17 +296,24 @@ public static class CssColor4
 
     /// <summary>
     /// The origin colour's coordinates in the destination space, keyed by the channel names that
-    /// space exposes, plus <c>alpha</c>.
+    /// space exposes, plus <c>alpha</c>; and what <c>100%</c> is worth in each of its components.
     /// </summary>
+    /// <param name="percentReferences">
+    /// CSS Color 4's percent reference range of each component, the one the absolute notation of the
+    /// same space uses; null for a hue, which takes no percentage. It belongs to the space and not to
+    /// the channel's name: <c>b</c> is a blue of 255 in <c>rgb()</c>, a blackness of 100 in
+    /// <c>hwb()</c>, and an axis of 125 in <c>lab()</c> and of 0.4 in <c>oklab()</c>.
+    /// </param>
     private static bool TryBindOriginChannels(
         string space,
         (double R, double G, double B, double A) origin,
         out Dictionary<string, double> bindings,
-        out string[] channelNames)
+        out double?[] percentReferences)
     {
         bindings = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
-        channelNames = Array.Empty<string>();
+        percentReferences = Array.Empty<double?>();
 
+        string[] channelNames;
         double[] channels;
         switch (space)
         {
@@ -314,6 +321,7 @@ public static class CssColor4
             case "rgba":
                 channelNames = new[] { "r", "g", "b" };
                 channels = new[] { origin.R, origin.G, origin.B };
+                percentReferences = new double?[] { 255.0, 255.0, 255.0 };
                 break;
             case "hsl":
             case "hsla":
@@ -321,6 +329,7 @@ public static class CssColor4
                 var (h, s, l) = RgbToHsl(origin.R / 255.0, origin.G / 255.0, origin.B / 255.0);
                 channelNames = new[] { "h", "s", "l" };
                 channels = new[] { h, s * 100.0, l * 100.0 };
+                percentReferences = new double?[] { null, 100.0, 100.0 };
                 break;
             }
 
@@ -329,6 +338,7 @@ public static class CssColor4
                 var (h, w, b) = RgbToHwb(origin.R / 255.0, origin.G / 255.0, origin.B / 255.0);
                 channelNames = new[] { "h", "w", "b" };
                 channels = new[] { h, w * 100.0, b * 100.0 };
+                percentReferences = new double?[] { null, 100.0, 100.0 };
                 break;
             }
 
@@ -336,17 +346,24 @@ public static class CssColor4
             case "oklab":
                 channelNames = new[] { "l", "a", "b" };
                 channels = ToMixSpace(space, origin);
+                percentReferences = space == "lab"
+                    ? new double?[] { 100.0, 125.0, 125.0 }
+                    : new double?[] { 1.0, 0.4, 0.4 };
                 break;
             case "lch":
             case "oklch":
                 channelNames = new[] { "l", "c", "h" };
                 channels = ToMixSpace(space, origin);
+                percentReferences = space == "lch"
+                    ? new double?[] { 100.0, 150.0, null }
+                    : new double?[] { 1.0, 0.4, null };
                 break;
             case "xyz":
             case "xyz-d50":
             case "xyz-d65":
                 channelNames = new[] { "x", "y", "z" };
                 channels = ToMixSpace(space, origin);
+                percentReferences = new double?[] { 1.0, 1.0, 1.0 };
                 break;
             case "srgb":
             case "srgb-linear":
@@ -357,6 +374,7 @@ public static class CssColor4
             case "rec2020":
                 channelNames = new[] { "r", "g", "b" };
                 channels = SrgbToPredefined(space, origin);
+                percentReferences = new double?[] { 1.0, 1.0, 1.0 };
                 break;
             default:
                 return false;
@@ -421,7 +439,7 @@ public static class CssColor4
     /// <c>none</c>, or a <c>calc()</c> over those.
     /// </summary>
     private static bool TryRelativeComponent(
-        string token, Dictionary<string, double> bindings, string channelName, out double value)
+        string token, Dictionary<string, double> bindings, double? percentReference, out double value)
     {
         value = 0;
         if (string.IsNullOrEmpty(token))
@@ -431,41 +449,27 @@ public static class CssColor4
             return true;
 
         if (token.StartsWith("calc(", StringComparison.OrdinalIgnoreCase) && token.EndsWith(')'))
-            return TryEvaluateCalc(token[5..^1], bindings, out value);
+            return TryEvaluateCalc(token[5..^1], bindings, percentReference, out value);
 
-        // A percentage in a relative colour is relative to that channel's own reference range, the
-        // same one the absolute notation uses — which is why the channel name has to come along.
-        return TryComponent(token, PercentReferenceFor(channelName, bindings), out value);
+        // A percentage in a relative colour is relative to that component's own reference range in
+        // the destination space, the same one the absolute notation uses.
+        return TryComponent(token, percentReference, out value);
     }
-
-    /// <summary>What <c>100%</c> means for a named channel, so a percentage component resolves the
-    /// way the absolute notation would resolve it.</summary>
-    private static double PercentReferenceFor(string channelName, Dictionary<string, double> bindings)
-        => channelName switch
-        {
-            "alpha" => 1.0,
-            "s" or "w" => 100.0,
-            // Lightness: 100 in lab/lch, 1 in oklab/oklch — told apart by the magnitude the origin
-            // bound, since both spaces name the channel `l`.
-            "l" => bindings.TryGetValue("l", out var l) && Math.Abs(l) > 1.5 ? 100.0 : 1.0,
-            "c" => 150.0,
-            "a" => 125.0,
-            "h" or "x" or "y" or "z" => 1.0,
-            _ => 1.0,
-        };
 
     /// <summary>
     /// A <c>calc()</c> over the bound channel keywords: the four operators, parentheses and unary
     /// minus. Deliberately no units, lengths or nested CSS functions — a relative colour's
     /// arithmetic is on plain numbers, and anything richer is left unconverted rather than
-    /// half-evaluated.
+    /// half-evaluated. A percentage is the number it stands for in the component the <c>calc()</c>
+    /// is, so <c>calc(50%)</c> is what <c>50%</c> is. The two may be mixed, as in
+    /// <c>calc(l - 10%)</c>, which a browser rejects.
     /// </summary>
     private static bool TryEvaluateCalc(
-        string expression, Dictionary<string, double> bindings, out double value)
+        string expression, Dictionary<string, double> bindings, double? percentReference, out double value)
     {
         var position = 0;
         value = 0;
-        if (!TryParseSum(expression, bindings, ref position, out var result))
+        if (!TryParseSum(expression, bindings, percentReference, ref position, out var result))
             return false;
 
         SkipSpace(expression, ref position);
@@ -483,9 +487,9 @@ public static class CssColor4
     }
 
     private static bool TryParseSum(
-        string text, Dictionary<string, double> bindings, ref int position, out double value)
+        string text, Dictionary<string, double> bindings, double? percentReference, ref int position, out double value)
     {
-        if (!TryParseProduct(text, bindings, ref position, out value))
+        if (!TryParseProduct(text, bindings, percentReference, ref position, out value))
             return false;
 
         while (true)
@@ -495,16 +499,16 @@ public static class CssColor4
                 return true;
 
             var op = text[position++];
-            if (!TryParseProduct(text, bindings, ref position, out var operand))
+            if (!TryParseProduct(text, bindings, percentReference, ref position, out var operand))
                 return false;
             value = op == '+' ? value + operand : value - operand;
         }
     }
 
     private static bool TryParseProduct(
-        string text, Dictionary<string, double> bindings, ref int position, out double value)
+        string text, Dictionary<string, double> bindings, double? percentReference, ref int position, out double value)
     {
-        if (!TryParseUnary(text, bindings, ref position, out value))
+        if (!TryParseUnary(text, bindings, percentReference, ref position, out value))
             return false;
 
         while (true)
@@ -514,7 +518,7 @@ public static class CssColor4
                 return true;
 
             var op = text[position++];
-            if (!TryParseUnary(text, bindings, ref position, out var operand))
+            if (!TryParseUnary(text, bindings, percentReference, ref position, out var operand))
                 return false;
             if (op == '/' && operand == 0)
                 return false;
@@ -523,7 +527,7 @@ public static class CssColor4
     }
 
     private static bool TryParseUnary(
-        string text, Dictionary<string, double> bindings, ref int position, out double value)
+        string text, Dictionary<string, double> bindings, double? percentReference, ref int position, out double value)
     {
         value = 0;
         SkipSpace(text, ref position);
@@ -533,7 +537,7 @@ public static class CssColor4
         if (text[position] == '-')
         {
             position++;
-            if (!TryParseUnary(text, bindings, ref position, out value))
+            if (!TryParseUnary(text, bindings, percentReference, ref position, out value))
                 return false;
             value = -value;
             return true;
@@ -542,13 +546,13 @@ public static class CssColor4
         if (text[position] == '+')
         {
             position++;
-            return TryParseUnary(text, bindings, ref position, out value);
+            return TryParseUnary(text, bindings, percentReference, ref position, out value);
         }
 
         if (text[position] == '(')
         {
             position++;
-            if (!TryParseSum(text, bindings, ref position, out value))
+            if (!TryParseSum(text, bindings, percentReference, ref position, out value))
                 return false;
             SkipSpace(text, ref position);
             if (position >= text.Length || text[position] != ')')
@@ -568,11 +572,8 @@ public static class CssColor4
             return false;
 
         var token = text[start..position];
-        if (bindings.TryGetValue(token, out value))
-            return true;
-
-        return double.TryParse(
-            token.TrimEnd('%'), NumberStyles.Float, CultureInfo.InvariantCulture, out value);
+        return bindings.TryGetValue(token, out value) ||
+            TryNumberOrPercentage(token, percentReference, out value);
     }
 
     /// <summary>Re-spells a resolved relative colour as the equivalent absolute one, so the single
@@ -812,27 +813,34 @@ public static class CssColor4
     /// one, which is exactly what
     /// <c>css-images/gradient/gradient-single-stop-none-interpolation</c> asserts.
     /// </summary>
-    private static bool TryComponent(string? token, double percentReference, out double value)
+    private static bool TryComponent(string? token, double? percentReference, out double value)
     {
         value = 0;
         if (string.IsNullOrEmpty(token))
             return false;
-        if (token.Equals("none", StringComparison.OrdinalIgnoreCase))
-            return true;
 
-        if (token.EndsWith('%'))
+        return token.Equals("none", StringComparison.OrdinalIgnoreCase) ||
+            TryNumberOrPercentage(token, percentReference, out value);
+    }
+
+    /// <summary>
+    /// A number, or a percentage of <paramref name="percentReference"/> — which is null for a
+    /// component that takes none, where a percentage is declined.
+    /// </summary>
+    private static bool TryNumberOrPercentage(string token, double? percentReference, out double value)
+    {
+        if (!token.EndsWith('%'))
+            return double.TryParse(token, NumberStyles.Float, CultureInfo.InvariantCulture, out value);
+
+        value = 0;
+        if (percentReference is not { } reference ||
+            !double.TryParse(token[..^1], NumberStyles.Float, CultureInfo.InvariantCulture, out var percent))
         {
-            if (!double.TryParse(
-                    token[..^1], NumberStyles.Float, CultureInfo.InvariantCulture, out var percent))
-            {
-                return false;
-            }
-
-            value = percent / 100.0 * percentReference;
-            return true;
+            return false;
         }
 
-        return double.TryParse(token, NumberStyles.Float, CultureInfo.InvariantCulture, out value);
+        value = percent / 100.0 * reference;
+        return true;
     }
 
     /// <summary>An <c>&lt;angle&gt;</c> or bare number in degrees, with <c>none</c> reading as 0.</summary>
