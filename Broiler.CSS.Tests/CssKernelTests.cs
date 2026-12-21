@@ -33,6 +33,31 @@ public sealed class CssKernelTests
         Assert.Equal("RED", style.Declarations.GetPropertyValue("color"));
     }
 
+    // A sheet repeats itself: AdminLTE's 7,123 declarations have 626 names and 1,261 values between
+    // them. Each declaration kept a name and a value of its own, a quarter of what the sheet took.
+    [Fact]
+    public void Declarations_Of_A_Sheet_Share_Equal_Names_And_Values()
+    {
+        var sheet = new CssParser().ParseStyleSheet(
+            ".a { COLOR: red; } @media screen { .b { color: red !important; --Color: red; } } .c { color: RED; }");
+        var first = Assert.IsType<CssStyleRule>(sheet.Rules[0]).Declarations.Declarations[0];
+        var media = Assert.IsType<CssAtRule>(sheet.Rules[1]);
+        var nested = Assert.IsType<CssStyleRule>(Assert.Single(media.Rules)).Declarations.Declarations;
+        var last = Assert.IsType<CssStyleRule>(sheet.Rules[2]).Declarations.Declarations[0];
+
+        Assert.Same(first.Name, nested[0].Name);
+        Assert.Same(first.Value, nested[0].Value);
+        Assert.Same(first.Value, nested[1].Value);
+        Assert.Same(first.Name, last.Name);
+
+        // What differs is still told apart: importance, a custom property's case and a value's.
+        Assert.False(first.Important);
+        Assert.True(nested[0].Important);
+        Assert.Equal("--Color", nested[1].Name);
+        Assert.Equal("red", first.Value.Text);
+        Assert.Equal("RED", last.Value.Text);
+    }
+
     [Fact]
     public void Declaration_Parser_Recovers_And_Last_Declaration_Wins()
     {
@@ -78,6 +103,26 @@ public sealed class CssKernelTests
         // dimension (any other unit), so it fully captures the value's kind.
         Assert.NotNull(value.Numeric);
         Assert.Equal(unit, value.Numeric!.Value.Unit);
+    }
+
+    [Theory]
+    [InlineData(" red ", "red")]
+    [InlineData("#123", "#123")]
+    [InlineData("#12e4f6", "#12e4f6")]
+    [InlineData("rgb(1, 2, 3)", "rgb(1, 2, 3)")]
+    [InlineData("\"10px\"", "\"10px\"")]
+    [InlineData("url(10px)", "url(10px)")]
+    [InlineData("calc(10px)", "calc(10px)")]
+    [InlineData("--10px", "--10px")]
+    [InlineData("10px 20px", "10px 20px")]
+    [InlineData("  ", "")]
+    [InlineData(null, "")]
+    public void Value_Parser_Keeps_Anything_But_A_Number_As_Text(string? source, string text)
+    {
+        var value = CssValueParser.Parse(source);
+
+        Assert.Equal(text, value.Text);
+        Assert.Null(value.Numeric);
     }
 
     [Theory]

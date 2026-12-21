@@ -8,11 +8,20 @@ public sealed class CssParser
 {
     private readonly List<CssDiagnostic> _diagnostics = [];
 
+    // The property names and values of the sheet being parsed. They recur throughout it, so its
+    // declarations share them. Null for a lone declaration block, which is too short to repeat itself.
+    private HashSet<string>? _names;
+    private Dictionary<string, CssValue>? _values;
+
     public CssStyleSheet ParseStyleSheet(string? source)
     {
         _diagnostics.Clear();
+        _names = new HashSet<string>(StringComparer.Ordinal);
+        _values = new Dictionary<string, CssValue>(StringComparer.Ordinal);
         var text = source ?? string.Empty;
         var rules = ParseRules(text, 0, parentSelector: null, isTopLevel: true);
+        _names = null;
+        _values = null;
         return new CssStyleSheet(rules, _diagnostics);
     }
 
@@ -280,11 +289,29 @@ public sealed class CssParser
             return;
         }
 
-        declarations.Add(new CssDeclaration(
-            name.StartsWith("--", StringComparison.Ordinal) ? name : name.ToLowerInvariant(),
-            CssValueParser.Parse(valueText),
-            important
-            ));
+        if (!name.StartsWith("--", StringComparison.Ordinal))
+            name = name.ToLowerInvariant();
+        declarations.Add(new CssDeclaration(SharedName(name), SharedValue(valueText), important));
+    }
+
+    private string SharedName(string name)
+    {
+        if (_names is null)
+            return name;
+        if (_names.TryGetValue(name, out var shared))
+            return shared;
+
+        _names.Add(name);
+        return name;
+    }
+
+    private CssValue SharedValue(string text)
+    {
+        if (_values is null)
+            return CssValueParser.Parse(text);
+        if (!_values.TryGetValue(text, out var shared))
+            _values.Add(text, shared = CssValueParser.Parse(text));
+        return shared;
     }
 
     // CSS Nesting Level 1: the body of a style rule may interleave declarations with nested

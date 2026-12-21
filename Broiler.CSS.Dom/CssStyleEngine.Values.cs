@@ -39,36 +39,19 @@ public sealed partial class CssStyleEngine
 
     private static void ResolveCssWideKeywordProperties(
         IDictionary<string, string> computed,
-        IReadOnlyDictionary<string, string>? parentProps)
+        Lazy<IReadOnlyDictionary<string, string>?> parentProps)
     {
-        foreach (var key in computed.Keys.ToList())
+        // "inherit" is preserved here: it is folded to the parent's computed value
+        // after shorthand expansion (FoldInheritKeyword), which is the only point
+        // at which a `font: inherit` has become the longhands it stands for.
+        foreach (var (key, value) in SnapshotWhere(computed, static (key, value) =>
+            !IsCustomProperty(key) && IsCssWideKeyword(value) && !IsKeyword(value, "inherit")))
         {
-            if (key.StartsWith("--", StringComparison.Ordinal) ||
-                !computed.TryGetValue(key, out var value) ||
-                string.IsNullOrWhiteSpace(value))
-            {
-                continue;
-            }
-
-            var lower = value.Trim().ToLowerInvariant();
-            if (lower is not ("initial" or "inherit" or "unset" or "revert" or "revert-layer"))
-                continue;
-
-            // Preserve "inherit" here: it is folded to the parent's computed value
-            // after shorthand expansion (FoldInheritKeyword), which is the only point
-            // at which a `font: inherit` has become the longhands it stands for.
-            if (lower == "inherit")
-                continue;
-
-            string? replacement = lower switch
-            {
-                "unset" or "revert" or "revert-layer" => IsInheritedCssProperty(key)
-                    ? parentProps != null && parentProps.TryGetValue(key, out var inherited)
-                        ? inherited
-                        : CssInitialValues.GetValueOrDefault(key)
-                    : CssInitialValues.GetValueOrDefault(key),
-                _ => CssInitialValues.GetValueOrDefault(key),
-            };
+            // `unset` and the revert keywords inherit an inherited property; `initial` never does.
+            var replacement = !IsKeyword(value, "initial") && IsInheritedCssProperty(key) &&
+                parentProps.Value is { } parent && parent.TryGetValue(key, out var inherited)
+                ? inherited
+                : CssInitialValues.GetValueOrDefault(key);
 
             if (string.IsNullOrWhiteSpace(replacement))
                 computed.Remove(key);
@@ -80,22 +63,39 @@ public sealed partial class CssStyleEngine
     private static bool IsInheritedCssProperty(string property) =>
         CssInheritedProperties.Contains(property);
 
+    private static bool IsCustomProperty(string name) => name.StartsWith("--", StringComparison.Ordinal);
+
+    private static bool IsCssWideKeyword(string? value) =>
+        IsKeyword(value, "initial") || IsKeyword(value, "inherit") || IsKeyword(value, "unset") ||
+        IsKeyword(value, "revert") || IsKeyword(value, "revert-layer");
+
+    private static bool IsKeyword(string? value, string keyword) =>
+        value.AsSpan().Trim().Equals(keyword, StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// The entries of <paramref name="map"/> that pass <paramref name="test"/>, all taken before the
+    /// first is returned, so that the caller can change the map. Most maps have none, which costs no list.
+    /// </summary>
+    private static IEnumerable<KeyValuePair<string, string>> SnapshotWhere(
+        IDictionary<string, string> map, Func<string, string, bool> test)
+    {
+        List<KeyValuePair<string, string>>? found = null;
+        foreach (var entry in map)
+        {
+            if (test(entry.Key, entry.Value))
+                (found ??= []).Add(entry);
+        }
+
+        return found ?? (IEnumerable<KeyValuePair<string, string>>)[];
+    }
+
     // ---- var() resolution --------------------------------------------------
 
     private static void ResolveKnownCustomProperties(IDictionary<string, string> computed)
     {
-        foreach (var key in computed.Keys.ToList())
+        foreach (var (key, value) in SnapshotWhere(computed, static (key, value) =>
+            !IsCustomProperty(key) && ContainsSubstitutionFunction(value)))
         {
-            if (key.StartsWith("--", StringComparison.Ordinal))
-                continue;
-
-            if (!computed.TryGetValue(key, out var value)
-                || string.IsNullOrEmpty(value)
-                || !ContainsSubstitutionFunction(value))
-            {
-                continue;
-            }
-
             var resolved = ResolveKnownCustomProperties(value, computed);
             // A non-custom property whose value overflowed substitution is
             // guaranteed-invalid; drop it (it never reaches the renderer) so the
@@ -251,9 +251,10 @@ public sealed partial class CssStyleEngine
 
     // True when the value contains a var() or env() substitution function whose
     // resolution has been deferred to computed-value time.
-    private static bool ContainsSubstitutionFunction(string value) =>
-        value.Contains("var(", StringComparison.OrdinalIgnoreCase)
-        || value.Contains("env(", StringComparison.OrdinalIgnoreCase);
+    private static bool ContainsSubstitutionFunction(string? value) =>
+        value is not null
+        && (value.Contains("var(", StringComparison.OrdinalIgnoreCase)
+            || value.Contains("env(", StringComparison.OrdinalIgnoreCase));
 
     // Index of the earliest var()/env() function at or after <paramref name="start"/>,
     // or -1 if neither occurs. <paramref name="isEnv"/> reports which one won.
@@ -1491,7 +1492,9 @@ public sealed partial class CssStyleEngine
 
     // ---- Relative font-weight ---------------------------------------------
 
-    private static void ResolveFontWeightKeywords(IDictionary<string, string> computed, int parentWeight)
+    private static void ResolveFontWeightKeywords(
+        IDictionary<string, string> computed,
+        Lazy<IReadOnlyDictionary<string, string>?> parentProps)
     {
         if (!computed.TryGetValue("font-weight", out var fw) || string.IsNullOrEmpty(fw))
             return;
@@ -1510,10 +1513,17 @@ public sealed partial class CssStyleEngine
             return;
         }
 
-        if (fw.Equals("bolder", StringComparison.OrdinalIgnoreCase))
-            computed["font-weight"] = ResolveBolderWeight(parentWeight).ToString(CultureInfo.InvariantCulture);
-        else if (fw.Equals("lighter", StringComparison.OrdinalIgnoreCase))
-            computed["font-weight"] = ResolveLighterWeight(parentWeight).ToString(CultureInfo.InvariantCulture);
+        var bolder = fw.Equals("bolder", StringComparison.OrdinalIgnoreCase);
+        if (!bolder && !fw.Equals("lighter", StringComparison.OrdinalIgnoreCase))
+            return;
+
+        var parentWeight = parentProps.Value is { } parent &&
+            parent.TryGetValue("font-weight", out var inherited) &&
+            int.TryParse(inherited, NumberStyles.Integer, CultureInfo.InvariantCulture, out var number)
+            ? number
+            : 400;
+        computed["font-weight"] = (bolder ? ResolveBolderWeight(parentWeight) : ResolveLighterWeight(parentWeight))
+            .ToString(CultureInfo.InvariantCulture);
     }
 
     // CSS Fonts 4 §2.2 "Relative Weights": the inherited weight w maps to
