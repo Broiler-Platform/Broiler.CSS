@@ -41,8 +41,9 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
     /// subject leftwards and a logical combinator stops at its first hit, so an answer this reports
     /// as knowable is one that no lenient step contributed to — <c>div:read-only &gt; p</c> against
     /// a <c>span</c> is a plain "no", because it never got as far as the pseudo-class. An unknown
-    /// pseudo-class such as <c>:bogus</c> is knowable too: it is an invalid selector, and matching
-    /// nothing is the answer the specs give, not a guess.
+    /// pseudo-class such as <c>:bogus</c> is knowable too, and so is a pseudo-element inside
+    /// <c>:not()</c> or <c>:has()</c>: either makes the selector invalid, and matching nothing is the
+    /// answer the specs give, not a guess.
     /// </para>
     /// <para>
     /// <paramref name="selector"/> is one complex selector, as it is for <see cref="Matches"/>: a
@@ -119,6 +120,10 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
             return false;
 
         var compound = ParseCompound(source);
+        // An invalid selector matches nothing, which is the specs' answer and not a lenient one.
+        if (compound.IsInvalid)
+            return false;
+
         // Stripping a pseudo-element is what lets `div::before { … }` reach the div at all, and it is
         // also the point at which this stops being able to say whether the element itself was selected.
         if (compound.StripsPseudoElement)
@@ -151,6 +156,7 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
     }
 
     /// <summary>A compound selector read into what an element is tested against.</summary>
+    /// <param name="IsInvalid">Whether one of its pseudo-classes makes it invalid (<see cref="MakesSelectorInvalid"/>).</param>
     /// <param name="StripsPseudoElement">Whether a <c>::</c> pseudo-element was cut off the end.</param>
     /// <param name="PseudoClasses">Its pseudo-classes in order, each name in lower case and its argument trimmed.</param>
     /// <param name="Type">The type selector, unescaped, or null for none or <c>*</c>.</param>
@@ -159,6 +165,7 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
     /// <param name="Attributes">The attribute selectors outside any pseudo-class.</param>
     /// <param name="ScannedLeniently">Whether the scan skipped something it does not model.</param>
     private sealed record ParsedCompound(
+        bool IsInvalid,
         bool StripsPseudoElement,
         PseudoClass[] PseudoClasses,
         string? Type,
@@ -286,6 +293,7 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
         }
 
         return new ParsedCompound(
+            pseudos.Exists(pseudo => MakesSelectorInvalid(pseudo, depth: 0)),
             stripsPseudoElement,
             pseudoClasses,
             type is not null && type != "*" ? Unescape(type) : null,
@@ -293,6 +301,40 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
             [.. classes],
             [.. attributes],
             scannedLeniently);
+    }
+
+    /// <summary>
+    /// Whether <paramref name="pseudo"/> makes the selector it is in invalid, so that nothing matches it.
+    /// <c>:not()</c>, <c>:has()</c> and the <c>of S</c> of <c>:nth-child()</c> take a list that has to be
+    /// valid as a whole: it may hold no pseudo-element (Selectors 4 §4.3, §4.5) and no selector that is
+    /// invalid itself, and <c>:not()</c> and <c>:has()</c> need a selector in it.
+    /// </summary>
+    /// <remarks>
+    /// <c>:is()</c> and <c>:where()</c> never do: their list is forgiving, so <see cref="MatchesAny"/> drops
+    /// what is not valid there and answers from the rest. A <c>:not()</c> around them shows the difference:
+    /// <c>:not(:is(::before))</c> matches every element and <c>:not(:not(::before))</c> none.
+    /// </remarks>
+    private static bool MakesSelectorInvalid(Pseudo pseudo, int depth)
+    {
+        var name = pseudo.Name.ToLowerInvariant();
+        if (pseudo.Argument is not { } argument || name is not ("not" or "has" or "nth-child" or "nth-last-child"))
+            return false;
+
+        if (PseudoElementStart(argument) >= 0)
+            return true;
+
+        var isEmpty = true;
+        foreach (var selector in SelectorArguments(name, argument))
+        {
+            isEmpty = false;
+            // As in DescribeGaps, a page's selectors do not nest deeply and a hostile one is cut off:
+            // followed all the way down, it would overflow the stack.
+            if (depth < 32 && SplitParts(selector).Any(part =>
+                    ExtractPseudos(part.Compound).Exists(nested => MakesSelectorInvalid(nested, depth + 1))))
+                return true;
+        }
+
+        return isEmpty && name is ("not" or "has");
     }
 
     /// <summary>Whether every one of <paramref name="classes"/> is a token of <paramref name="classAttribute"/>.</summary>
@@ -487,7 +529,9 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
     {
         foreach (var selector in SplitList(selectorList))
         {
-            if (Matches(element, selector, scope))
+            // A selector with a pseudo-element is not valid in here, and :is() and :where() drop it.
+            // Matches would strip the pseudo-element and answer for what is left.
+            if (PseudoElementStart(selector) < 0 && Matches(element, selector, scope))
                 return true;
         }
         return false;
@@ -917,9 +961,14 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
             if (end < compound.Length && compound[end] == '(')
             {
                 var close = FindMatching(compound, end, '(', ')');
-                if (close < 0) close = compound.Length - 1;
+                // That scan does not read escapes, and `:is(.a\(b)` looks unclosed to it. CssSyntax's does. It
+                // only comes second, so that a selector the first one can read is read as before.
+                if (close < 0) close = CssSyntax.FindMatching(compound, end, '(', ')');
+                // CSS Syntax 3, "consume a function": one left open ends where the text does, so its
+                // argument is everything that follows, which for `a:is(` is nothing.
+                if (close < 0) close = compound.Length;
                 argument = compound[(end + 1)..close];
-                end = close + 1;
+                end = Math.Min(close + 1, compound.Length);
             }
             result.Add(new Pseudo(compound[nameStart..nameEnd], argument, index, end - index));
             index = end - 1;
@@ -1151,8 +1200,47 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
     
     private static string StripPseudoElement(string source)
     {
-        var index = source.IndexOf("::", StringComparison.Ordinal);
+        var index = PseudoElementStart(source);
         return index >= 0 ? source[..index] : source;
+    }
+
+    /// <summary>
+    /// The offset of the first <c>::</c> of <paramref name="source"/> outside parentheses, brackets and
+    /// strings, or <c>-1</c> when there is none.
+    /// </summary>
+    /// <remarks>
+    /// One inside them belongs to an argument or a value. Cut at it, <c>a:not(::after)</c> was the unclosed
+    /// <c>a:not(</c>, <c>a:not(b::after)</c> was <c>a:not(b</c>, and <c>[title="::"]</c> was half a selector.
+    /// </remarks>
+    private static int PseudoElementStart(string source)
+    {
+        // MatchesAny asks this for every element, and hardly any selector has one.
+        if (!source.Contains("::", StringComparison.Ordinal))
+            return -1;
+
+        var parentheses = 0;
+        var brackets = 0;
+        char quote = '\0';
+        for (var index = 0; index < source.Length; index++)
+        {
+            var character = source[index];
+            if (quote != '\0')
+            {
+                if (character == '\\') index++;
+                else if (character == quote) quote = '\0';
+                continue;
+            }
+            if (character is '"' or '\'') quote = character;
+            else if (CssSyntax.IsValidEscape(source, index)) index = CssSyntax.ConsumeEscape(source, index) - 1;
+            else if (character == '(') parentheses++;
+            else if (character == ')') parentheses--;
+            else if (character == '[') brackets++;
+            else if (character == ']') brackets--;
+            else if (character == ':' && parentheses <= 0 && brackets <= 0 &&
+                     index + 1 < source.Length && source[index + 1] == ':')
+                return index;
+        }
+        return -1;
     }
     
     private static string NormalizeImpliedDescendantStar(string selector)

@@ -45,6 +45,14 @@ public sealed class CssSelectorGapTests
     public void A_Gap_Is_Named_With_How_The_Cascade_Answers(string selector, string gap) =>
         Assert.Equal([gap], Gaps(selector));
 
+    /// <summary>What precedes the pseudo-element is a function left open, <c>a:not(</c>, and reading that threw.</summary>
+    [Theory]
+    [InlineData("a:not(::after)")]
+    [InlineData("a:is(::before)")]
+    [InlineData("a:has(::before)")]
+    public void A_Pseudo_Element_In_An_Argument_Is_Unstyled(string selector) =>
+        Assert.Equal(CssSelectorGapKind.UnstyledPseudoElement, Assert.Single(CssSelectorMatcher.DescribeGaps(selector)).Kind);
+
     [Fact]
     public void Selector_Arguments_Are_Looked_Into_In_Source_Order()
     {
