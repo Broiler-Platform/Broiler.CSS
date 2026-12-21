@@ -1174,20 +1174,18 @@ public static class CssColor4
         out (double R, double G, double B, double A) mixed)
     {
         mixed = default;
+
+        // CSS Color 4 §12.3: a colour counts for its alpha as well as its percentage, so that mixing in
+        // `transparent` fades the other colour and does not blacken it. Channels are premultiplied by
+        // their alpha, mixed, and divided by the alpha of the result, which comes to these weights. If
+        // that is 0 there is nothing to weigh and nothing to see.
         var alpha = (first.A * p1) + (second.A * p2);
+        var w1 = alpha > 0 ? first.A * p1 / alpha : 0;
+        var w2 = alpha > 0 ? second.A * p2 / alpha : 0;
 
         switch (space)
         {
             case "srgb":
-            {
-                mixed = (
-                    (first.R * p1) + (second.R * p2),
-                    (first.G * p1) + (second.G * p2),
-                    (first.B * p1) + (second.B * p2),
-                    alpha);
-                return true;
-            }
-
             case "srgb-linear":
             case "xyz":
             case "xyz-d65":
@@ -1208,9 +1206,10 @@ public static class CssColor4
                 var components = new double[3];
                 for (var index = 0; index < 3; index++)
                 {
+                    // A hue is an angle and not an amount, so it goes by the percentages alone.
                     components[index] = isPolar && index == hueIndex
                         ? InterpolateHue(a[index], b[index], p2, hueMethod)
-                        : (a[index] * p1) + (b[index] * p2);
+                        : (a[index] * w1) + (b[index] * w2);
                 }
 
                 var rgb = FromMixSpace(space, components);

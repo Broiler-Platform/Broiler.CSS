@@ -173,6 +173,53 @@ public sealed class CssColor4Tests
         Assert.Equal(0.5, mixed.A, 3);
     }
 
+    /// <summary>
+    /// A colour is weighed by its alpha as well (CSS Color 4 §12.3), so <c>transparent</c> fades the
+    /// other colour and changes nothing else about it. Mixed by its channels, which are black's, it
+    /// darkened it instead: <c>color-mix(in srgb, red, transparent)</c> was half a maroon.
+    /// </summary>
+    [Theory]
+    [InlineData("srgb")]
+    [InlineData("srgb-linear")]
+    [InlineData("lab")]
+    [InlineData("oklab")]
+    [InlineData("xyz")]
+    [InlineData("xyz-d50")]
+    [InlineData("xyz-d65")]
+    public void MixingInTransparentOnlyFades(string space)
+    {
+        Assert.Equal("rgba(51, 102, 153, 0.5)", CssColor4.NormalizeColorFunctions($"color-mix(in {space}, #336699, transparent)"));
+        Assert.Equal("rgba(51, 102, 153, 0.2)", CssColor4.NormalizeColorFunctions($"color-mix(in {space}, transparent 80%, #336699)"));
+
+        // Percentages under 100% together scale the alpha once more (§3.2 of CSS Color 5).
+        Assert.Equal("rgba(51, 102, 153, 0.2)", CssColor4.NormalizeColorFunctions($"color-mix(in {space}, #336699 20%, transparent 20%)"));
+    }
+
+    /// <summary>What is partly there counts for that part. The expected colours are the values Chromium
+    /// computes for the mixes.</summary>
+    [Theory]
+    [InlineData("color-mix(in srgb, rgba(255, 0, 0, 0.5), blue)", "color(srgb 0.334204 0 0.665796 / 0.75098)")]
+    [InlineData("color-mix(in srgb, rgba(255, 0, 0, 0.5) 25%, rgba(0, 0, 255, 0.25))", "color(srgb 0.4 0 0.6 / 0.313726)")]
+    [InlineData("color-mix(in lab, rgba(255, 0, 0, 0.5), blue)", "lab(37.8284 72.4852 -51.2317 / 0.75098)")]
+    [InlineData("color-mix(in oklab, rgba(255, 255, 255, 0.5), #336699)", "oklab(0.666637 -0.0219712 -0.0618828 / 0.75098)")]
+    [InlineData("color-mix(in srgb-linear, rgba(0, 128, 0, 0.2), white)", "color(srgb-linear 0.833333 0.86931 0.833333 / 0.6)")]
+    [InlineData("color-mix(in xyz, rgba(0, 128, 0, 0.2), white)", "color(xyz-d65 0.804954 0.859032 0.911702 / 0.6)")]
+    public void ColorMixWeighsAColorByItsAlpha(string mix, string computed)
+    {
+        var (expected, actual) = (Resolve(computed), Resolve(mix));
+
+        AssertClose(mix, expected.R, expected.G, expected.B);
+        Assert.Equal(expected.A, actual.A, 2);
+    }
+
+    /// <summary>Two colours that are not there at all leave nothing to weigh, and nothing to see.</summary>
+    [Fact]
+    public void MixingTwoFullyTransparentColorsIsFullyTransparent()
+    {
+        Assert.Equal(0, Resolve("color-mix(in srgb, transparent, rgba(0, 128, 0, 0))").A);
+        Assert.Equal(0, Resolve("color-mix(in oklch, transparent, rgba(0, 128, 0, 0))").A);
+    }
+
     /// <summary>A polar space mixes the hue round the circle, and which way round is a visible
     /// choice rather than a rounding one — <c>longer hue</c> takes the other arc.</summary>
     [Fact]
