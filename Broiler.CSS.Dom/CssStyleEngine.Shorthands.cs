@@ -326,7 +326,8 @@ public sealed partial class CssStyleEngine
     /// erase the top border entirely — Acid2's nose is written that way, and keeping the 1em
     /// black top border drew a bar straight across the face. The used width of a
     /// <c>none</c>/<c>hidden</c> border is 0 whatever width is specified, so an omitted width
-    /// projects as <c>0px</c> there and as the <c>medium</c> initial elsewhere.
+    /// projects as <c>0px</c> there and as the <c>medium</c> initial elsewhere: with 0,
+    /// <c>border: solid lime</c> would draw nothing (WPT css/CSS2/box-display/root-canvas-001).
     /// </remarks>
     private static (string Width, string Style, string Color) ResolveBorderComponents(string value)
     {

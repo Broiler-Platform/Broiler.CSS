@@ -31,6 +31,11 @@ public sealed class CssStyleEngineShorthandTests
         "border-top: 1px solid red; border-bottom: 1px solid red; " +
         "border-top-width: 1px; border-top-style: solid; border-top-color: red; " +
         "border-bottom-width: 1px; border-bottom-style: solid; border-bottom-color: red")]
+    // Border sets all its longhands: what the value omits is initial, and a border not drawn has no width.
+    [InlineData("border-left: solid", "border-left-width: medium; border-left-style: solid; border-left-color: rgb(0, 0, 0)")]
+    [InlineData("border-left: 2px", "border-left-width: 2px; border-left-style: none; border-left-color: rgb(0, 0, 0)")]
+    [InlineData("border-left: red", "border-left-width: 0px; border-left-style: none; border-left-color: red")]
+    [InlineData("border-left: ", "border-left-width: 0px; border-left-style: none; border-left-color: rgb(0, 0, 0)")]
     // Outline leaves out what the value does.
     [InlineData("outline: solid", "outline-style: solid")]
     [InlineData("outline: red 1px auto", "outline-width: 1px; outline-style: auto; outline-color: red")]

@@ -573,13 +573,6 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
         ExpandCssShorthands(computed);
         ResolveLengthAttrFunctions(computed, element);
 
-        // 4b. Border shorthand reset: a `border` / `border-<side>` shorthand resets ALL of
-        // its longhands, so a component the shorthand omits (commonly the color) must be
-        // projected as its initial value rather than left absent — otherwise the renderer
-        // keeps a stale value (e.g. an important `border: 1px solid` would fail to override
-        // a prior `border: ... red` because no border-color longhand is produced).
-        ApplyBorderShorthandResets(computed);
-
         // 5. Relative font-weight keywords need the inherited numeric weight.
         ResolveFontWeightKeywords(computed, parentProps);
 
@@ -588,47 +581,6 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
         FoldInheritKeyword(computed, parentProps);
 
         return computed;
-    }
-
-    private static readonly string[] BorderSides = ["top", "right", "bottom", "left"];
-    private static readonly string[] BorderComponents = ["width", "style", "color"];
-
-    private static void ApplyBorderShorthandResets(Dictionary<string, string> computed)
-    {
-        bool allSides = computed.ContainsKey("border");
-        foreach (var side in BorderSides)
-        {
-            if (!allSides && !computed.ContainsKey($"border-{side}"))
-                continue;
-
-            foreach (var component in BorderComponents)
-            {
-                var longhand = $"border-{side}-{component}";
-                if (computed.ContainsKey(longhand))
-                    continue;
-
-                if (component == "width")
-                {
-                    // border-width's initial is 'medium', not 0 — the plain
-                    // computed-initial (0px) dropped the border for the common
-                    // `border: solid <color>` form, which omits the width (WPT
-                    // css/CSS2/box-display/root-canvas-001's lime border).  The
-                    // shorthand that triggered this reset supplies a border-style,
-                    // so project the *used* width: 'medium' when that style paints,
-                    // but 0 for 'none'/'hidden' (their used border-width is 0).  A
-                    // missing style is its own initial 'none' → 0.
-                    var borderStyle = computed.TryGetValue($"border-{side}-style", out var st)
-                        && !string.IsNullOrWhiteSpace(st)
-                        ? st.Trim().ToLowerInvariant()
-                        : "none";
-                    computed[longhand] = borderStyle is "none" or "hidden" ? "0px" : "medium";
-                }
-                else if (CssInitialValues.TryGetValue(longhand, out var initial))
-                {
-                    computed[longhand] = initial;
-                }
-            }
-        }
     }
 
     /// <summary>
