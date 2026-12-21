@@ -215,14 +215,14 @@ public static class CssomRuleMetadata
             return false;
 
         var j = i + 4;
-        while (j < text.Length && IsCssWhitespace(text[j]))
+        while (j < text.Length && CssSyntax.IsWhitespace(text[j]))
             j++;
 
         if (j < text.Length && (text[j] == '"' || text[j] == '\''))
         {
             if (!TryReadCssString(text, ref j, out var quoted))
                 return false;
-            while (j < text.Length && IsCssWhitespace(text[j]))
+            while (j < text.Length && CssSyntax.IsWhitespace(text[j]))
                 j++;
             if (j >= text.Length || text[j] != ')')
                 return false;
@@ -235,9 +235,9 @@ public static class CssomRuleMetadata
         while (j < text.Length && text[j] != ')')
         {
             var c = text[j];
-            if (IsCssWhitespace(c))
+            if (CssSyntax.IsWhitespace(c))
             {
-                while (j < text.Length && IsCssWhitespace(text[j]))
+                while (j < text.Length && CssSyntax.IsWhitespace(text[j]))
                     j++;
                 if (j < text.Length && text[j] != ')')
                     return false;
@@ -306,7 +306,7 @@ public static class CssomRuleMetadata
                 codePoint = (codePoint * 16) + (digit <= '9' ? digit - '0' : (digit | 0x20) - 'a' + 10);
             }
 
-            if (i < text.Length && IsCssWhitespace(text[i]))
+            if (i < text.Length && CssSyntax.IsWhitespace(text[i]))
                 i += text[i] == '\r' && i + 1 < text.Length && text[i + 1] == '\n' ? 2 : 1;
 
             into.Append(codePoint == 0 || codePoint > 0x10FFFF || codePoint is >= 0xD800 and <= 0xDFFF
@@ -332,20 +332,14 @@ public static class CssomRuleMetadata
             return false;
 
         var next = i + word.Length;
-        return next == text.Length || !(IsNameChar(text[next]) || text[next] == '\\');
+        return next == text.Length || !(CssSyntax.IsNameCharacter(text[next]) || text[next] == '\\');
     }
-
-    private static bool IsNameChar(char c) =>
-        char.IsLetterOrDigit(c) || c is '_' or '-' || c >= 0x80;
-
-    private static bool IsCssWhitespace(char c) =>
-        c is ' ' or '\t' or '\r' or '\n' or '\f';
 
     private static int SkipWhitespaceAndComments(string text, int i)
     {
         while (i < text.Length)
         {
-            if (IsCssWhitespace(text[i]))
+            if (CssSyntax.IsWhitespace(text[i]))
             {
                 i++;
                 continue;

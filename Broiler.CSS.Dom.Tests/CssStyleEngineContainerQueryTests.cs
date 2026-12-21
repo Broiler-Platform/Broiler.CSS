@@ -63,6 +63,47 @@ public sealed class CssStyleEngineContainerQueryTests
         Assert.Equal("rgb(1, 2, 3)", ColorOf(engine, target));
     }
 
+    // A size feature is written in the media queries' range syntax, for a container 100px wide.
+    [Theory]
+    [InlineData("width > 99px", true)]
+    [InlineData("width > 100px", false)]
+    [InlineData("width >= 100px", true)]
+    [InlineData("width = 100px", true)]
+    [InlineData("width < 100px", false)]
+    [InlineData("WIDTH <= 100PX", true)]
+    [InlineData("inline-size > 99px", true)]
+    [InlineData("99px < width", true)]
+    [InlineData("99px > width", false)]
+    [InlineData("-5px < width", true)]
+    [InlineData("width > calc(50px + 1px)", true)]
+    [InlineData("50px < width < 150px", true)]
+    [InlineData("150px >= width >= 100px", true)]
+    [InlineData("100px < width < 150px", false)]
+    [InlineData("-5px < width < 150px", true)]
+    // Malformed: a two-sided range points one way and has no equality, and there is no prefixed
+    // name. The first four were evaluated all the same, and applied.
+    [InlineData("50px < width > 50px", false)]
+    [InlineData("150px > width < 150px", false)]
+    [InlineData("100px = width = 100px", false)]
+    [InlineData("50px < width = 100px", false)]
+    [InlineData("min-width > 5px", false)]
+    [InlineData("width == 100px", false)]
+    [InlineData("width >", false)]
+    [InlineData("50px < 100px", false)]
+    // Not a size this can compare with.
+    [InlineData("width > 50%", false)]
+    [InlineData("width > height", false)]
+    [InlineData("height > 1px", false)]
+    [InlineData("aspect-ratio > 1/2", false)]
+    public void Range_Syntax_Follows_The_Media_Query_Grammar(string feature, bool applies)
+    {
+        var (engine, target) = BuildScoped(
+            $"div {{ color: rgb(9, 9, 9); }} @container ({feature}) {{ div {{ color: rgb(1, 2, 3); }} }}",
+            "inline-size", "width: 100px;");
+
+        Assert.Equal(applies ? "rgb(1, 2, 3)" : "rgb(9, 9, 9)", ColorOf(engine, target));
+    }
+
     [Fact]
     public void Max_Width_Colon_Form_Is_Evaluated()
     {

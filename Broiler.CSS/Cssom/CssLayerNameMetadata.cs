@@ -172,7 +172,7 @@ public static class CssLayerNameMetadata
             {
                 ConsumeEscape(text, ref j);
             }
-            else if (IsNameChar(text[j]))
+            else if (CssSyntax.IsNameCharacter(text[j]))
             {
                 j++;
             }
@@ -201,7 +201,7 @@ public static class CssLayerNameMetadata
             while (i < end && char.IsAsciiHexDigit(text[i]))
                 i++;
 
-            if (i < text.Length && IsCssWhitespace(text[i]))
+            if (i < text.Length && CssSyntax.IsWhitespace(text[i]))
                 i += text[i] == '\r' && i + 1 < text.Length && text[i + 1] == '\n' ? 2 : 1;
         }
         else if (text[i] is '\r' or '\n' or '\f')
@@ -215,14 +215,5 @@ public static class CssLayerNameMetadata
     }
 
     private static bool StartsName(string text, int i) =>
-        i < text.Length && (IsNameStartChar(text[i]) || CssSyntax.IsValidEscape(text, i));
-
-    private static bool IsNameStartChar(char c) =>
-        char.IsLetter(c) || c == '_' || c >= 0x80;
-
-    private static bool IsNameChar(char c) =>
-        IsNameStartChar(c) || char.IsDigit(c) || c == '-';
-
-    private static bool IsCssWhitespace(char c) =>
-        c is ' ' or '\t' or '\r' or '\n' or '\f';
+        i < text.Length && (CssSyntax.IsNameStart(text[i]) || CssSyntax.IsValidEscape(text, i));
 }

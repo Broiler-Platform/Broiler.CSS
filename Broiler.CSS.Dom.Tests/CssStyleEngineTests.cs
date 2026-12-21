@@ -195,6 +195,9 @@ public sealed class CssStyleEngineTests
     [InlineData("(800px < width)", 800, 600, false)]
     [InlineData("(800px <= width)", 800, 600, true)]
     [InlineData("(1000px > width)", 800, 600, true)]
+    // A negative length is a value, not the feature's name.
+    [InlineData("(-5px < width)", 800, 600, true)]
+    [InlineData("(-5px > width)", 800, 600, false)]
     // Two-sided form.
     [InlineData("(400px < width < 1000px)", 800, 600, true)]
     [InlineData("(800px < width < 1000px)", 800, 600, false)]
@@ -238,6 +241,8 @@ public sealed class CssStyleEngineTests
     [InlineData("(5px < 10px)")]
     [InlineData("(1px < width < 2px < 3px)")]
     [InlineData("(orientation > landscape)")]
+    [InlineData("-5px")]
+    [InlineData("not -5px")]
     public void MatchesMediaQuery_Malformed_Range_Never_Matches(string query) =>
         Assert.False(CssStyleEngine.MatchesMediaQuery(query, new CssEnvironment(800, 600)));
 
