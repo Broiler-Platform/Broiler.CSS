@@ -140,7 +140,9 @@ public sealed partial class CssStyleEngine
             return ColorFunctions.Contains(fn);
         }
 
-        return NamedColors.Contains(v) || SystemColors.Contains(v);
+        // A bare identifier is a color when it is one of the named or the system colors, which the
+        // kernel lists with their values.
+        return CssValueParser.TryParseColor(v, out _);
     }
 
     private static bool IsKnownCssProperty(string property)
@@ -163,58 +165,6 @@ public sealed partial class CssStyleEngine
     {
         "rgb", "rgba", "hsl", "hsla", "hwb", "lab", "lch", "oklab", "oklch",
         "color", "color-mix", "light-dark", "device-cmyk",
-    };
-
-    // The CSS Color 4 named colors (the extended set, including "rebeccapurple")
-    // plus the CSS-wide "transparent"/"currentcolor" handled above. Used to decide
-    // whether an @supports (color: <ident>) query names a real color.
-    private static readonly HashSet<string> NamedColors = new(StringComparer.OrdinalIgnoreCase)
-    {
-        "aliceblue", "antiquewhite", "aqua", "aquamarine", "azure", "beige",
-        "bisque", "black", "blanchedalmond", "blue", "blueviolet", "brown",
-        "burlywood", "cadetblue", "chartreuse", "chocolate", "coral",
-        "cornflowerblue", "cornsilk", "crimson", "cyan", "darkblue", "darkcyan",
-        "darkgoldenrod", "darkgray", "darkgreen", "darkgrey", "darkkhaki",
-        "darkmagenta", "darkolivegreen", "darkorange", "darkorchid", "darkred",
-        "darksalmon", "darkseagreen", "darkslateblue", "darkslategray",
-        "darkslategrey", "darkturquoise", "darkviolet", "deeppink", "deepskyblue",
-        "dimgray", "dimgrey", "dodgerblue", "firebrick", "floralwhite",
-        "forestgreen", "fuchsia", "gainsboro", "ghostwhite", "gold", "goldenrod",
-        "gray", "green", "greenyellow", "grey", "honeydew", "hotpink", "indianred",
-        "indigo", "ivory", "khaki", "lavender", "lavenderblush", "lawngreen",
-        "lemonchiffon", "lightblue", "lightcoral", "lightcyan",
-        "lightgoldenrodyellow", "lightgray", "lightgreen", "lightgrey",
-        "lightpink", "lightsalmon", "lightseagreen", "lightskyblue",
-        "lightslategray", "lightslategrey", "lightsteelblue", "lightyellow",
-        "lime", "limegreen", "linen", "magenta", "maroon", "mediumaquamarine",
-        "mediumblue", "mediumorchid", "mediumpurple", "mediumseagreen",
-        "mediumslateblue", "mediumspringgreen", "mediumturquoise",
-        "mediumvioletred", "midnightblue", "mintcream", "mistyrose", "moccasin",
-        "navajowhite", "navy", "oldlace", "olive", "olivedrab", "orange",
-        "orangered", "orchid", "palegoldenrod", "palegreen", "paleturquoise",
-        "palevioletred", "papayawhip", "peachpuff", "peru", "pink", "plum",
-        "powderblue", "purple", "rebeccapurple", "red", "rosybrown", "royalblue",
-        "saddlebrown", "salmon", "sandybrown", "seagreen", "seashell", "sienna",
-        "silver", "skyblue", "slateblue", "slategray", "slategrey", "snow",
-        "springgreen", "steelblue", "tan", "teal", "thistle", "tomato",
-        "turquoise", "violet", "wheat", "white", "whitesmoke", "yellow",
-        "yellowgreen",
-    };
-
-    // CSS Color 4 system colors (used as <color> keywords, e.g. Canvas, ButtonText).
-    private static readonly HashSet<string> SystemColors = new(StringComparer.OrdinalIgnoreCase)
-    {
-        "canvas", "canvastext", "linktext", "visitedtext", "activetext",
-        "buttonface", "buttontext", "buttonborder", "field", "fieldtext",
-        "highlight", "highlighttext", "selecteditem", "selecteditemtext",
-        "mark", "marktext", "graytext", "accentcolor", "accentcolortext",
-        // Deprecated but still recognised system-color keywords.
-        "activeborder", "activecaption", "appworkspace", "background",
-        "buttonhighlight", "buttonshadow", "captiontext", "inactiveborder",
-        "inactivecaption", "inactivecaptiontext", "infobackground", "infotext",
-        "menu", "menutext", "scrollbar", "threeddarkshadow", "threedface",
-        "threedhighlight", "threedlightshadow", "threedshadow", "window",
-        "windowframe", "windowtext",
     };
 
     // A recognised-CSS-property allow-list for @supports. It is deliberately broad —

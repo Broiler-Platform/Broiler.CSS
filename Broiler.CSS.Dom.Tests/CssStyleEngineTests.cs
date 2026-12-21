@@ -2110,6 +2110,23 @@ public sealed class CssStyleEngineTests
         Assert.Equal(expected, engine.GetComputedStyle(html).GetPropertyValue("color"));
     }
 
+    // A color name is supported when the kernel can resolve it: @supports used to answer from
+    // name lists of its own, which held 132 names the kernel did not know.
+    [Theory]
+    [InlineData("tomato", true)]
+    [InlineData("RebeccaPurple", true)]
+    [InlineData("lightslategrey", true)]
+    [InlineData("transparent", true)]
+    [InlineData("ButtonText", true)]
+    [InlineData("ThreeDLightShadow", true)]
+    [InlineData("tomatoes", false)]
+    [InlineData("rainbow", false)]
+    public void Supports_Knows_The_Color_Names_The_Kernel_Knows(string name, bool known)
+    {
+        Assert.Equal(known, CssValueParser.TryParseColor(name, out _));
+        Assert.Equal(known, CssStyleEngine.EvaluatesSupportsCondition($"(color: {name})"));
+    }
+
     // CSS Text 4 §text-align / §text-align-last (issue #1276): the value validator
     // must accept 'justify-all' for text-align and the text-align-last keywords, so
     // the declaration survives the cascade and reaches the renderer instead of being
