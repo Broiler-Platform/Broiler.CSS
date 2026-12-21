@@ -1228,16 +1228,21 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
     /// The offset of the first <c>::</c> of <paramref name="source"/> outside parentheses, brackets and
     /// strings, or <c>-1</c> when there is none.
     /// </summary>
+    /// <param name="last">
+    /// Whether to answer the last one instead, which differs for a selector that names two pseudo-elements,
+    /// such as <c>::slotted(p)::before</c>.
+    /// </param>
     /// <remarks>
     /// One inside them belongs to an argument or a value. Cut at it, <c>a:not(::after)</c> was the unclosed
     /// <c>a:not(</c>, <c>a:not(b::after)</c> was <c>a:not(b</c>, and <c>[title="::"]</c> was half a selector.
     /// </remarks>
-    private static int PseudoElementStart(string source)
+    internal static int PseudoElementStart(string source, bool last = false)
     {
-        // MatchesAny asks this for every element, and hardly any selector has one.
+        // The cascade and MatchesAny ask this for every element, and hardly any selector has one.
         if (!source.Contains("::", StringComparison.Ordinal))
             return -1;
 
+        var found = -1;
         var parentheses = 0;
         var brackets = 0;
         char quote = '\0';
@@ -1258,9 +1263,12 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
             else if (character == ']') brackets--;
             else if (character == ':' && parentheses <= 0 && brackets <= 0 &&
                      index + 1 < source.Length && source[index + 1] == ':')
-                return index;
+            {
+                found = index;
+                if (!last) break;
+            }
         }
-        return -1;
+        return found;
     }
     
     private static string NormalizeImpliedDescendantStar(string selector)

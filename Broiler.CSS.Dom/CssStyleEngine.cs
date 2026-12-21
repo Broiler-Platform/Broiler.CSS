@@ -1570,59 +1570,54 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
         return _matcher.Matches(element, baseSelector);
     }
 
+    /// <summary>
+    /// Whether <paramref name="selector"/> is for a pseudo-element, so that its rule does not style the
+    /// element itself.
+    /// </summary>
+    /// <remarks>
+    /// A <c>::</c> in an argument or a value does not make it one. It used to, which lost the rules of
+    /// <c>a[title="::x"]</c> and of everything nested in a list that names a pseudo-element:
+    /// <c>.btn, .btn::before { &amp;.x { … } }</c> is desugared to <c>:is(.btn, .btn::before).x</c>.
+    /// </remarks>
     private static bool ContainsPseudoElementSelector(string selector)
     {
-        if (LastDoubleColon(selector) >= 0)
-            return true;
-
-        return EndsWithOneColon(selector, ":before")
-            || EndsWithOneColon(selector, ":after")
-            || EndsWithOneColon(selector, ":first-line")
-            || EndsWithOneColon(selector, ":first-letter");
+        return EndsWithPseudoElement(selector, ":before")
+            || EndsWithPseudoElement(selector, ":after")
+            || EndsWithPseudoElement(selector, ":first-line")
+            || EndsWithPseudoElement(selector, ":first-letter")
+            // Asked last: it has to read the selector, and most that have a `::` end in one of these.
+            || CssSelectorMatcher.PseudoElementStart(selector) >= 0;
     }
 
     /// <summary>
-    /// The offset of the last <c>::</c> of <paramref name="selector"/>, or <c>-1</c> when it has none. An
-    /// escaped colon is part of a name and starts no pseudo-element: <c>#\:r1\::before</c> is the id
-    /// <c>:r1:</c> and a one-colon <c>:before</c>.
+    /// Whether <paramref name="selector"/> ends with <paramref name="suffix"/>, a pseudo-element spelled with
+    /// two colons or with one. An escaped colon is part of a name and starts none: the class
+    /// <c>.x\:before</c> ends with neither, and <c>#\:r1\::before</c>, the id <c>:r1:</c>, with a one-colon
+    /// <c>:before</c>.
     /// </summary>
-    internal static int LastDoubleColon(string selector)
-    {
-        var index = selector.LastIndexOf("::", StringComparison.Ordinal);
-        while (index > 0 && IsEscaped(selector, index))
-            index = selector.LastIndexOf("::", index, StringComparison.Ordinal);
-        return index;
-    }
-
-    /// <summary>
-    /// Whether <paramref name="selector"/> ends with <paramref name="suffix"/>, a colon and a name. The class
-    /// <c>.x\:before</c> does not.
-    /// </summary>
-    private static bool EndsWithOneColon(string selector, string suffix) =>
+    private static bool EndsWithPseudoElement(string selector, string suffix) =>
         selector.EndsWith(suffix, StringComparison.OrdinalIgnoreCase)
         && !IsEscaped(selector, selector.Length - suffix.Length);
 
     private static bool TryStripPseudoElementSelector(string selector, string pseudoElement, out string baseSelector)
     {
         baseSelector = selector;
-        var normalized = pseudoElement[2..];
-        var doubleColonIndex = LastDoubleColon(selector);
-        if (doubleColonIndex >= 0)
+        // Ending the selector, it is not in an argument or a value: those would still have to be closed.
+        if (EndsWithPseudoElement(selector, pseudoElement))
         {
-            var suffix = selector[doubleColonIndex..];
-            if (!suffix.Equals(pseudoElement, StringComparison.OrdinalIgnoreCase))
-                return false;
-
             // A bare pseudo-element selector (e.g. `::backdrop`) has an empty base
             // and is equivalent to `*::backdrop`: it targets the pseudo-element of
             // any originating element. Match it as the universal selector rather
             // than rejecting it (which dropped author `::backdrop { … }` rules).
-            baseSelector = OriginatingSelector(selector[..doubleColonIndex]);
+            baseSelector = OriginatingSelector(selector[..^pseudoElement.Length]);
             return true;
         }
 
-        var singleColonSuffix = ":" + normalized;
-        if (!EndsWithOneColon(selector, singleColonSuffix))
+        // The one-colon spelling, of a selector that names no other pseudo-element. A `::` in an argument
+        // or a value is not one: `a[title="::x"]:before` is for ::before.
+        var singleColonSuffix = pseudoElement[1..];
+        if (!EndsWithPseudoElement(selector, singleColonSuffix)
+            || CssSelectorMatcher.PseudoElementStart(selector) >= 0)
             return false;
 
         baseSelector = OriginatingSelector(selector[..^singleColonSuffix.Length]);
