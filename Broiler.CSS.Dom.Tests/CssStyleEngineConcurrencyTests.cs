@@ -205,6 +205,38 @@ public sealed class CssStyleEngineConcurrencyTests
         GC.KeepAlive(document);
     }
 
+    /// <summary>
+    /// The same, for the inline declaration block itself. It is read before the sheets are, so the
+    /// invalidation that announces a new block can land between the two: here from the host's provider,
+    /// in general from another thread. The result holds the old block and must not be memoized.
+    /// </summary>
+    [Fact]
+    public void Inline_Style_Replaced_While_It_Is_Read_Is_Not_Cached()
+    {
+        var document = new DomDocument();
+        var html = document.CreateElement("html");
+        document.AppendChild(html);
+
+        var engine = new CssStyleEngine();
+        var inline = "color: red";
+        engine.SetInlineStyleSource(_ =>
+        {
+            var read = inline;
+            if (inline != "color: green")
+            {
+                inline = "color: green";
+                engine.InvalidateComputedStyleCaches();
+            }
+            return read;
+        });
+
+        engine.GetCascadedStyle(html, includeInlineStyle: true);
+        Assert.Equal("color: green", inline);
+
+        Assert.Equal("green", engine.GetCascadedStyle(html, includeInlineStyle: true)["color"]);
+        GC.KeepAlive(document);
+    }
+
     private static (DomDocument Document, List<DomElement> Elements) BuildDocument()
     {
         var document = new DomDocument();

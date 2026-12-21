@@ -1001,21 +1001,49 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
         if (_declaredCascadeCache.TryGetValue(key, out var cached))
             return cached;
 
-        // Snapshot the sheet list and cache generation together under the lock before iterating:
-        // selector matching (below) can call back into the host (e.g. the DOM bridge) which may
-        // re-sync this engine's stylesheets mid-cascade (ClearStyleSheets + AddStyleSheet) when the
-        // document mutated — e.g. while anchor positioning rewrites styles — and another thread may
-        // mutate _sheets concurrently. Iterating the live list under either would throw ("Collection
-        // was modified", WPT content-visibility-anchor-positioning; or the concurrent-collection
-        // corruption abort, WPT #1445). The snapshot keeps the in-progress cascade self-consistent
-        // and crash-free, and the generation captured alongside it lets the store below reject a
-        // result that raced an invalidation.
-        int generation;
+        // Captured before the inline style and the sheets are read, so that the store below can
+        // reject a result that raced an invalidation.
+        var generation = CaptureCacheGeneration();
+
+        // An element without inline style has one cascade, not one with it and one without, and so has
+        // every pseudo-element. Most elements are like that, and a style reads both: its custom
+        // properties always come from the cascade with inline style.
+        var inline = includeInlineStyle && pseudoElement is null ? InlineStyleOf(element) : null;
+        var map = includeInlineStyle && string.IsNullOrEmpty(inline)
+            ? GetCascadedDeclarationMap(element, pseudoElement, includeInlineStyle: false)
+            : ComputeCascadedDeclarationMap(element, pseudoElement, inline, mode);
+
+        // Only memoize when no invalidation occurred while this cascade was computed: a host
+        // re-sync (see the snapshot note in ComputeCascadedDeclarationMap) bumps the generation and
+        // clears the cache, so a result derived from the pre-re-sync sheet snapshot is stale.
+        StoreIfCurrent(_declaredCascadeCache, key, map, generation);
+        return map;
+    }
+
+    private string? InlineStyleOf(DomElement element) =>
+        _inlineStyleProvider is { } provider ? provider(element) : Attr(element, "style");
+
+    /// <summary>
+    /// Runs the cascade <see cref="GetCascadedDeclarationMap"/> memoizes: the sheets' rules, then the
+    /// declarations of <paramref name="inline"/>, the element's inline declaration block, if any.
+    /// </summary>
+    private Dictionary<string, string> ComputeCascadedDeclarationMap(
+        DomElement element,
+        string? pseudoElement,
+        string? inline,
+        RenderMode mode)
+    {
+        // Snapshot the sheet list under the lock before iterating: selector matching (below) can call
+        // back into the host (e.g. the DOM bridge) which may re-sync this engine's stylesheets
+        // mid-cascade (ClearStyleSheets + AddStyleSheet) when the document mutated — e.g. while anchor
+        // positioning rewrites styles — and another thread may mutate _sheets concurrently. Iterating
+        // the live list under either would throw ("Collection was modified", WPT
+        // content-visibility-anchor-positioning; or the concurrent-collection corruption abort,
+        // WPT #1445). The snapshot keeps the in-progress cascade self-consistent and crash-free.
         CssCascadeRuleIndex? ruleIndex;
         StyleSheetEntry[] sheetsSnapshot;
         lock (_sync)
         {
-            generation = _cacheGeneration;
             ruleIndex = UseRuleIndex ? GetOrBuildRuleIndex(mode) : null;
             sheetsSnapshot = ruleIndex is null ? [.. _sheets] : [];
         }
@@ -1062,20 +1090,14 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
             }
         }
 
-        if (includeInlineStyle && pseudoElement is null)
+        if (inline is not null)
         {
-            var inline = _inlineStyleProvider is { } inlineProvider
-                ? inlineProvider(element)
-                : Attr(element, "style");
-            if (!string.IsNullOrEmpty(inline))
+            foreach (var (name, value, important) in ParseDeclarations(inline))
             {
-                foreach (var (name, value, important) in ParseDeclarations(inline))
-                {
-                    if (IsAcceptableDeclarationValue(name, value))
-                        AddDeclaration(winners, name, value, important, CssOrigin.Author, CssCascadeLayerOrder.UnlayeredIndex, int.MaxValue, order++);
-                    else
-                        CssEngineDiagnostics.ReportRejected(name, value);
-                }
+                if (IsAcceptableDeclarationValue(name, value))
+                    AddDeclaration(winners, name, value, important, CssOrigin.Author, CssCascadeLayerOrder.UnlayeredIndex, int.MaxValue, order++);
+                else
+                    CssEngineDiagnostics.ReportRejected(name, value);
             }
         }
 
@@ -1091,10 +1113,6 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
             map[prop] = current.Value;
         }
 
-        // Only memoize when no invalidation occurred while this cascade was computed:
-        // a host re-sync (see the snapshot note above) bumps the generation and clears
-        // the cache, so a result derived from the pre-re-sync sheet snapshot is stale.
-        StoreIfCurrent(_declaredCascadeCache, key, map, generation);
         return map;
     }
 

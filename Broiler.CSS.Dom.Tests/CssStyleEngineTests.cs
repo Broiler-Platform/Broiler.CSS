@@ -583,6 +583,19 @@ public sealed class CssStyleEngineTests
         }
     }
 
+    /// <summary>Counts how often a rule's :hover is tested against one element.</summary>
+    private sealed class CountingUserActionState(DomElement counted) : ICssSelectorStateProvider
+    {
+        public int Questions { get; private set; }
+
+        public CssUserActionState GetUserActionState(DomElement element)
+        {
+            if (ReferenceEquals(element, counted))
+                Questions++;
+            return CssUserActionState.None;
+        }
+    }
+
     private static CssStyleEngine EngineWith(string css, ICssSelectorStateProvider? state = null)
     {
         var engine = new CssStyleEngine(state);
@@ -1006,6 +1019,31 @@ public sealed class CssStyleEngineTests
         Assert.Equal("green", cascaded["--accent"]);
         Assert.Equal("green", cascaded["color"]);
         Assert.Equal("green", engine.GetComputedStyle(div).GetPropertyValue("color"));
+    }
+
+    // A style's custom properties come from the cascade with inline style, the renderer's other
+    // properties from the one without it. For an element without inline style, and for a pseudo-element,
+    // the two are one cascade, but the rules were matched for each.
+    [Theory]
+    [InlineData(null, null, 1)]
+    [InlineData("", null, 1)]
+    [InlineData("width: 1px", null, 2)]
+    [InlineData("width: 1px", "::before", 1)]
+    public void Rules_Are_Matched_Once_Where_Inline_Style_Adds_Nothing(string? style, string? pseudoElement, int expected)
+    {
+        var (_, _, body) = NewDocument();
+        var div = body.OwnerDocument.CreateElement("div");
+        if (style is not null)
+            div.SetAttribute("style", style);
+        body.AppendChild(div);
+
+        var state = new CountingUserActionState(div);
+        var engine = EngineWith($"div:hover{pseudoElement} {{ color: red; }}", state);
+        engine.GetCascadedStyle(div, pseudoElement);
+        engine.GetCascadedStyle(div, pseudoElement, includeInlineStyle: true);
+        engine.GetComputedStyle(div, pseudoElement: pseudoElement);
+
+        Assert.Equal(expected, state.Questions);
     }
 
     [Fact]
