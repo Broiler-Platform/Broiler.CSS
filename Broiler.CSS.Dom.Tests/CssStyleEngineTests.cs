@@ -1941,6 +1941,15 @@ public sealed class CssStyleEngineTests
         Assert.Equal(styled ? "green" : "blue", before.GetPropertyValue("color"));
     }
 
+    // The pseudo-element of a list does not weigh on the rules nested in it. It made the first rule of each
+    // heavier than the second, which weighs the same and comes later, and so wins in Chromium.
+    [Theory]
+    [InlineData(".btn, .btn::before { &.x { color: red; } } .btn.x { color: green; }", null)]
+    [InlineData(".btn, .btn:before { &.x { color: red; } } .btn.x { color: green; }", null)]
+    [InlineData(".btn, .btn::before { &::after { color: red; } } .btn::after { color: green; }", "::after")]
+    public void A_Pseudo_Element_In_A_List_Adds_No_Weight_To_A_Nested_Rule(string css, string? pseudoElement) =>
+        Assert.Equal("green", EngineWith(css).GetComputedStyle(LinkTitledWithTwoColons(), null, pseudoElement).GetPropertyValue("color"));
+
     // An escaped colon is part of the name it is in and starts no pseudo-element: `.x\:before` is the
     // class "x:before", and `#\:r1\::before` the id ":r1:", as React makes them, and a one-colon :before.
     // The first styled the ::before of every .x, and never the element it names.

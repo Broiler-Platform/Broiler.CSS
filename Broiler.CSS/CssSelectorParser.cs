@@ -15,27 +15,39 @@ public static class CssSelectorParser
         return new CssSelectorList(selectors);
     }
 
-    public static CssSpecificity CalculateSpecificity(string? selector)
+    public static CssSpecificity CalculateSpecificity(string? selector) =>
+        CalculateListSpecificity(selector, isForgiving: false);
+
+    /// <summary>The specificity of the most specific selector in <paramref name="list"/>.</summary>
+    /// <param name="isForgiving">
+    /// Whether the list is that of an <c>:is()</c>, which drops the selectors that are not valid in it. One
+    /// that names a pseudo-element is not (Selectors 4 §4.2) and has no weight there: <c>:is(p, #a::before)</c>
+    /// weighs what <c>p</c> does, and so does the <c>&amp;</c> of a rule nested in <c>p, #a::before</c>.
+    /// </param>
+    private static CssSpecificity CalculateListSpecificity(string? list, bool isForgiving)
     {
         var maximum = default(CssSpecificity);
-        foreach (var candidate in CssSyntax.SplitTopLevel(selector ?? string.Empty, ','))
+        foreach (var candidate in CssSyntax.SplitTopLevel(list ?? string.Empty, ','))
         {
-            var specificity = CalculateComplexSpecificity(candidate);
+            var specificity = CalculateComplexSpecificity(candidate, out var namesPseudoElement);
+            if (isForgiving && namesPseudoElement)
+                continue;
             if (specificity.CompareTo(maximum) > 0)
                 maximum = specificity;
         }
         return maximum;
     }
 
-    private static CssSpecificity CalculateComplexSpecificity(string selector)
+    private static CssSpecificity CalculateComplexSpecificity(string selector, out bool namesPseudoElement)
     {
         var total = default(CssSpecificity);
+        namesPseudoElement = false;
         foreach (var compound in SplitCompounds(selector))
-            total += CalculateCompoundSpecificity(compound);
+            total += CalculateCompoundSpecificity(compound, ref namesPseudoElement);
         return total;
     }
 
-    private static CssSpecificity CalculateCompoundSpecificity(string compound)
+    private static CssSpecificity CalculateCompoundSpecificity(string compound, ref bool namesPseudoElement)
     {
         var ids = 0;
         var classes = 0;
@@ -91,13 +103,15 @@ public static class CssSelectorParser
                     if (pseudoElement || name is "before" or "after" or "first-line" or "first-letter")
                     {
                         types++;
+                        namesPseudoElement = true;
                     }
                     else
                     {
                         var pseudoSpecificity = name switch
                         {
                             "where" => default,
-                            "is" or "not" or "has" => CalculateSpecificity(argument),
+                            "is" => CalculateListSpecificity(argument, isForgiving: true),
+                            "not" or "has" => CalculateSpecificity(argument),
                             "nth-child" or "nth-last-child" =>
                                 new CssSpecificity(0, 1, 0) + CalculateSpecificity(ExtractNthOfSelector(argument)),
                             _ => new CssSpecificity(0, 1, 0),

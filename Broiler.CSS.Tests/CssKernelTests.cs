@@ -87,6 +87,31 @@ public sealed class CssKernelTests
             CssSelectorParser.CalculateSpecificity(selector));
     }
 
+    /// <summary>
+    /// <c>:is()</c> drops a selector that names a pseudo-element, in either spelling, and what it drops has
+    /// no weight. Two colons in a value and an escaped colon in a name do not name one, and one that follows
+    /// the <c>:is()</c> weighs what a type selector does.
+    /// </summary>
+    [Theory]
+    [InlineData(":is(.card, #featured::before)", 0, 1, 0)]
+    [InlineData(":is(.card, #featured:after)", 0, 1, 0)]
+    [InlineData(":is(.card, #featured::before:hover)", 0, 1, 0)]
+    [InlineData(":is(:is(p, #featured::before), p)", 0, 0, 1)]
+    [InlineData("p:not(:is(#featured::before))", 0, 0, 1)]
+    [InlineData(":is(p, [title='::x'])", 0, 1, 0)]
+    [InlineData(@":is(p, .x\:before)", 0, 1, 0)]
+    [InlineData(":is(.card, #featured)::before", 1, 0, 1)]
+    public void A_Selector_That_Is_Drops_Has_No_Specificity(
+        string selector,
+        int ids,
+        int classes,
+        int types)
+    {
+        Assert.Equal(
+            new CssSpecificity(ids, classes, types),
+            CssSelectorParser.CalculateSpecificity(selector));
+    }
+
     [Theory]
     [InlineData("12px", CssUnit.Px)]
     [InlineData("25%", CssUnit.Percent)]
