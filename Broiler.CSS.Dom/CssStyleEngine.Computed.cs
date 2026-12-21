@@ -89,66 +89,46 @@ public sealed partial class CssStyleEngine
     // ---- Custom-property resolution ---------------------------------------
 
     /// <summary>
-    /// Replaces the custom properties in <paramref name="computed"/>, the cascade of
-    /// <paramref name="element"/> (or of its <paramref name="pseudoElement"/>), with the resolved ones:
-    /// inherited, registered defaults applied, and <c>var()</c> and CSS-wide keywords resolved.
+    /// The custom properties of <paramref name="element"/>, or of its <paramref name="pseudoElement"/>,
+    /// whose cascade is <paramref name="declared"/>: inherited, registered defaults applied, and
+    /// <c>var()</c> and CSS-wide keywords resolved. The map is shared and must not be changed.
     /// </summary>
-    private void MergeResolvedCustomProperties(Dictionary<string, string> computed, DomElement element,
-        string? pseudoElement, Dictionary<string, CustomPropertyRegistration> registrations)
+    private IReadOnlyDictionary<string, string> GetResolvedCustomProperties(DomElement element,
+        string? pseudoElement, IReadOnlyDictionary<string, string> declared)
     {
         // The element's own map already holds every custom property its cascade declares, inline
-        // style among them, so nothing in `computed` adds to it. Overlaying them again would also
+        // style among them, so nothing in `declared` adds to it. Overlaying them again would also
         // let a cascade without inline style (the renderer's) put a sheet's value back over the
         // element's inline one.
+        var registrations = CollectCustomPropertyRegistrations();
         var resolved = GetResolvedCustomProperties(element, registrations);
+        if (pseudoElement is null || !DeclaresCustomProperty(declared))
+            return resolved;
 
         // A pseudo-element's own custom properties go over its originating element's.
-        if (pseudoElement is not null && DeclaresCustomProperty(computed))
+        var parentResolved = element.ParentElement is { } parentElement
+            ? GetResolvedCustomProperties(parentElement, registrations)
+            : null;
+        var overlaid = new Dictionary<string, string>(resolved, StringComparer.OrdinalIgnoreCase);
+        foreach (var kv in declared)
         {
-            var parentResolved = element.ParentElement is { } parentElement
-                ? GetResolvedCustomProperties(parentElement, registrations)
-                : null;
-            var overlaid = new Dictionary<string, string>(resolved, StringComparer.OrdinalIgnoreCase);
-            foreach (var kv in computed)
-            {
-                if (kv.Key.StartsWith("--", StringComparison.Ordinal))
-                    overlaid[kv.Key] = kv.Value;
-            }
-
-            FinalizeResolvedCustomProperties(overlaid, parentResolved, registrations);
-            resolved = overlaid;
+            if (IsCustomProperty(kv.Key))
+                overlaid[kv.Key] = kv.Value;
         }
 
-        RemoveCustomProperties(computed);
-        foreach (var kv in resolved)
-            computed[kv.Key] = kv.Value;
+        FinalizeResolvedCustomProperties(overlaid, parentResolved, registrations);
+        return overlaid;
     }
 
     private static bool DeclaresCustomProperty(IReadOnlyDictionary<string, string> declarations)
     {
         foreach (var kv in declarations)
         {
-            if (kv.Key.StartsWith("--", StringComparison.Ordinal))
+            if (IsCustomProperty(kv.Key))
                 return true;
         }
 
         return false;
-    }
-
-    private static void RemoveCustomProperties(Dictionary<string, string> computed)
-    {
-        List<string>? customProperties = null;
-        foreach (var key in computed.Keys)
-        {
-            if (key.StartsWith("--", StringComparison.Ordinal))
-                (customProperties ??= []).Add(key);
-        }
-
-        if (customProperties is null)
-            return;
-
-        foreach (var key in customProperties)
-            computed.Remove(key);
     }
 
     /// <summary>
@@ -232,7 +212,7 @@ public sealed partial class CssStyleEngine
 
         foreach (var kv in declared)
         {
-            if (kv.Key.StartsWith("--", StringComparison.Ordinal))
+            if (IsCustomProperty(kv.Key))
                 resolved[kv.Key] = kv.Value;
         }
 
@@ -246,11 +226,8 @@ public sealed partial class CssStyleEngine
         for (var pass = 0; pass < MaxCustomPropertyResolutionPasses; pass++)
         {
             var changed = false;
-            foreach (var key in resolved.Keys.Where(k => k.StartsWith("--", StringComparison.Ordinal)).ToList())
+            foreach (var (key, value) in SnapshotWhere(resolved, static (_, value) => ContainsSubstitutionFunction(value)))
             {
-                if (!resolved.TryGetValue(key, out var value) || string.IsNullOrWhiteSpace(value))
-                    continue;
-
                 var normalized = ResolveKnownCustomProperties(value, resolved);
                 if (string.Equals(normalized, value, StringComparison.Ordinal))
                     continue;
@@ -299,45 +276,26 @@ public sealed partial class CssStyleEngine
         IReadOnlyDictionary<string, string>? parentResolved, Dictionary<string, CustomPropertyRegistration> registrations)
     {
         var changed = false;
-        foreach (var key in resolved.Keys.Where(k => k.StartsWith("--", StringComparison.Ordinal)).ToList())
+        foreach (var (key, value) in SnapshotWhere(resolved, static (_, value) => IsCssWideKeyword(value)))
         {
-            var value = resolved[key]?.Trim();
-            if (string.IsNullOrEmpty(value))
-                continue;
-
-            var lower = value.ToLowerInvariant();
-            if (lower is not ("initial" or "inherit" or "unset" or "revert" or "revert-layer"))
-                continue;
-
             registrations.TryGetValue(key, out var registration);
             string? parentValue = null;
             parentResolved?.TryGetValue(key, out parentValue);
 
-            string? replacement = lower switch
-            {
-                "initial" => registration?.InitialValue,
-                "inherit" => parentValue ?? registration?.InitialValue,
-                "unset" or "revert" or "revert-layer" => registration == null
-                    ? parentValue
-                    : registration.Inherits
-                        ? parentValue ?? registration.InitialValue
-                        : registration.InitialValue,
-                _ => value,
-            };
+            // `unset` and the revert keywords inherit unless the property is registered not to.
+            var inherits = IsKeyword(value, "inherit") ||
+                (!IsKeyword(value, "initial") && registration is not { Inherits: false });
+            var replacement = (inherits ? parentValue : null) ?? registration?.InitialValue;
 
             if (string.IsNullOrWhiteSpace(replacement))
             {
                 resolved.Remove(key);
                 changed = true;
             }
-            else if (!string.Equals(resolved[key], replacement, StringComparison.Ordinal))
+            else if (!string.Equals(value, replacement, StringComparison.Ordinal))
             {
                 resolved[key] = replacement;
                 changed = true;
-            }
-            else
-            {
-                resolved[key] = replacement;
             }
         }
 
@@ -354,15 +312,9 @@ public sealed partial class CssStyleEngine
     /// </summary>
     public static void ResolveLengthAttrFunctions(IDictionary<string, string> computed, DomElement element)
     {
-        foreach (var key in computed.Keys.ToList())
+        foreach (var (key, value) in SnapshotWhere(computed, static (_, value) =>
+            value is not null && value.Contains("attr(", StringComparison.OrdinalIgnoreCase)))
         {
-            var value = computed[key];
-            if (string.IsNullOrWhiteSpace(value) ||
-                value.IndexOf("attr(", StringComparison.OrdinalIgnoreCase) < 0)
-            {
-                continue;
-            }
-
             computed[key] = LengthAttrFunctionPattern.Replace(
                 value,
                 match =>

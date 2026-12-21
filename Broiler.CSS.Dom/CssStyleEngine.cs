@@ -362,13 +362,14 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
         DomElement element,
         string? pseudoElement = null)
     {
-        var result = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         if (element is null)
-            return result;
+            return new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
 
         ObserveDocument(element);
-        CollectCascadedDeclarations(element, NormalizePseudoElement(pseudoElement), result);
-        return result;
+        // A copy, as the memoized map is shared.
+        return new Dictionary<string, string>(
+            GetCascadedDeclarationMap(element, NormalizePseudoElement(pseudoElement), includeInlineStyle: false),
+            StringComparer.OrdinalIgnoreCase);
     }
 
     /// <summary>
@@ -552,8 +553,6 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
         HashSet<DomElement> ancestorsInProgress,
         bool includeInlineStyle)
     {
-        var computed = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-
         // Parent computed style — used only to resolve the CSS-wide keywords and a relative
         // font-weight, never to backfill inherited properties (the renderer's own InheritStyle
         // does that). Few elements declare either, so it is computed when first asked for.
@@ -561,14 +560,10 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
             () => GetInheritedStyle(InheritanceParent(element, pseudoElement), ancestorsInProgress),
             LazyThreadSafetyMode.None);
 
-        var registrations = CollectCustomPropertyRegistrations();
-
         // 1. Cascade declarations from all registered stylesheets and, when requested,
         // the inline declaration block at author origin with inline specificity.
-        CollectCascadedDeclarations(element, pseudoElement, computed, includeInlineStyle);
-
         // 2. Custom properties: inheritance, registered defaults, var().
-        MergeResolvedCustomProperties(computed, element, pseudoElement, registrations);
+        var computed = CreateStyleMap(element, pseudoElement, includeInlineStyle);
         ResolveKnownCustomProperties(computed);
 
         // 3. CSS-wide keywords (initial/unset/revert resolved; inherit preserved here).
@@ -672,14 +667,9 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
         Dictionary<string, string> computed,
         Lazy<IReadOnlyDictionary<string, string>?> parentProps)
     {
-        foreach (var key in computed.Keys.ToList())
+        foreach (var (key, _) in SnapshotWhere(computed, static (key, value) =>
+            !IsCustomProperty(key) && IsKeyword(value, "inherit")))
         {
-            if (key.StartsWith("--", StringComparison.Ordinal))
-                continue;
-            if (!computed.TryGetValue(key, out var value) ||
-                !string.Equals(value?.Trim(), "inherit", StringComparison.OrdinalIgnoreCase))
-                continue;
-
             if (parentProps.Value is { } parent && parent.TryGetValue(key, out var inherited) && !string.IsNullOrWhiteSpace(inherited))
                 computed[key] = inherited;
             else
@@ -891,8 +881,6 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
         bool backfillInitials = true,
         bool sparseInheritance = false)
     {
-        var computed = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-
         // Inheritance source: the parent element's computed style (full), or its sparse
         // projection when sparseInheritance is set; for a pseudo-element, the originating
         // element's.
@@ -900,13 +888,10 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
         var parentProps = GetInheritedStyle(parentElement, ancestorsInProgress, sparseInheritance);
         var parentStyle = new Lazy<IReadOnlyDictionary<string, string>?>(parentProps);
 
-        var registrations = CollectCustomPropertyRegistrations();
-
         // 1-2. Stylesheet and inline declarations share one origin-aware cascade.
-        CollectCascadedDeclarations(element, pseudoElement, computed, includeInlineStyle: true);
-
         // 3. Custom properties: resolve inheritance, registered defaults, and var().
-        MergeResolvedCustomProperties(computed, element, pseudoElement, registrations);
+        var computed = CreateStyleMap(element, pseudoElement, includeInlineStyle: true,
+            room: backfillInitials ? CssInitialValues.Count : CssInheritedProperties.Count);
         ResolveKnownCustomProperties(computed);
 
         // 4. CSS-wide keywords (initial / unset / revert; inherit preserved).
@@ -938,10 +923,8 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
         {
             foreach (var property in CssInheritedProperties)
             {
-                if (computed.ContainsKey(property))
-                    continue;
                 if (parentProps.TryGetValue(property, out var inherited) && !string.IsNullOrWhiteSpace(inherited))
-                    computed[property] = inherited;
+                    computed.TryAdd(property, inherited);
             }
         }
 
@@ -952,10 +935,7 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
         if (backfillInitials)
         {
             foreach (var kv in CssInitialValues)
-            {
-                if (!computed.ContainsKey(kv.Key))
-                    computed[kv.Key] = kv.Value;
-            }
+                computed.TryAdd(kv.Key, kv.Value);
         }
 
         ApplyApproximateFormControlComputedSizes(computed, element);
@@ -966,15 +946,29 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
 
     // ---- Cascade -----------------------------------------------------------
 
-    private void CollectCascadedDeclarations(
+    /// <summary>
+    /// The map a style is computed in: the cascaded declarations of the element (or of its
+    /// pseudo-element), with its resolved custom properties in place of the declared ones.
+    /// </summary>
+    /// <param name="room">How many more properties the caller expects to add.</param>
+    private Dictionary<string, string> CreateStyleMap(
         DomElement element,
         string? pseudoElement,
-        Dictionary<string, string> computed,
-        bool includeInlineStyle = false)
+        bool includeInlineStyle,
+        int room = 0)
     {
-        // GetCascadedDeclarationMap returns a shared, read-only map — copy from it.
-        foreach (var kv in GetCascadedDeclarationMap(element, pseudoElement, includeInlineStyle))
-            computed[kv.Key] = kv.Value;
+        var declared = GetCascadedDeclarationMap(element, pseudoElement, includeInlineStyle);
+        var customProperties = GetResolvedCustomProperties(element, pseudoElement, declared);
+        var map = new Dictionary<string, string>(declared.Count + customProperties.Count + room, StringComparer.OrdinalIgnoreCase);
+        foreach (var kv in declared)
+        {
+            if (!IsCustomProperty(kv.Key))
+                map.Add(kv.Key, kv.Value);
+        }
+
+        foreach (var kv in customProperties)
+            map.Add(kv.Key, kv.Value);
+        return map;
     }
 
     /// <summary>

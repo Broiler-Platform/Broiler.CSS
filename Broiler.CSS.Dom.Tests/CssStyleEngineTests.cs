@@ -1279,6 +1279,84 @@ public sealed class CssStyleEngineTests
         Assert.Equal("2px", style.GetPropertyValue("--g"));
     }
 
+    /// <summary>
+    /// The CSS-wide keywords on a custom property, unregistered and registered either way, whose parent
+    /// declares <c>--a: 2px</c>. An empty expectation is a property that is not there: an unregistered
+    /// one has no initial value.
+    /// </summary>
+    [Theory]
+    [InlineData("", "inherit", "2px")]
+    [InlineData("", "initial", "")]
+    [InlineData("", "unset", "2px")]
+    [InlineData("", "revert", "2px")]
+    [InlineData("", "revert-layer", "2px")]
+    [InlineData("", "Initial", "")]
+    [InlineData("true", "inherit", "2px")]
+    [InlineData("true", "initial", "1px")]
+    [InlineData("true", "unset", "2px")]
+    [InlineData("true", "revert", "2px")]
+    [InlineData("false", "inherit", "2px")]
+    [InlineData("false", "initial", "1px")]
+    [InlineData("false", "unset", "1px")]
+    [InlineData("false", "revert", "1px")]
+    [InlineData("false", "revert-layer", "1px")]
+    public void Css_Wide_Keywords_Apply_To_Custom_Properties(string registeredInherits, string keyword, string expected)
+    {
+        var (_, _, body) = NewDocument();
+        var div = body.OwnerDocument.CreateElement("div");
+        body.AppendChild(div);
+
+        var registration = registeredInherits.Length == 0
+            ? ""
+            : $"@property --a {{ syntax: \"<length>\"; inherits: {registeredInherits}; initial-value: 1px; }}";
+        var engine = EngineWith($"{registration} body {{ --a: 2px; }} div {{ --a: {keyword}; }}");
+
+        Assert.Equal(expected, engine.GetComputedStyle(div).GetPropertyValue("--a"));
+    }
+
+    [Fact]
+    public void GetCascadedDeclaredValues_Returns_A_Copy_Of_The_Memo()
+    {
+        var (_, _, body) = NewDocument();
+        var engine = EngineWith("body { color: green; }");
+
+        var owned = Assert.IsAssignableFrom<IDictionary<string, string>>(engine.GetCascadedDeclaredValues(body));
+        owned["color"] = "tampered";
+
+        Assert.Equal("green", engine.GetCascadedDeclaredValues(body)["color"]);
+        Assert.Equal("green", engine.GetCascadedStyle(body)["color"]);
+    }
+
+    // The map a style is computed in grew from empty, one doubling after another, and four steps each
+    // listed all its names to look for the few they change: with the page's variables in it, most of
+    // what styling an element allocated.
+    [Fact]
+    public void A_Style_Allocates_Its_Map_Once()
+    {
+        const int variables = 500;
+        var (_, _, body) = NewDocument();
+        var first = body.OwnerDocument.CreateElement("div");
+        var second = body.OwnerDocument.CreateElement("div");
+        body.AppendChild(first);
+        body.AppendChild(second);
+
+        var engine = EngineWith(
+            $"html {{ {string.Concat(Enumerable.Range(0, variables).Select(index => $"--v{index}: {index}px;"))} }} div {{ color: red; }}");
+        var style = engine.GetCascadedStyle(first);
+        Assert.Equal(variables + 1, style.Count);
+
+        var before = GC.GetAllocatedBytesForCurrentThread();
+        var map = new Dictionary<string, string>(style.Count, StringComparer.OrdinalIgnoreCase);
+        var oneMap = GC.GetAllocatedBytesForCurrentThread() - before;
+        GC.KeepAlive(map);
+
+        before = GC.GetAllocatedBytesForCurrentThread();
+        engine.GetCascadedStyle(second);
+        var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+
+        Assert.InRange(allocated, oneMap, 2 * oneMap);
+    }
+
     [Fact]
     public void Missing_Element_Returns_Empty_Style()
     {
@@ -1587,6 +1665,7 @@ public sealed class CssStyleEngineTests
     [InlineData("color: initial", "color", "rgb(0, 0, 0)", 0)]
     [InlineData("color: inherit", "color", "green", 3)]
     [InlineData("color: unset", "color", "green", 3)]
+    [InlineData("color: UnSet", "color", "green", 3)]
     [InlineData("color: revert", "color", "green", 3)]
     [InlineData("width: unset", "width", "auto", 0)]
     [InlineData("font: inherit", "font-size", "20px", 3)]
