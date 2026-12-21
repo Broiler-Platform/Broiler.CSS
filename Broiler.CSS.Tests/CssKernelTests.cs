@@ -106,6 +106,26 @@ public sealed class CssKernelTests
     }
 
     [Theory]
+    [InlineData(" red ", "red")]
+    [InlineData("#123", "#123")]
+    [InlineData("#12e4f6", "#12e4f6")]
+    [InlineData("rgb(1, 2, 3)", "rgb(1, 2, 3)")]
+    [InlineData("\"10px\"", "\"10px\"")]
+    [InlineData("url(10px)", "url(10px)")]
+    [InlineData("calc(10px)", "calc(10px)")]
+    [InlineData("--10px", "--10px")]
+    [InlineData("10px 20px", "10px 20px")]
+    [InlineData("  ", "")]
+    [InlineData(null, "")]
+    public void Value_Parser_Keeps_Anything_But_A_Number_As_Text(string? source, string text)
+    {
+        var value = CssValueParser.Parse(source);
+
+        Assert.Equal(text, value.Text);
+        Assert.Null(value.Numeric);
+    }
+
+    [Theory]
     [InlineData("#0f08", 0, 255, 0, 136)]
     [InlineData("rgba(255, 0, 0, 0.5)", 255, 0, 0, 128)]
     [InlineData("hsl(120, 100%, 50%)", 0, 255, 0, 255)]

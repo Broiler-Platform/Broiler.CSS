@@ -30,24 +30,7 @@ public static class CssValueParser
     public static CssValue Parse(string? text)
     {
         var value = text?.Trim() ?? string.Empty;
-        if (value.Length == 0)
-            return new CssValue(string.Empty);
-        if (TryParseColor(value, out _))
-            return new CssValue(value);
-
-        if (TryParseNumeric(value, out var numeric))
-            return new CssValue(value, numeric);
-
-        if (IsQuoted(value))
-            return new CssValue(value);
-        if (StartsFunction(value, "url"))
-            return new CssValue(value);
-        if (LooksLikeFunction(value))
-            return new CssValue(value);
-        if (value.StartsWith("--", StringComparison.Ordinal))
-            return new CssValue(value);
-
-        return new CssValue(value);
+        return new CssValue(value, TryParseNumeric(value, out var numeric) ? numeric : null);
     }
 
     public static bool TryParseNumeric(string? text, out CssNumericValue value)
@@ -298,19 +281,8 @@ public static class CssValueParser
         return true;
     }
 
-    private static bool IsQuoted(string value) =>
-        value.Length >= 2 &&
-        ((value[0] == '"' && value[^1] == '"') ||
-         (value[0] == '\'' && value[^1] == '\''));
-
     private static bool StartsFunction(string value, string name) =>
         value.StartsWith(name + "(", StringComparison.OrdinalIgnoreCase) && value.EndsWith(')');
-
-    private static bool LooksLikeFunction(string value)
-    {
-        var open = value.IndexOf('(');
-        return open > 0 && value.EndsWith(')');
-    }
 
     private static byte ToByte(double normalized) =>
         (byte)Math.Round(Math.Clamp(normalized, 0, 1) * 255);
