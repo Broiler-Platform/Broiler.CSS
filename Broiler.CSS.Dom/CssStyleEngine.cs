@@ -554,22 +554,12 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
     {
         var computed = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
 
-        // Parent computed style — used only to resolve relative font-weight and to fold
-        // the `inherit` keyword, never to backfill inherited properties (the renderer's
-        // own InheritStyle does that).
-        var parentElement = InheritanceParent(element, pseudoElement);
-        IReadOnlyDictionary<string, string>? parentProps = null;
-        if (parentElement is not null && ancestorsInProgress.Add(parentElement))
-        {
-            try
-            {
-                parentProps = GetComputedStyleInternal(parentElement, ancestorsInProgress).AsMap();
-            }
-            finally
-            {
-                ancestorsInProgress.Remove(parentElement);
-            }
-        }
+        // Parent computed style — used only to resolve the CSS-wide keywords and a relative
+        // font-weight, never to backfill inherited properties (the renderer's own InheritStyle
+        // does that). Few elements declare either, so it is computed when first asked for.
+        var parentProps = new Lazy<IReadOnlyDictionary<string, string>?>(
+            () => GetInheritedStyle(InheritanceParent(element, pseudoElement), ancestorsInProgress),
+            LazyThreadSafetyMode.None);
 
         var registrations = CollectCustomPropertyRegistrations();
 
@@ -596,10 +586,7 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
         ApplyBorderShorthandResets(computed);
 
         // 5. Relative font-weight keywords need the inherited numeric weight.
-        var parentWeight = parentProps != null && parentProps.TryGetValue("font-weight", out var pw) && int.TryParse(pw, NumberStyles.Integer, CultureInfo.InvariantCulture, out var pwn)
-            ? pwn
-            : 400;
-        ResolveFontWeightKeywords(computed, parentWeight);
+        ResolveFontWeightKeywords(computed, parentProps);
 
         // 6. Fold any remaining `inherit` to the parent's computed (used) value so the
         // renderer projects a concrete value. Drop it if the parent has none.
@@ -656,9 +643,34 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
     private static DomElement? InheritanceParent(DomElement element, string? pseudoElement) =>
         pseudoElement is null ? element.ParentElement : element;
 
+    /// <summary>
+    /// The computed style of <paramref name="parent"/>, or its sparse projection, as a style inherits
+    /// it. Null without a parent, and for one whose own style is in progress: a cycle in a malformed
+    /// tree.
+    /// </summary>
+    private IReadOnlyDictionary<string, string>? GetInheritedStyle(
+        DomElement? parent,
+        HashSet<DomElement> ancestorsInProgress,
+        bool sparse = false)
+    {
+        if (parent is null || !ancestorsInProgress.Add(parent))
+            return null;
+
+        try
+        {
+            return sparse
+                ? GetSparseComputedStyleInternal(parent, ancestorsInProgress)
+                : GetComputedStyleInternal(parent, ancestorsInProgress).AsMap();
+        }
+        finally
+        {
+            ancestorsInProgress.Remove(parent);
+        }
+    }
+
     private static void FoldInheritKeyword(
         Dictionary<string, string> computed,
-        IReadOnlyDictionary<string, string>? parentProps)
+        Lazy<IReadOnlyDictionary<string, string>?> parentProps)
     {
         foreach (var key in computed.Keys.ToList())
         {
@@ -668,7 +680,7 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
                 !string.Equals(value?.Trim(), "inherit", StringComparison.OrdinalIgnoreCase))
                 continue;
 
-            if (parentProps != null && parentProps.TryGetValue(key, out var inherited) && !string.IsNullOrWhiteSpace(inherited))
+            if (parentProps.Value is { } parent && parent.TryGetValue(key, out var inherited) && !string.IsNullOrWhiteSpace(inherited))
                 computed[key] = inherited;
             else
                 computed.Remove(key);
@@ -883,22 +895,10 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
 
         // Inheritance source: the parent element's computed style (full), or its sparse
         // projection when sparseInheritance is set; for a pseudo-element, the originating
-        // element's. Guard against cycles in malformed trees.
+        // element's.
         var parentElement = InheritanceParent(element, pseudoElement);
-        IReadOnlyDictionary<string, string>? parentProps = null;
-        if (parentElement is not null && ancestorsInProgress.Add(parentElement))
-        {
-            try
-            {
-                parentProps = sparseInheritance
-                    ? GetSparseComputedStyleInternal(parentElement, ancestorsInProgress)
-                    : GetComputedStyleInternal(parentElement, ancestorsInProgress).AsMap();
-            }
-            finally
-            {
-                ancestorsInProgress.Remove(parentElement);
-            }
-        }
+        var parentProps = GetInheritedStyle(parentElement, ancestorsInProgress, sparseInheritance);
+        var parentStyle = new Lazy<IReadOnlyDictionary<string, string>?>(parentProps);
 
         var registrations = CollectCustomPropertyRegistrations();
 
@@ -910,17 +910,14 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
         ResolveKnownCustomProperties(computed);
 
         // 4. CSS-wide keywords (initial / unset / revert; inherit preserved).
-        ResolveCssWideKeywordProperties(computed, parentProps);
+        ResolveCssWideKeywordProperties(computed, parentStyle);
 
         // 5. Shorthand expansion and attr() length substitution.
         ExpandCssShorthands(computed);
         ResolveLengthAttrFunctions(computed, element);
 
         // 6. Relative font-weight keywords need the inherited numeric weight.
-        var parentWeight = parentProps != null && parentProps.TryGetValue("font-weight", out var pw) && int.TryParse(pw, NumberStyles.Integer, CultureInfo.InvariantCulture, out var pwn)
-            ? pwn
-            : 400;
-        ResolveFontWeightKeywords(computed, parentWeight);
+        ResolveFontWeightKeywords(computed, parentStyle);
 
         // 6b. Computed values the rest of the tree inherits from. `inherit` takes the parent's
         // computed value (folded only now, after shorthand expansion, so a `font: inherit` is
@@ -932,7 +929,7 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
         // bridge's own model, which folds `inherit` itself, and is left as it was.
         if (!sparseInheritance)
         {
-            FoldInheritKeyword(computed, parentProps);
+            FoldInheritKeyword(computed, parentStyle);
             ResolveComputedFontSize(computed, parentElement, parentProps, ancestorsInProgress);
         }
 

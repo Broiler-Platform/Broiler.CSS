@@ -1535,6 +1535,38 @@ public sealed class CssStyleEngineTests
         Assert.Equal("green", cascaded["color"]);
     }
 
+    // The renderer inherits by itself, so its cascade needs the parent's computed style only where a
+    // declaration refers to it. It computed the parent's style, and with it every ancestor's, for each
+    // element it was asked about.
+    [Theory]
+    [InlineData("color: red", "color", "red", 0)]
+    [InlineData("color: initial", "color", "rgb(0, 0, 0)", 0)]
+    [InlineData("color: inherit", "color", "green", 3)]
+    [InlineData("color: unset", "color", "green", 3)]
+    [InlineData("color: revert", "color", "green", 3)]
+    [InlineData("width: unset", "width", "auto", 0)]
+    [InlineData("font: inherit", "font-size", "20px", 3)]
+    [InlineData("font-weight: bold", "font-weight", "700", 0)]
+    [InlineData("font-weight: bolder", "font-weight", "900", 3)]
+    [InlineData("font-weight: lighter", "font-weight", "400", 3)]
+    public void GetCascadedStyle_Computes_Ancestors_Only_Where_A_Declaration_Refers_To_Them(
+        string declaration, string property, string expected, int computedStyles)
+    {
+        var (_, _, body) = NewDocument();
+        var parent = body.OwnerDocument.CreateElement("div");
+        parent.Id = "p";
+        var child = body.OwnerDocument.CreateElement("div");
+        child.Id = "c";
+        body.AppendChild(parent);
+        parent.AppendChild(child);
+
+        var engine = EngineWith($"#p {{ color: green; font-weight: 700; font-size: 20px; }} #c {{ {declaration}; }}");
+
+        Assert.Equal(expected, engine.GetCascadedStyle(child)[property]);
+        // html, body and the parent, or none of them.
+        Assert.Equal(computedStyles, engine.MemoizedComputedStyleCount);
+    }
+
     // ---- `inherit` takes the parent's computed value ------------------------
 
     // Acid3's score: `* { font: inherit }` and `#result { font-size: 5em }` over a 20px root. The

@@ -204,6 +204,9 @@ public sealed partial class CssStyleEngine
 
     private int _customPropertyResolutionCount;
 
+    /// <summary>How many computed styles are memoized: a test's measure of which ones a query needed.</summary>
+    internal int MemoizedComputedStyleCount => _cache.Count;
+
     private IReadOnlyDictionary<string, string> ResolveCustomProperties(DomElement element,
         IReadOnlyDictionary<string, string>? parentResolved, Dictionary<string, CustomPropertyRegistration> registrations)
     {

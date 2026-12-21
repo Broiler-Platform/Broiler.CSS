@@ -39,7 +39,7 @@ public sealed partial class CssStyleEngine
 
     private static void ResolveCssWideKeywordProperties(
         IDictionary<string, string> computed,
-        IReadOnlyDictionary<string, string>? parentProps)
+        Lazy<IReadOnlyDictionary<string, string>?> parentProps)
     {
         foreach (var key in computed.Keys.ToList())
         {
@@ -63,7 +63,7 @@ public sealed partial class CssStyleEngine
             string? replacement = lower switch
             {
                 "unset" or "revert" or "revert-layer" => IsInheritedCssProperty(key)
-                    ? parentProps != null && parentProps.TryGetValue(key, out var inherited)
+                    ? parentProps.Value is { } parent && parent.TryGetValue(key, out var inherited)
                         ? inherited
                         : CssInitialValues.GetValueOrDefault(key)
                     : CssInitialValues.GetValueOrDefault(key),
@@ -1491,7 +1491,9 @@ public sealed partial class CssStyleEngine
 
     // ---- Relative font-weight ---------------------------------------------
 
-    private static void ResolveFontWeightKeywords(IDictionary<string, string> computed, int parentWeight)
+    private static void ResolveFontWeightKeywords(
+        IDictionary<string, string> computed,
+        Lazy<IReadOnlyDictionary<string, string>?> parentProps)
     {
         if (!computed.TryGetValue("font-weight", out var fw) || string.IsNullOrEmpty(fw))
             return;
@@ -1510,10 +1512,17 @@ public sealed partial class CssStyleEngine
             return;
         }
 
-        if (fw.Equals("bolder", StringComparison.OrdinalIgnoreCase))
-            computed["font-weight"] = ResolveBolderWeight(parentWeight).ToString(CultureInfo.InvariantCulture);
-        else if (fw.Equals("lighter", StringComparison.OrdinalIgnoreCase))
-            computed["font-weight"] = ResolveLighterWeight(parentWeight).ToString(CultureInfo.InvariantCulture);
+        var bolder = fw.Equals("bolder", StringComparison.OrdinalIgnoreCase);
+        if (!bolder && !fw.Equals("lighter", StringComparison.OrdinalIgnoreCase))
+            return;
+
+        var parentWeight = parentProps.Value is { } parent &&
+            parent.TryGetValue("font-weight", out var inherited) &&
+            int.TryParse(inherited, NumberStyles.Integer, CultureInfo.InvariantCulture, out var number)
+            ? number
+            : 400;
+        computed["font-weight"] = (bolder ? ResolveBolderWeight(parentWeight) : ResolveLighterWeight(parentWeight))
+            .ToString(CultureInfo.InvariantCulture);
     }
 
     // CSS Fonts 4 §2.2 "Relative Weights": the inherited weight w maps to
