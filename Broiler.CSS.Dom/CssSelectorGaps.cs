@@ -150,7 +150,7 @@ public sealed partial class CssSelectorMatcher
     }
 
     /// <summary>
-    /// How the pseudo-class switch in <see cref="ProcessPseudoClasses"/> answers for
+    /// How the pseudo-class switch in <see cref="MatchesPseudoClasses"/> answers for
     /// <paramref name="name"/> (lower-case), or <see langword="null"/> for one it models.
     /// </summary>
     /// <remarks>

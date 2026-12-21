@@ -483,16 +483,6 @@ public sealed partial class CssStyleEngine
         LengthPercentageProperties.Contains(property);
 
     /// <summary>
-    /// Whether any space-separated component of a <c>&lt;length-percentage&gt;</c> value is a bare
-    /// non-zero number — <c>width: 200</c>, <c>margin: 0 10</c> — which is only a length in quirks
-    /// mode (CSS2.1 §4.3.2 / https://quirks.spec.whatwg.org/#the-unitless-length-quirk).
-    /// </summary>
-    /// <remarks>
-    /// Only plain numeric tokens count. Keywords (<c>auto</c>), percentages, dimensions and
-    /// anything containing a <c>(</c> — <c>calc(200px / 2)</c>, <c>min(…)</c>, <c>var(…)</c> —
-    /// are left alone, so this can only reject a token that no strict-mode grammar accepts.
-    /// </remarks>
-    /// <summary>
     /// Whether the value contains an <c>image-set()</c> whose options include a negative
     /// <c>&lt;resolution&gt;</c>, which CSS Images 4 §5.4 makes a parse error.
     /// </summary>
@@ -579,6 +569,16 @@ public sealed partial class CssStyleEngine
     /// <summary>Longest first, so <c>dppx</c> is not read as <c>x</c>.</summary>
     private static readonly string[] ResolutionUnits = ["dppx", "dpcm", "dpi", "x"];
 
+    /// <summary>
+    /// Whether any space-separated component of a <c>&lt;length-percentage&gt;</c> value is a bare
+    /// non-zero number — <c>width: 200</c>, <c>margin: 0 10</c> — which is only a length in quirks
+    /// mode (CSS2.1 §4.3.2 / https://quirks.spec.whatwg.org/#the-unitless-length-quirk).
+    /// </summary>
+    /// <remarks>
+    /// Only plain numeric tokens count. Keywords (<c>auto</c>), percentages, dimensions and
+    /// anything containing a <c>(</c> — <c>calc(200px / 2)</c>, <c>min(…)</c>, <c>var(…)</c> —
+    /// are left alone, so this can only reject a token that no strict-mode grammar accepts.
+    /// </remarks>
     private static bool HasUnitlessNonZeroLength(string value)
     {
         if (value.Contains('(', StringComparison.Ordinal))
