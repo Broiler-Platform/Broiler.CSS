@@ -162,6 +162,16 @@ public sealed class CssSelectorMatcherPseudoElementTests
     }
 
     /// <summary>
+    /// Nor does one in a comment, which the matcher's own scan does not read. Taken for unclosed, the
+    /// <c>:not()</c> here would swallow the class after it and match.
+    /// </summary>
+    [Theory]
+    [InlineData("a:not(.missing/*(*/).missing")]
+    [InlineData("a:not(.missing/*'*/).missing")]
+    public void A_Comment_Does_Not_Leave_A_Function_Unclosed(string selector) =>
+        Assert.False(new CssSelectorMatcher().Matches(CreateLink(), selector));
+
+    /// <summary>
     /// Whether an argument is valid depends on all that is nested in it, but a stack overflow cannot be
     /// caught, so a hostile selector is followed only so far.
     /// </summary>

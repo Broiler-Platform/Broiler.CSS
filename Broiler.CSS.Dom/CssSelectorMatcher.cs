@@ -979,6 +979,9 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
             if (end < compound.Length && compound[end] == '(')
             {
                 var close = FindMatching(compound, end, '(', ')');
+                // That scan does not read comments, and `:is(.a/*(*/)` looks unclosed to it. CssSyntax's does. It
+                // only comes second, so that a selector the first one can read is read as before.
+                if (close < 0) close = CssSyntax.FindMatching(compound, end, '(', ')');
                 // CSS Syntax 3, "consume a function": one left open ends where the text does, so its
                 // argument is everything that follows, which for `a:is(` is nothing.
                 if (close < 0) close = compound.Length;
