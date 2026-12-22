@@ -77,6 +77,14 @@ public sealed class CssLengthZoomTests
     }
 
     [Fact]
+    public void Signed_Exponent_Does_Not_Escape_The_Zoom()
+    {
+        // (0.5 + 1)px × 2 = 3, and 1.5 by itself used to come out unzoomed.
+        Assert.Equal(3, Parse("calc(5e-1px + 1px)", 0, 16, 2.0, 1.0), 6);
+        Assert.Equal(3, Parse("calc(15e-1px)", 0, 16, 2.0, 1.0), 6);
+    }
+
+    [Fact]
     public void Bare_Absolute_Length_Also_Honours_AbsoluteZoom()
     {
         // A non-calc length routes through the same evaluator, so the hook is uniform: 25px × 2 = 50.
