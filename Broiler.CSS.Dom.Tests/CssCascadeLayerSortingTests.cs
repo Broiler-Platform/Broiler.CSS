@@ -803,4 +803,87 @@ public sealed class CssCascadeLayerSortingTests
     // A statement has no block to drop.
     [InlineData("@layer 1x; a { color: green }")]
     public void Invalid_Name_Leaves_The_Rest_Of_The_Sheet_Alone(string css) => AssertLinkIsGreen(css);
+
+    // ---- 12. Conditional Groups and Imports, as in Chromium 159 ------------
+
+    [Fact]
+    public void Rules_Of_A_Sheet_Imported_Into_An_Anonymous_Layer_Beat_Those_Of_Its_Layers() =>
+        AssertOrder("5", "@import url(x.css) layer;",
+            new SingleSheetLoader("@layer b { #i { order: 4 } } #i { order: 5 }"));
+
+    // A layer has its place from the first rule that names it, of those that apply.
+    [Theory]
+    [InlineData("@media not all { @layer b { #i { order: 1 } } }", "3")]
+    [InlineData("@media all { @layer b { #i { order: 1 } } }", "2")]
+    [InlineData("@media not all { @layer b; }", "3")]
+    [InlineData("@media all { @media not all { @layer b; } }", "3")]
+    [InlineData("@supports (unknown: 1) { @layer b { #i { order: 1 } } }", "3")]
+    [InlineData("@supports (color: red) { @layer b { #i { order: 1 } } }", "2")]
+    [InlineData("#i { @media not all { @layer b { order: 1 } } }", "3")]
+    [InlineData("#i { @media all { @layer b { order: 1 } } }", "2")]
+    [InlineData("@container (min-width: 99999px) { @layer b { #i { order: 1 } } }", "2")]
+    [InlineData("@import url(x.css) layer(b) not all;", "3")]
+    [InlineData("@import url(x.css) layer(b) all;", "2")]
+    [InlineData("@import url(x.css) layer(b) supports(unknown: 1);", "3")]
+    [InlineData("@import url(x.css) layer(b) supports(color: red);", "2")]
+    [InlineData("@import url(x.css) layer(b) supports(color: red) not all;", "3")]
+    public void Layers_Have_Their_Place_From_What_Applies(string first, string expected)
+    {
+        var css = first + " @layer a { #i { order: 2 } } @layer b { #i { order: 3 } }";
+
+        // An import with its sheet, with one that cannot be had, and as the engine finds it without a loader.
+        AssertOrder(expected, css, new SingleSheetLoader("#i { order: 1 }"));
+        AssertOrder(expected, css, new SingleSheetLoader(null));
+        AssertOrder(expected, css);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Layer_Order_Follows_The_Viewport(bool useRuleIndex)
+    {
+        var (engine, element) = Style("""
+            @media (min-width: 1000px) { @layer b; }
+            @layer a { #i { order: 2 } }
+            @layer b { #i { order: 3 } }
+            """, useRuleIndex);
+
+        engine.UpdateEnvironment(new CssEnvironment(800, 600));
+        Assert.Equal("3", engine.GetCascadedStyle(element)["order"]);
+
+        engine.UpdateEnvironment(new CssEnvironment(1200, 600));
+        Assert.Equal("2", engine.GetCascadedStyle(element)["order"]);
+    }
+
+    /// <summary>Asserts the <c>order</c> of <c>#i</c>, by the rule index and by the linear scan.</summary>
+    private static void AssertOrder(string expected, string css, ICssStyleSheetLoader? loader = null)
+    {
+        foreach (var useRuleIndex in new[] { true, false })
+        {
+            var (engine, element) = Style(css, useRuleIndex, loader);
+            Assert.Equal(expected, engine.GetCascadedStyle(element)["order"]);
+        }
+    }
+
+    private static (CssStyleEngine Engine, DomElement Element) Style(
+        string css, bool useRuleIndex, ICssStyleSheetLoader? loader = null)
+    {
+        var (document, _, body) = NewDocument();
+        var element = document.CreateElement("div");
+        element.Id = "i";
+        body.AppendChild(element);
+
+        var engine = new CssStyleEngine { UseRuleIndex = useRuleIndex };
+        var sheet = new CssParser().ParseStyleSheet(css);
+        if (loader is null)
+            engine.AddStyleSheet(sheet);
+        else
+            engine.AddStyleSheet(sheet, loader);
+        return (engine, element);
+    }
+
+    private sealed class SingleSheetLoader(string? css) : ICssStyleSheetLoader
+    {
+        public string? LoadStyleSheet(string href, string? referrerUrl = null) => css;
+    }
 }
