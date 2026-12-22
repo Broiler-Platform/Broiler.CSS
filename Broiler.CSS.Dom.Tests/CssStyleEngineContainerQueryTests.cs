@@ -623,6 +623,7 @@ public sealed class CssStyleEngineContainerQueryTests
     [InlineData("container-type: size; container-name: other;", "card not (min-height: 500px)", false)]
     [InlineData("container-type: inline-size; container-name: card;", "(min-height: 200px)", false)]
     [InlineData("container-type: inline-size; container-name: card;", "not (min-height: 500px)", false)]
+    [InlineData("container-type: inline-size; container-name: card;", "(min-width: 500px) or (min-height: 200px)", false)]
     [InlineData("container-name: card;", "card not (min-height: 500px)", false)]
     [InlineData("container-name: card;", "card not (min-width: 500px)", true)]
     public void Height_Is_Missing_Only_If_No_Container_Further_Out_Has_One(
