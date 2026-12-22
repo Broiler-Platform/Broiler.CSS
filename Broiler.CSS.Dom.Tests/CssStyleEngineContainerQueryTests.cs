@@ -816,25 +816,27 @@ public sealed class CssStyleEngineContainerQueryTests
     public void Container_Can_Have_Its_Size_From_A_Variable(string size, bool applies) =>
         Assert.Equal(applies, Applies("(width >= 100px) and (height >= 100px)", "container-type: size;" + size));
 
-    // Its size is remembered, and the variable can be that of an element further out. A host whose inline
-    // styles are not in the document clears the results of what a change of them reaches.
+    // Its size is remembered, and can be that of an element further out, by a variable or by `inherit`. A host
+    // whose inline styles are not in the document clears the results of what a change of them reaches.
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void Container_Follows_The_Variable_It_Has_Its_Size_From(bool byHost)
+    [InlineData("--w", "var(--w)", false)]
+    [InlineData("--w", "var(--w)", true)]
+    [InlineData("width", "inherit", false)]
+    [InlineData("width", "inherit", true)]
+    public void Container_Follows_The_Element_It_Has_Its_Size_From(string property, string width, bool byHost)
     {
         var (engine, target) = BuildStyleScoped("@container (min-width: 100px) { div { color: rgb(1, 2, 3); } }",
-            "--w: 100px;", "container-type: inline-size; width: var(--w);");
+            $"{property}: 100px;", $"container-type: inline-size; width: {width};");
         var container = target.ParentElement!;
         var outer = container.ParentElement!;
         var inline = outer.GetAttribute("style");
         engine.SetInlineStyleSource(element => ReferenceEquals(element, outer) ? inline : element.GetAttribute("style"));
         Assert.Equal("rgb(1, 2, 3)", ColorOf(engine, target));
 
-        Change("--w: 50px;");
+        Change($"{property}: 50px;");
         Assert.Equal("rgb(0, 0, 0)", ColorOf(engine, target));
 
-        Change("--w: 200px;");
+        Change($"{property}: 200px;");
         Assert.Equal("rgb(1, 2, 3)", ColorOf(engine, target));
 
         void Change(string style)
@@ -1116,6 +1118,68 @@ public sealed class CssStyleEngineContainerQueryTests
     public void Container_Can_Take_Its_Name_And_Type_From_Its_Parent(string inner, bool applies) =>
         Assert.Equal(applies, AppliesInNestedContainers(
             "main (max-width: 150px)", "container: var(--n) / size; --n: main; width: 800px;", inner + "width: 100px;"));
+
+    // Its sizes as well. The outer element is 800px wide and 300px high, the container in it 100px each. The
+    // outcomes are Chromium's, but for null: that is a size that needs layout.
+    [Theory]
+    [InlineData("width: inherit;", 800, 100)]
+    [InlineData("height: inherit;", 100, 300)]
+    [InlineData("width: Inherit; height: INHERIT;", 800, 300)]
+    [InlineData("width: var(--unset, inherit); height: var(--unset, inherit);", 800, 300)]
+    [InlineData("--w: 200px; width: inherit;", 800, 100)] // the parent's `--w` counts
+    [InlineData("width: inherit; width: 200px;", 200, 100)]
+    [InlineData("width: 200px; width: inherit !important; width: 100px;", 800, 100)]
+    // A logical size is the parent's on the axis that it has in the container.
+    [InlineData("inline-size: inherit;", 800, 100)]
+    [InlineData("block-size: inherit;", 100, 300)]
+    [InlineData("writing-mode: vertical-rl; inline-size: inherit;", 100, 300)]
+    [InlineData("writing-mode: vertical-rl; block-size: inherit;", 800, 100)]
+    [InlineData("writing-mode: vertical-rl; width: inherit; height: inherit;", 800, 300)]
+    // No size is inherited by itself.
+    [InlineData("width: unset;", null, 100)]
+    [InlineData("height: var(--unset, initial);", 100, null)]
+    public void Container_Can_Take_Its_Sizes_From_Its_Parent(string inner, int? width, int? height)
+    {
+        const string outer = "--w: 800px; width: var(--w); height: 300px;";
+        var container = "container-type: size; width: 100px; height: 100px;" + inner;
+        AssertSizes(outer, container);
+
+        // By way of an element that takes both itself, in another writing mode.
+        AssertSizes(outer, "writing-mode: vertical-rl; inline-size: inherit; block-size: inherit;",
+            "writing-mode: horizontal-tb;" + container);
+
+        void AssertSizes(params string[] containers)
+        {
+            foreach (var length in new[] { 100, 200, 300, 800 })
+            {
+                Assert.Equal(length == width, AppliesInNestedContainers($"(width = {length}px)", containers));
+                Assert.Equal(length == height, AppliesInNestedContainers($"(height = {length}px)", containers));
+            }
+
+            // What needs layout is no match, but known.
+            Assert.True(AppliesInNestedContainers("((width > 0px) or (not (width > 0px)))", containers));
+            Assert.True(AppliesInNestedContainers("((height > 0px) or (not (height > 0px)))", containers));
+        }
+    }
+
+    // There is none to take where the parent's needs layout.
+    [Theory]
+    [InlineData("")]
+    [InlineData("width: auto;")]
+    [InlineData("width: 50%;")]
+    [InlineData("width: unset;")]
+    [InlineData("width: var(--unset);")]
+    public void Container_Takes_No_Size_From_A_Parent_That_Needs_Layout(string outer) =>
+        AssertAnswerInNestedContainers("(width > 0px)", false, outer, "container-type: size; width: inherit;");
+
+    // An element that is no container is passed by, however many of them there are.
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    [InlineData(3)]
+    public void Element_Without_A_Container_Type_Is_Passed_By(int count) =>
+        Assert.True(AppliesInNestedContainers(
+            "(width = 100px)", ["container-type: inline-size; width: 100px;", .. Enumerable.Repeat("width: 200px;", count)]));
 
     // Of three containers inside one another, 300px, 200px and 100px wide, the nearest that fits is found. The
     // search passes one that does not, with those that inherit the same from it, and no other.

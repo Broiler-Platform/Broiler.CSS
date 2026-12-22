@@ -24,7 +24,7 @@ public sealed class CssDeclarationValidatorTests
     [InlineData("display", "grid-lanes", false)]         // experimental, deliberately rejected
     // Open properties accept any non-empty value.
     [InlineData("color", "rebeccapurple", true)]
-    [InlineData("min-width", "42px", true)]
+    [InlineData("text-indent", "42px", true)]
     [InlineData("--custom", "anything goes", true)]
     // CSS-wide keywords and deferred substitutions are always valid.
     [InlineData("display", "inherit", true)]
@@ -227,10 +227,31 @@ public sealed class CssDeclarationValidatorTests
         Assert.Equal(expected, CssDeclarationValidator.IsAcceptableDeclarationValue(property, value));
     }
 
+    private static readonly string[] Sizes =
+    [
+        "width", "height", "inline-size", "block-size",
+        "min-width", "min-height", "min-inline-size", "min-block-size",
+        "max-width", "max-height", "max-inline-size", "max-block-size",
+    ];
+
+    // The one keyword that is not the same for all of them.
+    [Theory]
+    [InlineData("auto", false)]
+    [InlineData("none", true)]
+    [InlineData("None", true)]
+    public void A_Maximum_Can_Be_None_And_The_Other_Sizes_Auto(string value, bool isForMaximum)
+    {
+        foreach (var property in Sizes)
+        {
+            var acceptable = property.StartsWith("max-", StringComparison.Ordinal) == isForMaximum;
+            Assert.Equal(acceptable, CssDeclarationValidator.IsAcceptableDeclarationValue(property, value));
+            Assert.Equal(acceptable, CssStyleEngine.EvaluatesSupportsCondition($"({property}: {value})"));
+        }
+    }
+
     // An invalid size would win over the valid one before it, and a box with such a width has none. The answers
     // are those of CSS.supports() in Chromium 159. CssLengthPercentageTests has more about calculations.
     [Theory]
-    [InlineData("auto", true)]
     [InlineData("Min-Content", true)]
     [InlineData("max-content", true)]
     [InlineData("fit-content", true)]
@@ -244,7 +265,6 @@ public sealed class CssDeclarationValidatorTests
     [InlineData("fill-available", false)]
     [InlineData("-webkit-stretch", false)]
     [InlineData("intrinsic", false)]
-    [InlineData("none", false)]
     [InlineData("normal", false)]
     [InlineData("medium", false)]
     [InlineData("red", false)]
@@ -282,8 +302,8 @@ public sealed class CssDeclarationValidatorTests
     [InlineData("-webkit-calc(100% - 10px)", true)]
     [InlineData("round(up, 50%, 10px)", true)]
     [InlineData("anchor-size(--a width)", true)]
-    [InlineData("calc-size(auto, size * 2)", true)]
-    [InlineData("calc-size(auto, size) 10px", false)]
+    [InlineData("calc-size(min-content, size * 2)", true)]
+    [InlineData("calc-size(min-content, size) 10px", false)]
     [InlineData("calc(1)", false)]
     [InlineData("calc(100% - 0)", false)]
     [InlineData("calc(100%-10px)", false)]
@@ -305,9 +325,9 @@ public sealed class CssDeclarationValidatorTests
     [InlineData("attr(data-w px)", true)]
     [InlineData("inherit", true)]
     [InlineData("Revert-Layer", true)]
-    public void A_Width_And_A_Height_Have_To_Be_Sizes(string value, bool acceptable)
+    public void A_Size_Is_Checked_In_Full(string value, bool acceptable)
     {
-        foreach (var property in new[] { "width", "height", "inline-size", "block-size" })
+        foreach (var property in Sizes)
         {
             Assert.Equal(acceptable, CssDeclarationValidator.IsAcceptableDeclarationValue(property, value));
             Assert.Equal(acceptable, CssStyleEngine.EvaluatesSupportsCondition($"({property}: {value})"));
@@ -371,6 +391,10 @@ public sealed class CssDeclarationValidatorTests
     [InlineData("width", "10deg", false)]
     [InlineData("width", "calc(10)", false)]
     [InlineData("height", "bogus", false)]
+    [InlineData("min-width", "10", true)]
+    [InlineData("max-height", "+1.5", true)]
+    [InlineData("max-width", "-10", false)]
+    [InlineData("min-height", "none", false)]
     [InlineData("inline-size", "10", false)]
     [InlineData("block-size", "10", false)]
     [InlineData("inline-size", "10px", true)]
@@ -398,6 +422,8 @@ public sealed class CssDeclarationValidatorTests
     {
         Assert.True(CssDeclarationValidator.IsAcceptableDeclarationValue("DISPLAY", "BLOCK"));
         Assert.False(CssDeclarationValidator.IsAcceptableDeclarationValue("Display", "Bogus"));
+        Assert.True(CssDeclarationValidator.IsAcceptableDeclarationValue("Max-Width", "None"));
+        Assert.False(CssDeclarationValidator.IsAcceptableDeclarationValue("MAX-HEIGHT", "AUTO"));
     }
 
     [Fact]

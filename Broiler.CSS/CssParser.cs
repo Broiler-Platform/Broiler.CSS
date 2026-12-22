@@ -339,10 +339,50 @@ public sealed class CssParser
         var declarationStart = 0;
         foreach (var part in CssSyntax.SplitTopLevel(text, ';'))
         {
-            AddDeclarationFromSegment(part, sourceOffset + declarationStart, declarations);
+            var skipped = SkipAtRules(part, sourceOffset + declarationStart);
+            AddDeclarationFromSegment(part[skipped..], sourceOffset + declarationStart + skipped, declarations);
             declarationStart += part.Length + 1;
         }
         return new CssDeclarationBlock(declarations);
+    }
+
+    // Skips the at-rules at the start of a segment of a declaration block, and returns where the declaration
+    // behind them starts. An at-rule ends with its own block, and no `;` has to follow (CSS Syntax 3, "consume a
+    // block's contents"). One without a block goes on to the `;`, which is the end of the segment.
+    //
+    // None is kept. The only valid ones are the margin boxes of an @page. Nothing here makes use of them, and
+    // whoever does finds them in its BlockText.
+    private int SkipAtRules(string segment, int segmentOffset)
+    {
+        var declarationStart = 0;
+        var position = 0;
+        SkipTrivia(segment, ref position);
+        while (StartsAtRule(segment, position))
+        {
+            var open = FindTopLevelDelimiter(segment, position, '{').Index;
+            var close = open < 0 ? -1 : FindClosingBrace(segment, open);
+            var end = close < 0 ? segment.Length : close + 1;
+            AddDiagnostic(
+                "CSS1007",
+                "At-rule in a block of declarations was ignored.",
+                CssDiagnosticSeverity.Warning,
+                segmentOffset + position,
+                end - position);
+
+            position = end;
+            SkipTrivia(segment, ref position);
+            declarationStart = position;
+        }
+        return declarationStart;
+    }
+
+    // Whether an at-rule starts at <paramref name="position"/>. Its name has to be right behind the `@`, so that
+    // neither `@ a` nor `@1` is the start of one.
+    private static bool StartsAtRule(string text, int position)
+    {
+        var nameStart = position + 1;
+        return position < text.Length && text[position] == '@' &&
+            CssLayerNameMetadata.TryConsumeIdent(text, ref nameStart);
     }
 
     // Parses one `name: value` segment (as produced by splitting a declaration block on

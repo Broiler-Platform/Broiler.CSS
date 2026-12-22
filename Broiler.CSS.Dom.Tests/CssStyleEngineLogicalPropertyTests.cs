@@ -198,6 +198,7 @@ public sealed class CssStyleEngineLogicalPropertyTests
     [InlineData("margin-left: 10px; margin-left: 20", "margin-inline-start", "10px")]
     [InlineData("margin-left: 10px; margin-left: var(--none)", "margin-inline-start", "0px")]
     [InlineData("margin: inherit; direction: rtl", "margin-inline-start", "2px")]
+    [InlineData("all: inherit; direction: rtl", "margin-inline-start", "2px")]
     [InlineData("width: inherit; writing-mode: vertical-rl", "block-size", "5px")]
     [InlineData("MARGIN-LEFT: 10px", "Margin-Inline-Start", "10px")]
     // What is not declared has its initial value.
@@ -249,6 +250,8 @@ public sealed class CssStyleEngineLogicalPropertyTests
     [InlineData("max-inline-size: 1px; block-size: auto;", "height: auto; max-width: 1px")]
     [InlineData("min-inline-size: 1px; min-width: 2px;", "min-width: 2px")]
     [InlineData("min-width: 2px; min-inline-size: 1px;", "min-width: 1px")]
+    [InlineData("min-inline-size: 1px; min-width: bogus;", "min-width: 1px")]
+    [InlineData("max-inline-size: 1px; max-width: calc(100%-10px);", "max-width: 1px")]
     [InlineData("writing-mode: vertical-rl; min-inline-size: 1px; min-width: 2px;", "min-inline-size: 1px; min-width: 2px")]
     [InlineData("writing-mode: vertical-rl; min-height: 2px; min-inline-size: 1px;", "min-height: 1px")]
     [InlineData("writing-mode: vertical-rl; max-block-size: 1px;", "max-block-size: 1px")]
@@ -386,6 +389,8 @@ public sealed class CssStyleEngineLogicalPropertyTests
     [InlineData("section { writing-mode: vertical-rl; } div { writing-mode: horizontal-tb; }", "left")]
     [InlineData("section { writing-mode: vertical-rl; } div { writing-mode: initial; }", "left")]
     [InlineData("section { writing-mode: vertical-rl; } div { writing-mode: foo; }", "top")]
+    [InlineData("section { writing-mode: vertical-rl; } div { all: initial; }", "left")]
+    [InlineData("section { writing-mode: vertical-rl; } div { all: unset; }", "top")]
     public void The_Flow_Is_Declared_Or_Inherited(string css, string side) => AssertInlineStart(side, css);
 
     // The attribute counts where the cascade has no direction. HtmlBridge has no user-agent sheet that says so.

@@ -40,25 +40,54 @@ public sealed partial class CssStyleEngine
 
     private static void ResolveCssWideKeywordProperties(
         IDictionary<string, string> computed,
-        Lazy<IReadOnlyDictionary<string, string>?> parentProps)
+        Lazy<IReadOnlyDictionary<string, string>?> parentProps,
+        bool forRenderer)
     {
         // "inherit" is preserved here: FoldInheritKeyword folds it to the parent's
         // computed value, which the sparse-inheritance projection leaves to its consumer.
         foreach (var (key, value) in SnapshotWhere(computed, static (key, value) =>
             !IsCustomProperty(key) && IsCssWideKeyword(value) && !IsKeyword(value, "inherit")))
         {
+            if (forRenderer && InheritedByRenderer.TryGetValue(key, out var initial))
+            {
+                // It inherits what is not there.
+                if (IsKeyword(value, "initial"))
+                    computed[key] = initial;
+                else
+                    computed.Remove(key);
+                continue;
+            }
+
             // `unset` inherits an inherited property; `initial` never does. A revert keyword is still here
             // only if nothing is below its declaration (CascadeSlot.RollBack), and is `unset` then.
             var replacement = !IsKeyword(value, "initial") && IsInheritedCssProperty(key) &&
                 parentProps.Value is { } parent && parent.TryGetValue(key, out var inherited)
                 ? inherited
-                : CssInitialValues.GetValueOrDefault(key);
+                : InitialValueOf(key, computed);
 
             if (string.IsNullOrWhiteSpace(replacement))
                 computed.Remove(key);
             else
                 computed[key] = replacement;
         }
+    }
+
+    /// <summary>
+    /// The initial value of <paramref name="property"/> in the style <paramref name="computed"/>, or null if the
+    /// engine knows none. The width of a border is <c>medium</c>, as where a shorthand leaves it out, if the border
+    /// has a style. The table has the <c>0px</c> that this computes to without one.
+    /// </summary>
+    private static string? InitialValueOf(string property, IDictionary<string, string> computed)
+    {
+        if (property.StartsWith("border-", StringComparison.OrdinalIgnoreCase) &&
+            property.EndsWith("-width", StringComparison.OrdinalIgnoreCase) &&
+            computed.TryGetValue(property[..^"width".Length] + "style", out var style) &&
+            !IsKeyword(style, "none") && !IsKeyword(style, "hidden") && (!IsCssWideKeyword(style) || IsKeyword(style, "inherit")))
+        {
+            return "medium";
+        }
+
+        return CssInitialValues.GetValueOrDefault(property);
     }
 
     private static bool IsInheritedCssProperty(string property) =>

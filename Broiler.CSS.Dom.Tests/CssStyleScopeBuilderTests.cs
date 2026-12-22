@@ -106,6 +106,43 @@ public sealed class CssStyleScopeBuilderTests
             builder.Sync([Src("div { color: blue; }")], env).GetComputedStyle(div).GetPropertyValue("color"));
     }
 
+    // An @scope that does not say where it starts is for the element around the <style>.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Sync_Passes_The_Owner_On(bool withTree)
+    {
+        var (document, div) = NewDocWithDiv();
+        var (inDiv, inBody) = (document.CreateElement("style"), document.CreateElement("style"));
+        div.AppendChild(inDiv);
+        div.ParentElement!.AppendChild(inBody);
+        var builder = NewBuilder();
+        var source = Src("@scope { :scope { color: red; } }") with { Tree = withTree ? document : null };
+
+        bool IsRed(DomElement? owner) => builder.Sync([source with { Owner = owner }], new CssEnvironment(800, 600))
+            .GetCascadedDeclaredValues(div).ContainsKey("color");
+
+        // Only the owner changes, and that is enough for the engine to get the sheet again.
+        Assert.True(IsRed(inDiv));
+        Assert.False(IsRed(inBody));
+        Assert.True(IsRed(inDiv));
+        Assert.False(IsRed(null));
+    }
+
+    [Fact]
+    public void Sync_Takes_A_Sheet_With_An_Owner_For_The_Authors()
+    {
+        var (document, div) = NewDocWithDiv();
+        var style = document.CreateElement("style");
+        div.AppendChild(style);
+
+        var engine = NewBuilder().Sync(
+            [Src("div { color: red; }"), Src("div { color: green; }", origin: CssOrigin.UserAgent) with { Owner = style }],
+            new CssEnvironment(800, 600));
+
+        Assert.Equal("green", engine.GetComputedStyle(div).GetPropertyValue("color"));
+    }
+
     [Fact]
     public void Sync_Null_Sources_Throws() =>
         Assert.Throws<ArgumentNullException>(() => NewBuilder().Sync(null!, CssEnvironment.Headless));

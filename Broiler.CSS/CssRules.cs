@@ -62,6 +62,10 @@ public sealed class CssAtRule(string name, string prelude, string? blockText, Cs
 
     public string Prelude { get; } = prelude;
 
+    /// <summary>
+    /// The text of its block, or null if it has none. At-rules in a block of declarations, such as the margin
+    /// boxes of an <c>@page</c>, are only in here.
+    /// </summary>
     public string? BlockText { get; } = blockText;
 
     public CssDeclarationBlock? Declarations { get; } = declarations;

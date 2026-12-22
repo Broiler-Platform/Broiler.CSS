@@ -18,7 +18,30 @@ public sealed class CssStyleEngineScopeTests
     ///   &lt;a id="out" class="btn x"&gt;&lt;/a&gt;
     /// </code>
     /// </summary>
-    private static string Styled(string css, string? pseudoElement = null)
+    private static string Styled(string css, string? pseudoElement = null) => Red(NewPage(), EngineWith(css), pseudoElement);
+
+    /// <summary>
+    /// The same for the sheet of a <c>&lt;style&gt;</c> in this document, the last child of the element with the id
+    /// <paramref name="parent"/>. The rule index answers it and the full scan that it replaced, and that with the
+    /// tree of the sheet and without.
+    /// </summary>
+    private static string StyledFrom(string parent, string css)
+    {
+        var answers = new[] { (true, true), (true, false), (false, true), (false, false) }.Select(answer =>
+        {
+            var (useRuleIndex, givesTree) = answer;
+            var html = NewPage();
+            var style = Add(Find(html, parent), "style", "", "");
+            var engine = new CssStyleEngine { UseRuleIndex = useRuleIndex };
+            engine.AddStyleSheet(new CssParser().ParseStyleSheet(css), style, givesTree ? html.OwnerDocument : null);
+            return Red(html, engine);
+        }).ToArray();
+
+        Assert.All(answers, answer => Assert.Equal(answers[0], answer));
+        return answers[0];
+    }
+
+    private static DomElement NewPage()
     {
         var html = NewRoot();
         var body = Add(html, "body", "body", "");
@@ -26,24 +49,32 @@ public sealed class CssStyleEngineScopeTests
         var y = Add(Add(wrap, "a", "x", "btn x"), "i", "y", "y");
         Add(y, "b", "z", "z");
         Add(body, "a", "out", "btn x");
-
-        var engine = EngineWith(css);
-        return string.Join(' ', html.Descendants().OfType<DomElement>().Prepend(html)
-            .Where(element => engine.GetCascadedDeclaredValues(element, pseudoElement).GetValueOrDefault("color") == "red")
-            .Select(static element => element.Id));
+        return html;
     }
+
+    private static string Red(DomElement html, CssStyleEngine engine, string? pseudoElement = null) =>
+        string.Join(' ', html.Descendants().OfType<DomElement>().Prepend(html)
+            .Where(element => element.LocalName != "style" &&
+                engine.GetCascadedDeclaredValues(element, pseudoElement).GetValueOrDefault("color") == "red")
+            .Select(static element => element.Id));
+
+    private static DomElement Find(DomElement html, string id) =>
+        html.Descendants().OfType<DomElement>().Prepend(html).Single(element => element.Id == id);
 
     /// <summary>
     /// What <paramref name="css"/> computes <paramref name="property"/> to for the innermost of five elements,
     /// each in the one before: <c>div#a1.a</c>, <c>div#b1.b</c>, <c>div#a2.a</c>, <c>div#b2.b</c>, <c>div#c.c</c>.
     /// </summary>
-    private static string? OfInnermost(string css, string property = "color")
+    private static string? OfInnermost(string css, string property = "color") =>
+        EngineWith(css).GetComputedStyle(NewInnermost()).GetPropertyValue(property);
+
+    private static DomElement NewInnermost()
     {
         var element = Add(NewRoot(), "body", "body", "");
         foreach (var id in new[] { "a1", "b1", "a2", "b2", "c" })
             element = Add(element, "div", id, id[..1]);
 
-        return EngineWith(css).GetComputedStyle(element).GetPropertyValue(property);
+        return element;
     }
 
     private static DomElement NewRoot()
@@ -220,13 +251,91 @@ public sealed class CssStyleEngineScopeTests
     public void What_Is_Fine_In_A_Selector_Is_Fine_In_A_Prelude(string prelude, string styled) =>
         Assert.Equal(styled, Styled($"@scope {prelude} {{ color: red }}"));
 
-    // The root is then the parent of the sheet's <style> or <link>, which the engine does not know. Chromium
-    // styles nothing here either if that is in the <head>.
+    // Without a <scope-start> the root is the parent of the <style> or <link> that the sheet comes from.
+    [Theory]
+    [InlineData("wrap", "@scope { .btn { color: red } }", "x")]
+    [InlineData("wrap", "@scope { :scope, .y { color: red } }", "wrap y")]
+    [InlineData("wrap", "@scope { color: red; & > .btn { color: red } }", "wrap x")]
+    [InlineData("body", "@scope { > a { color: red } }", "out")]
+    [InlineData("html", "@scope { :scope, .z { color: red } }", "html z")]
+    [InlineData("x", "@scope { * { color: red } }", "y z")]
+    [InlineData("x", "@scope { .wrap .y, .wrap :scope .z { color: red } }", "z")]
+    [InlineData("out", "@scope { :scope, * { color: red } }", "out")]
+    [InlineData("x", "@scope to (.z) { :scope, * { color: red } }", "x y")]
+    [InlineData("x", "@scope to (> .y) { :scope, * { color: red } }", "x")]
+    [InlineData("x", "@scope to (:scope) { :scope, * { color: red } }", "")]
+    [InlineData("x", "@layer l { @media all { @supports (color: red) { @scope { .y { color: red } } } } }", "y")]
+    [InlineData(
+        "x", ".wrap { container-type: inline-size; width: 300px } @container (min-width: 200px) { @scope { .y { color: red } } }", "y")]
+    // Which elements a style rule around it is for makes no difference.
+    [InlineData("wrap", ".x { @scope { :scope, .y { color: red } } }", "wrap y")]
+    [InlineData("x", ".nope { @scope { &, .y { color: red } } }", "x y")]
+    public void Without_A_Start_The_Root_Is_The_Parent_Of_The_Style(string parent, string css, string styled) =>
+        Assert.Equal(styled, StyledFrom(parent, css));
+
+    [Theory]
+    [InlineData("x", "@scope (.wrap) { @scope { :scope, * { color: red } } }", "x y z")]
+    [InlineData("x", "@scope (.x) { @scope { :scope, * { color: red } } }", "x y z")]
+    [InlineData("wrap", "@scope (.x) { @scope { :scope, * { color: red } } }", "")]
+    [InlineData("x", "@scope (.wrap) to (.x) { @scope { :scope, * { color: red } } }", "")]
+    [InlineData("x", "@scope (.wrap) to (.z) { @scope { :scope, * { color: red } } }", "x y")]
+    [InlineData("x", "@scope to (.z) { @scope { :scope, * { color: red } } }", "x y")]
+    [InlineData("wrap", "@scope { @scope (.x) { :scope, * { color: red } } }", "x y z")]
+    [InlineData("wrap", "@scope { @scope (> .x, > .y) { :scope { color: red } } }", "x")]
+    [InlineData("x", "@scope { @scope (.wrap) { :scope, * { color: red } } }", "")]
+    public void And_Has_To_Be_In_The_Scope_Around(string parent, string css, string styled) =>
+        Assert.Equal(styled, StyledFrom(parent, css));
+
+    // It is looked up when a style is asked for. The sheet stays the same, and so does the rule index.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void The_Scope_Moves_With_The_Style(bool useRuleIndex)
+    {
+        var html = NewPage();
+        var style = Add(Find(html, "wrap"), "style", "", "");
+        var engine = new CssStyleEngine { UseRuleIndex = useRuleIndex };
+        engine.AddStyleSheet(new CssParser().ParseStyleSheet("@scope { :scope, .z { color: red } }"), style, html.OwnerDocument);
+        Assert.Equal("wrap z", Red(html, engine));
+
+        Find(html, "out").AppendChild(style);
+        Assert.Equal("out", Red(html, engine));
+
+        Find(html, "y").AppendChild(style);
+        Assert.Equal("y z", Red(html, engine));
+
+        Find(html, "y").RemoveChild(style);
+        Assert.Equal("", Red(html, engine));
+    }
+
+    [Theory]
+    [InlineData("b2", "a1", "@scope { .c { color: green } }", "@scope { .c { color: red } }")]
+    [InlineData("a1", "b2", "@scope { .c { color: red } }", "@scope { .c { color: green } }")]
+    [InlineData("a1", "b2", "@scope { .c { color: green } }", ".c { color: red }")]
+    [InlineData("c", "b2", "@scope { color: red }", "@scope { .c { color: green } }")]
+    [InlineData("a1", "b2", "@scope { div.c { color: green } }", "@scope { .c { color: red } }")]
+    [InlineData("b2", "b2", "@scope { .c { color: red } }", "@scope { .c { color: green } }")]
+    public void Its_Distance_Counts_As_That_Of_Any_Other(string first, string second, string firstCss, string secondCss)
+    {
+        foreach (var useRuleIndex in new[] { true, false })
+        {
+            var innermost = NewInnermost();
+            var html = innermost.OwnerDocument.DocumentElement!;
+            var engine = new CssStyleEngine { UseRuleIndex = useRuleIndex };
+            foreach (var (parent, css) in new[] { (first, firstCss), (second, secondCss) })
+                engine.AddStyleSheet(new CssParser().ParseStyleSheet(css), Add(Find(html, parent), "style", "", ""), html.OwnerDocument);
+
+            Assert.Equal("green", engine.GetComputedStyle(innermost).GetPropertyValue("color"));
+        }
+    }
+
+    // A sheet that came without its <style> or <link> has no such root. Nor has a constructed one of a document
+    // in Chromium.
     [Theory]
     [InlineData("@scope { :scope, * { color: red } }")]
     [InlineData("@scope to (.y) { color: red; * { color: red } }")]
     [InlineData("@scope (.wrap) { @scope { :scope, * { color: red } } }")]
-    public void A_Scope_Without_A_Start_Styles_Nothing(string css) => Assert.Equal("", Styled(css));
+    public void Without_A_Start_And_Its_Style_It_Styles_Nothing(string css) => Assert.Equal("", Styled(css));
 
     // Outside of an @scope :scope is the root element, also for the prelude of one.
     [Theory]

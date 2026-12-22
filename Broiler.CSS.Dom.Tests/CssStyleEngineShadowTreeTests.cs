@@ -81,13 +81,24 @@ public sealed class CssStyleEngineShadowTreeTests
     private static CssStyleSheet Parse(string css) => new CssParser().ParseStyleSheet(css);
 
     /// <summary>What a component's sheet reaches, asked of the rule index and of the full scan.</summary>
-    private static string Reached(string css, string? pseudoElement = null)
+    private static string Reached(string css, string? pseudoElement = null) =>
+        ReachedBy((engine, _, tree) => engine.AddStyleSheet(Parse(css), tree), pseudoElement);
+
+    /// <summary>What the sheet of a <c>&lt;style&gt;</c> reaches that is the last child of <paramref name="parent"/>.</summary>
+    /// <param name="parent">The name of an element, or <c>top</c> for the top of the shadow tree.</param>
+    private static string ReachedFrom(string parent, string css) => ReachedBy((engine, page, tree) =>
+    {
+        var style = page.Add(parent == "top" ? tree : page[parent], "style");
+        engine.AddStyleSheet(Parse(css), style, style.GetRootNode());
+    });
+
+    private static string ReachedBy(Action<CssStyleEngine, Page, DomShadowRoot> addSheets, string? pseudoElement = null)
     {
         var answers = new[] { true, false }.Select(useRuleIndex =>
         {
             var (page, tree) = Tabs();
             var engine = new CssStyleEngine { UseRuleIndex = useRuleIndex };
-            engine.AddStyleSheet(Parse(css), tree);
+            addSheets(engine, page, tree);
             return page.Green(engine, pseudoElement);
         }).ToArray();
 
@@ -273,7 +284,7 @@ public sealed class CssStyleEngineShadowTreeTests
     [InlineData("@scope (x-tabs, .dark, body, :root, :scope) { :scope, * $ }", "")]
     [InlineData(":host { @scope (> .bar) { b $ } }", "inner")]
     [InlineData("@scope (:host) { @scope (.bar) { b $ } @scope (:scope) { > slot $ } }", "slot inner")]
-    // Without a <scope-start> the host is the root.
+    // Without a <scope-start> the host is the root of a constructed sheet, or one whose element is not known.
     [InlineData("@scope { :scope, b $ }", "host inner")]
     [InlineData("@scope to (.bar) { * $ }", "slot")]
     [InlineData("@scope (:host) { @scope { :scope $ } }", "host")]
@@ -293,6 +304,36 @@ public sealed class CssStyleEngineShadowTreeTests
     [InlineData("& $ & > .bar $ :host > .bar > b:not(&) $", "inner")]
     public void A_Scope_In_A_Component_Can_Have_The_Host_For_Its_Root(string css, string reached) =>
         Assert.Equal(reached, Reached(css.Replace("$", "{ outline-color: green }")));
+
+    /// <summary>
+    /// That of a <c>&lt;style&gt;</c> has the element around it for the root. At the top of the tree this is the
+    /// host, as something in a slot is below that, and in an element of the tree it is not.
+    /// </summary>
+    [Theory]
+    [InlineData("top", "@scope { :scope, b $ }", "host inner")]
+    [InlineData("top", "@scope to (.bar) { :scope, * $ }", "host slot")]
+    [InlineData("top", "@scope { ::slotted(p) $ }", "note tab")]
+    [InlineData("top", "@scope (:host) { @scope { :scope $ } }", "host")]
+    [InlineData("top", "@scope (.bar) { @scope { :scope, * $ } }", "")]
+    [InlineData("bar", "@scope { :scope, * $ }", "bar fallback inner")]
+    [InlineData("bar", "@scope { :host :scope > b $ }", "inner")]
+    [InlineData("bar", "@scope to (slot) { :scope, * $ }", "bar inner")]
+    [InlineData("bar", "@scope { :host, ::slotted(p) $ }", "")]
+    [InlineData("bar", "@scope (:host) { @scope { :scope $ } }", "bar")]
+    [InlineData("bar", "@scope { @scope (:host) { :scope, * $ } }", "")]
+    // One of the page, in what the component has around its tree.
+    [InlineData("host", "@scope { :scope, b, p $ }", "host note nested tab lost")]
+    [InlineData("note", "@scope { :scope, b, p $ }", "note nested")]
+    public void Without_A_Start_A_Scope_Has_The_Parent_Of_Its_Style_For_The_Root(string parent, string css, string reached) =>
+        Assert.Equal(reached, ReachedFrom(parent, css.Replace("$", "{ outline-color: green }")));
+
+    /// <summary>
+    /// A component does not see what is around it. In Chromium 159 it does here, though not without the second
+    /// <c>@scope</c>, and this styles the host and all of the tree.
+    /// </summary>
+    [Fact]
+    public void A_Scope_Around_Such_A_One_Does_Not_Start_Outside_Of_The_Component() =>
+        Assert.Equal("", ReachedFrom("top", "@scope (.dark) { @scope { :scope, * { outline-color: green } } }"));
 
     [Theory]
     [InlineData("@scope (:host) { ::before $ }", "slot bar fallback inner")]
@@ -717,13 +758,21 @@ public sealed class CssStyleEngineShadowTreeTests
         Assert.NotEqual("green", Color("note"));
     }
 
-    /// <summary>The scope builder hands the tree on, and registers the sheets again when only that changes.</summary>
-    [Fact]
-    public void The_Scope_Builder_Passes_The_Tree_On()
+    /// <summary>
+    /// The scope builder hands the tree on, and registers the sheets again when only that changes. The same goes
+    /// for a sheet that also comes with its element.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void The_Scope_Builder_Passes_The_Tree_On(bool withOwner)
     {
         var (page, tree) = Tabs();
         var builder = new CssStyleScopeBuilder(new CssStyleEngine());
-        var source = new CssStyleScopeBuilder.StyleSource("::slotted(p) { outline-color: green }", CssOrigin.Author);
+        var source = new CssStyleScopeBuilder.StyleSource("::slotted(p) { outline-color: green }", CssOrigin.Author)
+        {
+            Owner = withOwner ? page.Add(tree, "style") : null,
+        };
 
         Assert.Equal("", page.Green(builder.Sync([source], CssEnvironment.Headless)));
         Assert.Equal("note tab", page.Green(builder.Sync([source with { Tree = tree }], CssEnvironment.Headless)));
