@@ -2295,11 +2295,12 @@ public sealed class CssStyleEngineTests
 
     /// <summary>
     /// REGRESSION GUARD: an invalid size won over the valid one before it, and layout gave the box no width at all.
-    /// These are hacks and mistakes that pages contain.
+    /// With an invalid maximum it did so even if there was no other one, whatever the width of the box was. These
+    /// are hacks and mistakes that pages contain.
     /// </summary>
     [Theory]
     [InlineData("bogus")]
-    [InlineData("none")]
+    [InlineData("0 px")]
     [InlineData("-5px")]
     [InlineData("100px\\9")]
     [InlineData("expression(document.body.clientWidth / 2)")]
@@ -2311,7 +2312,11 @@ public sealed class CssStyleEngineTests
     [InlineData("undefinedpx")]
     public void An_Invalid_Size_Yields_To_The_Earlier_One(string invalid)
     {
-        foreach (var property in new[] { "width", "height" })
+        foreach (var (property, initial) in new[]
+        {
+            ("width", "auto"), ("min-width", "0px"), ("max-width", "none"),
+            ("height", "auto"), ("min-height", "0px"), ("max-height", "none"),
+        })
         {
             var (_, _, body) = NewDocument();
             var div = body.OwnerDocument.CreateElement("div");
@@ -2334,7 +2339,7 @@ public sealed class CssStyleEngineTests
             // Without another one, nothing is declared.
             div.SetAttribute("style", $"{property}: {invalid}");
             var other = EngineWith("");
-            Assert.Equal("auto", other.GetComputedStyle(div).GetPropertyValue(property));
+            Assert.Equal(initial, other.GetComputedStyle(div).GetPropertyValue(property));
             Assert.False(other.GetCascadedStyle(div, includeInlineStyle: true).ContainsKey(property));
         }
     }
