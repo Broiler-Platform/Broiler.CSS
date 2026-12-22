@@ -47,6 +47,7 @@ public sealed class CssSelectorMatcherPseudoElementTests
     [InlineData("a:not(:not(::before))")]
     [InlineData("a:not(:has(::before))")]
     [InlineData("a:not(:nth-child(1 of ::before))")]
+    [InlineData(@"a:n\ot(::before)")]
     public void A_Pseudo_Element_In_An_Argument_Matches_Nothing(string selector)
     {
         var matcher = new CssSelectorMatcher();
@@ -144,8 +145,8 @@ public sealed class CssSelectorMatcherPseudoElementTests
     }
 
     /// <summary>
-    /// An escaped parenthesis or quote does not leave a function unclosed, which is how the matcher's own
-    /// scan reads it: what follows the function is not part of its argument.
+    /// An escaped parenthesis or quote does not leave a function unclosed, which is how the matcher's scan
+    /// used to read it: what follows the function is not part of its argument.
     /// </summary>
     [Theory]
     [InlineData(@"a:is(.a\(b)", true)]
@@ -159,6 +160,16 @@ public sealed class CssSelectorMatcherPseudoElementTests
         Assert.True(new CssSelectorMatcher().TryMatch(CreateLink(), selector, out var matches));
         Assert.Equal(expected, matches);
     }
+
+    /// <summary>
+    /// Nor does one in a comment, which the matcher's own scan does not read. Taken for unclosed, the
+    /// <c>:not()</c> here would swallow the class after it and match.
+    /// </summary>
+    [Theory]
+    [InlineData("a:not(.missing/*(*/).missing")]
+    [InlineData("a:not(.missing/*'*/).missing")]
+    public void A_Comment_Does_Not_Leave_A_Function_Unclosed(string selector) =>
+        Assert.False(new CssSelectorMatcher().Matches(CreateLink(), selector));
 
     /// <summary>
     /// Whether an argument is valid depends on all that is nested in it, but a stack overflow cannot be

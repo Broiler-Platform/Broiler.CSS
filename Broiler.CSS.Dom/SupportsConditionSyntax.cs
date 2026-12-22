@@ -169,7 +169,7 @@ internal static class SupportsConditionSyntax
             if (IsIdentStart(c))
             {
                 int identStart = _i;
-                while (_i < _s.Length && IsIdentChar(_s[_i]))
+                while (_i < _s.Length && CssSyntax.IsNameCharacter(_s[_i]))
                     _i++;
 
                 if (_i < _s.Length && _s[_i] == '(')
@@ -254,7 +254,7 @@ internal static class SupportsConditionSyntax
                 return false;
             foreach (var ch in name)
             {
-                if (!IsIdentChar(ch))
+                if (!CssSyntax.IsNameCharacter(ch))
                     return false;
             }
             return true;
@@ -387,10 +387,6 @@ internal static class SupportsConditionSyntax
             name.Equals("font-tech", StringComparison.OrdinalIgnoreCase) ||
             name.Equals("font-format", StringComparison.OrdinalIgnoreCase);
 
-        private static bool IsIdentStart(char c) =>
-            char.IsLetter(c) || c == '_' || c == '-' || c >= 0x80;
-
-        private static bool IsIdentChar(char c) =>
-            char.IsLetterOrDigit(c) || c == '_' || c == '-' || c >= 0x80;
+        private static bool IsIdentStart(char c) => CssSyntax.IsNameStart(c) || c == '-';
     }
 }

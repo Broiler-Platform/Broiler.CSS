@@ -342,6 +342,9 @@ public class CascadeInvalidationSetTests
     // from the set and a missing name is a stale render.
     [InlineData(".a\\.b{color:red}")]
     [InlineData("[svg|href]{color:red}")]
+    // The matcher reads both as `:checked`, so filing nothing for a name it cannot look up is not enough.
+    [InlineData("input:ch\\65 cked{color:red}")]
+    [InlineData("input:\\63 hecked{color:red}")]
     public void Anything_the_scanner_does_not_model_makes_the_whole_set_conservative(string css)
     {
         var set = Set(css);

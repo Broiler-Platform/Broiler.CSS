@@ -7,6 +7,26 @@ namespace Broiler.CSS;
 public static class CssSyntax
 {
     /// <summary>
+    /// CSS Syntax §4.2 "ident-start code point": a letter, <c>_</c> or anything outside ASCII. A name
+    /// may also start with a hyphen or an escape, which depends on what follows it.
+    /// </summary>
+    public static bool IsNameStart(char character) =>
+        char.IsAsciiLetter(character) || character == '_' || character >= 0x80;
+
+    /// <summary>
+    /// CSS Syntax §4.2 "ident code point", which can continue a name: one that can start it, a digit
+    /// or a hyphen.
+    /// </summary>
+    public static bool IsNameCharacter(char character) =>
+        IsNameStart(character) || char.IsAsciiDigit(character) || character == '-';
+
+    /// <summary>
+    /// CSS Syntax §4.2 "whitespace": a space, a tab or a newline. A carriage return and a form feed
+    /// count as newlines, as this text has not been through the preprocessing that replaces them.
+    /// </summary>
+    public static bool IsWhitespace(char character) => character is ' ' or '\t' or '\n' or '\r' or '\f';
+
+    /// <summary>
     /// CSS Syntax §4.3.8 "check if two code points are a valid escape": a <c>\</c> that is
     /// not followed by a newline starts an escape, and the code point after it is part of
     /// the surrounding token rather than a delimiter of its own.

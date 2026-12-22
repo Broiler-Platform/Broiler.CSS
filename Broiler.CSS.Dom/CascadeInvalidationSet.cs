@@ -352,7 +352,9 @@ public sealed class CascadeInvalidationSet
                     if (end == i + 1)
                         return false;
 
-                    if (CssSelectorMatcher.AttributesReadBy(selector[(i + 1)..end].ToLowerInvariant()) is not { } tested)
+                    // An escape in the name is given up on here too.
+                    var name = selector[(i + 1)..end];
+                    if (name.Contains('\\') || CssSelectorMatcher.AttributesReadBy(name.ToLowerInvariant()) is not { } tested)
                         return false;
                     attributeNames.UnionWith(tested);
                     i = end - 1;
