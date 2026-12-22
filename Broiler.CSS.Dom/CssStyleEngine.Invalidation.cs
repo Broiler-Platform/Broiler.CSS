@@ -47,6 +47,11 @@ public sealed partial class CssStyleEngine
             Remove(_declaredCascadeCache, elements, static key => key.Element);
             Remove(_cascadedStyleCache, elements, static key => key.Element);
             Remove(_customPropertyCache, elements, static key => key.Element);
+            foreach (var axes in _inheritedInlineAxes.Values)
+            {
+                foreach (var element in elements)
+                    axes.Remove(element);
+            }
         }
 
         static void Remove<TKey, TValue>(ConcurrentDictionary<TKey, TValue> cache, IReadOnlySet<DomElement> elements,
@@ -254,6 +259,8 @@ public sealed partial class CssStyleEngine
             _cascadedStyleCache.Clear();
             _sparseCache.Clear();
             _customPropertyCache.Clear();
+            foreach (var axes in _inheritedInlineAxes.Values)
+                axes.Clear();
         }
     }
 
@@ -270,7 +277,7 @@ public sealed partial class CssStyleEngine
             return _cacheGeneration;
     }
 
-    private void StoreIfCurrent<TKey, TValue>(ConcurrentDictionary<TKey, TValue> cache, TKey key, TValue value, int generation)
+    private void StoreIfCurrent<TKey, TValue>(IDictionary<TKey, TValue> cache, TKey key, TValue value, int generation)
         where TKey : notnull
     {
         lock (_sync)

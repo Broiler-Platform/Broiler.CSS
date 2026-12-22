@@ -70,17 +70,6 @@ public sealed class PositionTryRuleTests
         Assert.Equal("1px 2px", Assert.Contains("--a", rules)["inset"]);
     }
 
-    // As in a browser. The open comment has the brace of its rule and all of the next one in it.
-    [Theory]
-    [InlineData("@position-try --a { left: 1px /* open } @position-try --b { left: 2px }")]
-    [InlineData("@position-try --a { left: 1px")]
-    public void Parse_WhatIsLeftOpen_EndsWhereTheTextDoes(string css)
-    {
-        var rules = PositionTryRule.Parse(css);
-        Assert.Single(rules);
-        Assert.Equal("1px", Assert.Contains("--a", rules)["left"]);
-    }
-
     [Fact]
     public void Parse_DeclarationNamesAreCaseInsensitive()
     {
@@ -124,6 +113,25 @@ public sealed class PositionTryRuleTests
         Assert.Equal(2, rules["--a"].Count);
         Assert.Equal("1px", rules["--a"]["top"]);
         Assert.Equal("2px", rules["--a"]["left"]);
+    }
+
+    /// <summary>
+    /// The end of the sheet closes the last rule, and a comment or a function that is open in it. A rule
+    /// without its brace was not found at all.
+    /// </summary>
+    [Theory]
+    [InlineData("@position-try --a { left: 12px", "12px")]
+    [InlineData("@position-try --b { top: 1px } @position-try --a { top: 1px; left: 12px", "12px")]
+    [InlineData("@position-try --a { left: anchor(--c right", "anchor(--c right)")]
+    [InlineData("@position-try --a { left: 12px /* c", "12px")]
+    [InlineData("@position-try --a { left: anchor(right/* } */, 3px/* c }", "anchor(right , 3px)")]
+    // The brace is in the function here, which makes the value invalid.
+    [InlineData("@position-try --a { left: anchor(right }", "anchor(right")]
+    // No comment is open in these.
+    [InlineData("x { content: \"/*\" } y { cursor: url(z/*) } @position-try --a { left: 12px }", "12px")]
+    public void Parse_EndOfTheSheetClosesWhatIsOpen(string css, string left)
+    {
+        Assert.Equal(left, PositionTryRule.Parse(css)["--a"]["left"]);
     }
 
     [Theory]

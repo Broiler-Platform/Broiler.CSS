@@ -94,6 +94,12 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
     // own cascade, finalized. Every descendant's map starts from it, so without the memo each element's
     // styles rebuilt the maps of all its ancestors. Same lifecycle and generation guard as the others.
     private readonly ConcurrentDictionary<(DomElement Element, RenderMode Mode), IReadOnlyDictionary<string, string>> _customPropertyCache = new();
+    // The inline axis that the ancestors of size containers pass down with their writing mode
+    // (InheritedInlineAxis), by render mode. Most documents declare none, and without the memo each
+    // container would mean a walk up to the root. Same lifecycle and generation guard as the others, but
+    // not sharded, and guarded by _sync: it is asked once for each container and not for each query, so
+    // that to fill and to clear a ConcurrentDictionary would cost more than the lock does.
+    private readonly Dictionary<RenderMode, Dictionary<DomElement, ContainerAxes>> _inheritedInlineAxes = [];
     // Bumped by InvalidateAll; a declared-cascade computation captures it up front and
     // only memoizes its result if it is unchanged at the end, so a mid-cascade
     // stylesheet re-sync (host callback during selector matching, see the _sheets
@@ -966,7 +972,19 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
     /// </param>
     private sealed record CascadedDeclarations(
         IReadOnlyDictionary<string, string> Values,
-        IReadOnlyDictionary<string, PendingShorthand>? Pending);
+        IReadOnlyDictionary<string, PendingShorthand>? Pending)
+    {
+        /// <summary>
+        /// The size container that the declarations make of the element, or null if no container query has
+        /// found it to be one yet.
+        /// </summary>
+        /// <remarks>
+        /// Every container rule an element may match asks about the same container again. Kept with the
+        /// cascade, which the search has at hand, the container costs no look-up of its own, and is forgotten
+        /// when the cascade is. Any thread may set it, to one that is the same as any other's.
+        /// </remarks>
+        public ContainerBox? Container { get; set; }
+    }
 
     /// <summary>
     /// A shorthand that is declared with a <c>var()</c> or an <c>env()</c>. Which part of the value each

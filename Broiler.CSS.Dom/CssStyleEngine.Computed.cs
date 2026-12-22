@@ -328,7 +328,7 @@ public sealed partial class CssStyleEngine
 
                     // What this comes to is not used. Any valid value does, so that no fallback is read.
                     return string.Empty;
-                });
+                }, isCustom: true);
 
                 if (property.Awaited.Count > 0)
                     continue;
