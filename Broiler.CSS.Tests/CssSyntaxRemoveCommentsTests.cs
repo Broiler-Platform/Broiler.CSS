@@ -29,6 +29,13 @@ public sealed class CssSyntaxRemoveCommentsTests
         Assert.Equal(expected, CssSyntax.RemoveComments(text));
 
     [Theory]
+    [InlineData("/* c */1px/**/2px/* c */", " 1px 2px ")]
+    // There is nothing to keep apart where the text ends in a comment that is left open.
+    [InlineData("1px/**/2px/* c", "1px 2px")]
+    public void A_Comment_Leaves_Its_Replacement(string text, string expected) =>
+        Assert.Equal(expected, CssSyntax.ReplaceComments(text, " "));
+
+    [Theory]
     [InlineData("\"/* x */\"")]
     [InlineData("\"a/*b\"")]
     [InlineData("'a/*b' '*/'")]

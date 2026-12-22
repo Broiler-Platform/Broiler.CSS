@@ -296,7 +296,14 @@ public static class CssSyntax
     /// regard to either, which made <c>content: "a/*b"</c> an open string and cut
     /// <c>url(http://x.test/a/*b.png)</c> short.
     /// </remarks>
-    public static string RemoveComments(string text)
+    public static string RemoveComments(string text) => ReplaceComments(text, "");
+
+    /// <summary>
+    /// Finds comments as <see cref="RemoveComments"/> does, and puts <paramref name="replacement"/> in the
+    /// place of each. A space keeps apart what has only a comment between it, as in <c>1px/**/2px</c>.
+    /// Nothing comes after a comment that is left open, and nothing is put in its place.
+    /// </summary>
+    internal static string ReplaceComments(string text, string replacement)
     {
         if (!text.Contains("/*", StringComparison.Ordinal))
             return text;
@@ -343,7 +350,10 @@ public static class CssSyntax
             {
                 builder.Append(text, position, index - position);
                 var close = text.IndexOf("*/", index + 2, StringComparison.Ordinal);
-                position = close < 0 ? text.Length : close + 2;
+                if (close < 0)
+                    return builder.ToString();
+                builder.Append(replacement);
+                position = close + 2;
                 index = position - 1;
             }
         }

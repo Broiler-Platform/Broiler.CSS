@@ -623,8 +623,20 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
                 // attribute counted, so a control in a disabled fieldset styled as enabled.
                 "enabled" => CanBeDisabled(element) && !IsActuallyDisabled(element),
                 "disabled" => CanBeDisabled(element) && IsActuallyDisabled(element),
-                "checked" => IsCheckable(element) &&
-                    (stateProvider?.IsChecked(element) ?? element.HasAttribute("checked")),
+                // A checkbox drawn as neither is not :checked either, in Chromium, whatever its checkedness.
+                "checked" => IsCheckable(element) && IsChecked(element) && !IsIndeterminateCheckbox(element),
+                // Every element used to match this one and those below it, as a guess. Bootstrap fills a
+                // checkbox that is :indeterminate, so each unticked one was solid blue with a dash in it.
+                "indeterminate" => IsIndeterminate(element),
+                "default" => IsDefault(element),
+                // The two divide the HTML elements between them, and no other element matches either.
+                "read-write" => IsReadWrite(element),
+                "read-only" => IsHtmlElement(element) && !IsReadWrite(element),
+                "in-range" => IsConstraintValidationCandidate(element) && RangeOf(element) == RangeState.Within,
+                "out-of-range" => IsConstraintValidationCandidate(element) && RangeOf(element) == RangeState.Outside,
+                // Nothing plays here, and a video or an audio element is paused until it does.
+                "paused" => IsNamed(element, "audio", "video"),
+                "muted" => IsNamed(element, "audio", "video") && element.HasAttribute("muted"),
                 // HTML §4.10.16.3: the constraint-validation pseudo-classes match only elements
                 // that take part in constraint validation at all — so an element barred from it
                 // matches NEITHER :valid nor :invalid, which is why each arm tests the candidacy
@@ -679,6 +691,7 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
                 // popover was never `[popover]:not(:popover-open)` and every element was `:modal`.
                 "popover-open" => HasElementState(element, CssElementState.PopoverOpen),
                 "modal" => HasElementState(element, CssElementState.Modal),
+                "fullscreen" or "-webkit-full-screen" => HasElementState(element, CssElementState.Fullscreen),
                 // HTML §4.10.16.3: a control's validity, once the user has interacted with it --
                 // committed a change to it, or tried to submit its form.
                 "user-valid" => IsUserValidityCandidate(element)
@@ -689,11 +702,13 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
                     && HasConstraintViolation(element),
                 // An empty field showing its placeholder.
                 "placeholder-shown" => IsPlaceholderShown(element),
-                // Nothing here fills a form in for the user, so nothing is autofilled.
-                "autofill" => false,
-                // A recognized-but-unmodeled pseudo-class (e.g. :read-only,
-                // :any-link, :defined, most form-state pseudos) stays lenient —
-                // matching as it did before — so this is a strict narrowing.
+                // Nothing here fills a form in for the user, so nothing is autofilled. The older spelling
+                // used to fall through to the lenient default and match every element, so Bootstrap's
+                // `.form-control:-webkit-autofill ~ label` shrank the label of every empty field.
+                "autofill" or "-webkit-autofill" => false,
+                // A recognized-but-unmodeled pseudo-class (:defined, and :host in a sheet that came
+                // without its shadow tree) stays lenient — matching as it did before — so this is a
+                // strict narrowing.
                 // A genuinely UNKNOWN pseudo-class (e.g. :unknownpseudo) is an
                 // invalid selector: per the Selectors spec the whole rule must be
                 // ignored, so it must NOT match. Treating unknowns as match-all
@@ -734,7 +749,14 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
         "open" => ["open"],
         // On the element, a fieldset around it, or an option's optgroup.
         "enabled" or "disabled" => ["disabled"],
-        "checked" => ["checked", "type"],
+        "checked" => ["checked", "type", CssElementStateMarkup.AttributeName],
+        // Of a radio button also whether another of its group is checked, and which are in it.
+        "indeterminate" => ["checked", "type", "name", "form", "id", "value", CssElementStateMarkup.AttributeName],
+        // Of a submit button also which others the form has in front of it.
+        "default" => ["checked", "selected", "type", "form", "id", "command", "commandfor"],
+        "read-only" or "read-write" => ["type", "readonly", "disabled", "contenteditable"],
+        "in-range" or "out-of-range" => ["type", "min", "max", "value", "readonly", "disabled"],
+        "muted" => ["muted"],
         "required" or "optional" => ["required", "type"],
         // What bars a control from validation, its constraints, and its value; for a form or a fieldset
         // those of the controls in it, and for a select its options'.
@@ -750,13 +772,15 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
         // A text field with dir="auto" takes its direction from its value.
         "dir" => ["dir", "value"],
         "hover" or "active" or "focus" or "focus-visible" or "focus-within" => [CssUserActionStateMarkup.AttributeName],
-        "target" or "popover-open" or "modal" => [CssElementStateMarkup.AttributeName],
+        "target" or "popover-open" or "modal" or "fullscreen" or "-webkit-full-screen" => [CssElementStateMarkup.AttributeName],
         // An element's place in the tree, or the selectors in the argument, which are read for themselves.
         "first-child" or "last-child" or "only-child" or "first-of-type" or "last-of-type" or "only-of-type"
             or "nth-child" or "nth-last-child" or "nth-of-type" or "nth-last-of-type"
             or "empty" or "root" or "scope" or "not" or "is" or "where" or "-webkit-any" or "has" => [],
-        // Never matches, as nothing fills a form in; and the four that are pseudo-elements.
-        "autofill" or "before" or "after" or "first-line" or "first-letter" => [],
+        // Every video and audio element, as nothing plays here.
+        "paused" => [],
+        // Never matches in either spelling, as nothing fills a form in; and the four that are pseudo-elements.
+        "autofill" or "-webkit-autofill" or "before" or "after" or "first-line" or "first-letter" => [],
         // A guess matches every element and an invalid or unmodeled name none, whatever their attributes.
         _ when ClassifyPseudoClass(name)
             is CssSelectorGapKind.Guessed or CssSelectorGapKind.Invalid or CssSelectorGapKind.NotModeled => [],
@@ -788,7 +812,9 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
 
     /// <summary>Whether the pseudo-class <paramref name="name"/> (lower-case), if the matcher does not model it, is guessed to match.</summary>
     private static bool IsGuessed(string name) =>
-        name.StartsWith('-') ? !IsForeignPseudoClass(name) : RecognizedPseudoClasses.Contains(name);
+        name.StartsWith('-')
+            ? !IsForeignPseudoClass(name) && !NeverMatchedPseudoClasses.Contains(name)
+            : RecognizedPseudoClasses.Contains(name);
 
     /// <summary>
     /// Whether the pseudo-class <paramref name="name"/> is one of Mozilla's or Microsoft's own. Chromium,
@@ -1688,11 +1714,10 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
     private static readonly HashSet<string> RecognizedPseudoClasses = new(StringComparer.Ordinal)
     {
         // Structural
-        "root", "empty", "blank", "scope",
+        "root", "empty", "scope",
         "first-child", "last-child", "only-child",
         "first-of-type", "last-of-type", "only-of-type",
         "nth-child", "nth-last-child", "nth-of-type", "nth-last-of-type",
-        "nth-col", "nth-last-col",
         // Logical combinators
         // "matches"/"any" are deliberately absent: they have an explicit arm above, because
         // recognizing them here made them match every element.
@@ -1700,30 +1725,30 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
         // Linguistic / directionality
         "lang", "dir",
         // Location / link
-        "any-link", "link", "visited", "local-link",
-        "target", "target-within", "current", "past", "future",
+        "any-link", "link", "visited",
+        "target", "target-within",
         // User action
         "hover", "active", "focus", "focus-visible", "focus-within",
         // Input / form state
         "enabled", "disabled", "read-only", "read-write", "placeholder-shown",
         "default", "checked", "indeterminate", "valid", "invalid",
         "in-range", "out-of-range", "required", "optional",
-        "user-valid", "user-invalid", "autofill",
+        "user-valid", "user-invalid", "autofill", "-webkit-autofill",
         // Tree / element identity
-        "defined", "host", "host-context", "state",
+        "defined", "host", "host-context",
         // Display / media / top-layer
-        "fullscreen", "modal", "picture-in-picture", "popover-open",
-        "open", "closed", "playing", "paused", "seeking", "buffering",
-        "stalled", "muted", "volume-locked",
+        "fullscreen", "-webkit-full-screen", "modal", "popover-open", "open", "paused", "muted",
         // Legacy single-colon pseudo-elements (kept lenient where they end a compound; none is valid in
         // an argument, see IsValidArgument).
         "before", "after", "first-line", "first-letter",
     };
 
     // Pseudo-classes browsers know that need something no document has here, such as a view transition, a
-    // scroll marker, a WebXR session or a scrollbar drawn from ::-webkit-scrollbar rules. They match nothing,
-    // as an unknown name does, but they are valid: `:not(:active-view-transition)` matches every element and
-    // `:not(:bogus)` none.
+    // scroll marker, a WebXR session, a scrollbar drawn from ::-webkit-scrollbar rules, a video that plays, a
+    // subtitle, or a state a custom element's script put it in. They match nothing, as an unknown name does,
+    // but they are valid: `:not(:active-view-transition)` matches every element and `:not(:bogus)` none.
+    // The specs have a few more names, such as `:blank` and `:local-link`, that no browser knows. Those are
+    // unknown here as well.
     private static readonly HashSet<string> NeverMatchedPseudoClasses = new(StringComparer.Ordinal)
     {
         "active-view-transition", "active-view-transition-type",
@@ -1732,6 +1757,10 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
         "navigation-source", "granted", "unbounded", "xr-overlay",
         "horizontal", "vertical", "start", "end", "increment", "decrement",
         "single-button", "double-button", "no-button", "corner-present", "window-inactive",
+        "picture-in-picture", "playing", "seeking", "buffering", "stalled", "volume-locked",
+        "current", "past", "future", "state",
+        "-webkit-full-screen-ancestor", "-webkit-full-page-media", "-webkit-drag",
+        "-internal-autofill-selected", "-internal-autofill-previewed",
     };
 
     /// <summary>A compound of a selector, and the combinator before it.</summary>

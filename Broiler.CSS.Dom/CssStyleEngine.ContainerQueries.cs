@@ -274,8 +274,8 @@ public sealed partial class CssStyleEngine
 
     /// <summary>
     /// Finds the query container for (<paramref name="element"/>, <paramref name="pseudoElement"/>):
-    /// the nearest ancestor establishing a size container (<c>container-type: size</c> or
-    /// <c>inline-size</c>) whose <c>container-name</c> includes <paramref name="name"/> when one is
+    /// the nearest ancestor establishing a size container (<c>container-type</c> has <c>size</c> or
+    /// <c>inline-size</c> in it) whose <c>container-name</c> includes <paramref name="name"/> when one is
     /// given. For a pseudo-element the search includes the originating element itself (the pseudo is
     /// its child); for a real element it starts at the parent. Returns the container's resolved
     /// content-box sizes, or <c>null</c> when none is found. A container that lacks one of the
@@ -288,6 +288,9 @@ public sealed partial class CssStyleEngine
         for (var ancestor = start; ancestor is not null; ancestor = ancestor.ParentElement)
         {
             var cascade = GetCascadedDeclarationMap(ancestor, null, includeInlineStyle: true);
+            if (!cascade.Values.ContainsKey("container-type"))
+                continue; // Most elements declare none.
+
             var source = ancestor;
             if ((cascade.Container ??= ReadSizeContainer(ancestor, cascade, out source)) is { } container)
             {
@@ -307,28 +310,29 @@ public sealed partial class CssStyleEngine
     }
 
     /// <summary>
-    /// The size container that <paramref name="element"/> is by its cascade, <paramref name="declared"/>, or
-    /// null if it is none. Its type comes from <paramref name="source"/>.
+    /// The size container that <paramref name="element"/> is by its <paramref name="cascade"/>, or null if it
+    /// is none. Its type comes from <paramref name="source"/>.
     /// </summary>
     /// <remarks>
     /// Not inlined, as <see cref="AskContainers"/>: the search goes up the tree recursively, and would take
     /// the room for this on the stack at every level.
     /// </remarks>
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private ContainerBox? ReadSizeContainer(DomElement element, CascadedDeclarations declared, out DomElement source)
+    private ContainerBox? ReadSizeContainer(DomElement element, CascadedDeclarations cascade, out DomElement source)
     {
-        var type = ContainerValue(element, declared, "container-type", out source);
+        // A size can have `scroll-state` and `anchored` beside it.
+        var type = ContainerValue(element, cascade, "container-type", out source);
         var hasBlockAxis = HasKeyword("size");
         if (!hasBlockAxis && !HasKeyword("inline-size"))
             return null;
 
         return new ContainerBox(
             element,
-            ResolveContainerLength(ContainerValue(element, declared, "width", out _)),
-            ResolveContainerLength(ContainerValue(element, declared, "height", out _)),
+            ResolveContainerLength(ContainerValue(element, cascade, "width", out _)),
+            ResolveContainerLength(ContainerValue(element, cascade, "height", out _)),
             hasBlockAxis)
         {
-            InlineAxis = DeclaredInlineAxis(element, declared.Values),
+            InlineAxis = DeclaredInlineAxis(element, cascade),
         };
 
         bool HasKeyword(string keyword) =>
@@ -336,15 +340,11 @@ public sealed partial class CssStyleEngine
     }
 
     /// <summary>
-    /// The value of <paramref name="property"/> on <paramref name="element"/>, a possible container whose
-    /// cascade is <paramref name="declared"/>, or null if it has none: with its <c>var()</c> and <c>env()</c>
-    /// substituted, and for <c>inherit</c> that of the parent. The other CSS-wide keywords are left. They are
-    /// no name, no type and no length, and so make no container, like the initial values.
+    /// The value that <paramref name="property"/> has for a query on <paramref name="element"/>, a possible
+    /// container with this <paramref name="cascade"/>: <see cref="SubstitutedValueOf"/>, and for
+    /// <c>inherit</c> that of the parent. The other CSS-wide keywords are left. They are no name, no type and
+    /// no length, and so make no container, like the initial values.
     /// </summary>
-    /// <remarks>
-    /// Like the custom properties of a style query (<see cref="ResolveStyleQueryProperty"/>), this takes
-    /// nothing but the cascades of the element and its ancestors, as the query is part of a cascade itself.
-    /// </remarks>
     /// <param name="source">
     /// The element the value comes from: the first one up from <paramref name="element"/> that does not
     /// inherit it. A search that the value does not fit goes on from there. To follow <c>inherit</c> from
@@ -352,31 +352,18 @@ public sealed partial class CssStyleEngine
     /// </param>
     [MethodImpl(MethodImplOptions.NoInlining)] // As ReadSizeContainer.
     private string? ContainerValue(
-        DomElement element, CascadedDeclarations declared, string property, out DomElement source)
+        DomElement element, CascadedDeclarations cascade, string property, out DomElement source)
     {
         source = element;
-        while (true)
+        var value = SubstitutedValueOf(element, cascade, property);
+        while (IsKeyword(value, "inherit") && source.ParentElement is { } parent)
         {
-            var value = declared.Values.GetValueOrDefault(property);
-            var shorthand = declared.Pending?.GetValueOrDefault(property);
-            if (shorthand is not null || ContainsSubstitutionFunction(value))
-            {
-                var customProperties = GetResolvedCustomProperties(source, CollectCustomPropertyRegistrations());
-                value = SubstituteDeclaration(shorthand?.Property ?? property, shorthand?.Value ?? value!, customProperties);
-                if (value is not null && shorthand is not null)
-                {
-                    value = ShorthandLonghands(shorthand.Property, value)
-                        .FirstOrDefault(longhand => longhand.Name == property).Value;
-                }
-            }
-
-            if (!IsKeyword(value, "inherit") || source.ParentElement is not { } parent)
-                return value;
-
             Interlocked.Increment(ref _inheritedContainerValueCount);
             source = parent;
-            declared = GetCascadedDeclarationMap(parent, null, includeInlineStyle: true);
+            value = SubstitutedValueOf(parent, GetCascadedDeclarationMap(parent, null, includeInlineStyle: true), property);
         }
+
+        return value;
     }
 
     /// <summary>How often a value has been looked for on a parent: a test's measure of a search among
@@ -465,7 +452,7 @@ public sealed partial class CssStyleEngine
             if (inSheets || InlineStyleOf(current)?.Contains("writing-mode", StringComparison.OrdinalIgnoreCase) == true)
             {
                 var cascade = GetCascadedDeclarationMap(current, null, includeInlineStyle: true);
-                if (DeclaredInlineAxis(current, cascade.Values) is not ContainerAxes.None and var declared)
+                if (DeclaredInlineAxis(current, cascade) is not ContainerAxes.None and var declared)
                     axis = declared;
             }
 
@@ -485,17 +472,9 @@ public sealed partial class CssStyleEngine
     /// <see cref="ContainerAxes.None"/> if it takes that of its parent: where it declares none, a keyword
     /// such as <c>unset</c>, or what is no writing mode, which a browser drops.
     /// </summary>
-    private ContainerAxes DeclaredInlineAxis(DomElement element, IReadOnlyDictionary<string, string> declared)
+    private ContainerAxes DeclaredInlineAxis(DomElement element, CascadedDeclarations cascade)
     {
-        if (!declared.TryGetValue("writing-mode", out var value))
-            return ContainerAxes.None;
-
-        if (ContainsSubstitutionFunction(value))
-        {
-            var customProperties = GetResolvedCustomProperties(element, CollectCustomPropertyRegistrations());
-            value = ResolveKnownCustomProperties(value, name => customProperties.GetValueOrDefault(name));
-        }
-
+        var value = SubstitutedValueOf(element, cascade, "writing-mode");
         if (CssWritingMode.IsVertical(value))
             return ContainerAxes.Height;
 

@@ -767,6 +767,14 @@ public sealed class CssStyleEngineContainerQueryTests
     [InlineData("container: other / size; container-name: main; container-type: inline-size", true, true, true)]
     [InlineData("container: main / inline-size; container-type: normal", true, false, false)]
     [InlineData("container: main / inline-size; container-name: other", false, false, true)]
+    // A variable can hold any of it, also the slash. Without a value it resets both.
+    [InlineData("--c: main / inline-size; container: var(--c)", true, true, true)]
+    [InlineData("--c: main; container: var(--c) / inline-size", true, true, true)]
+    [InlineData("--c: inline-size; container: main / var(--c)", true, true, true)]
+    [InlineData("container: main / var(--undefined, inline-size)", true, true, true)]
+    [InlineData("container: main / var(--undefined)", false, false, false)]
+    [InlineData("container: main / inline-size; container: var(--undefined)", false, false, false)]
+    [InlineData("--c: inline-size; container-type: var(--c); --n: main; container-name: var(--n)", true, true, true)]
     // An invalid value is no declaration, so that an earlier one stands.
     [InlineData("container: main / foo", false, false, false)]
     [InlineData("container: / inline-size", false, false, false)]
@@ -791,6 +799,46 @@ public sealed class CssStyleEngineContainerQueryTests
     [InlineData("container: main / inline-size;", false)]
     public void Shorthand_Tells_Size_From_Inline_Size(string container, bool applies) =>
         Assert.Equal(applies, Applies("(min-height: 50px)", container + "width: 100px; height: 100px;"));
+
+    // The size of a container can be in a variable as well.
+    [Theory]
+    [InlineData("--w: 100px; width: var(--w); height: var(--w);", true)]
+    [InlineData("--w: 50px; width: calc(var(--w) * 2); height: calc(var(--w) * 2);", true)]
+    [InlineData("--w: 50px; width: calc(var(--w) * 2); height: var(--w);", false)]
+    [InlineData("--w: 50px; width: var(--w); height: calc(var(--w) * 2);", false)]
+    public void Container_Can_Have_Its_Size_From_A_Variable(string size, bool applies) =>
+        Assert.Equal(applies, Applies("(width >= 100px) and (height >= 100px)", "container-type: size;" + size));
+
+    // Its size is remembered, and the variable can be that of an element further out. A host whose inline
+    // styles are not in the document clears the results of what a change of them reaches.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Container_Follows_The_Variable_It_Has_Its_Size_From(bool byHost)
+    {
+        var (engine, target) = BuildStyleScoped("@container (min-width: 100px) { div { color: rgb(1, 2, 3); } }",
+            "--w: 100px;", "container-type: inline-size; width: var(--w);");
+        var container = target.ParentElement!;
+        var outer = container.ParentElement!;
+        var inline = outer.GetAttribute("style");
+        engine.SetInlineStyleSource(element => ReferenceEquals(element, outer) ? inline : element.GetAttribute("style"));
+        Assert.Equal("rgb(1, 2, 3)", ColorOf(engine, target));
+
+        Change("--w: 50px;");
+        Assert.Equal("rgb(0, 0, 0)", ColorOf(engine, target));
+
+        Change("--w: 200px;");
+        Assert.Equal("rgb(1, 2, 3)", ColorOf(engine, target));
+
+        void Change(string style)
+        {
+            inline = style;
+            if (byHost)
+                engine.InvalidateComputedStyleCaches(new HashSet<DomElement> { outer, container, target });
+            else
+                outer.SetAttribute("style", style);
+        }
+    }
 
     // In a sheet each of its longhands competes with the declarations of that longhand, by the cascade.
     [Theory]
@@ -1062,13 +1110,15 @@ public sealed class CssStyleEngineContainerQueryTests
     [InlineData("--name: other; container: inherit;", "main (max-width: 500px)", true)]
     [InlineData("container-type: unset;", "(max-width: 500px)", false)]
     [InlineData("container-type: inline-size; width: inherit;", "(min-width: 500px)", true)]
+    [InlineData("container-type: size; height: inherit;", "(min-height: 200px)", true)]
     public void Inherited_Value_Is_That_Of_The_Parent(string inner, string prelude, bool applies)
     {
-        const string outer = "--name: main; container: var(--name) / inline-size; width: 800px; --flag: on;";
+        const string outer = "--name: main; container: var(--name) / inline-size; width: 800px; height: 300px; --flag: on;";
         Assert.Equal(applies, AppliesInNestedContainers(prelude, outer, "width: 100px;" + inner));
 
         // Also by way of an element between them that inherits it too.
-        Assert.Equal(applies, AppliesInNestedContainers(prelude, outer, "container: inherit; width: inherit;", "width: 100px;" + inner));
+        Assert.Equal(applies, AppliesInNestedContainers(
+            prelude, outer, "container: inherit; width: inherit; height: inherit;", "width: 100px;" + inner));
     }
 
     // Three containers, 300px, 200px and 100px wide from the outer one in. The nearest that fits is asked,

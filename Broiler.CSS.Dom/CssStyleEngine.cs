@@ -905,7 +905,7 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
                 if (shorthand != substituted)
                 {
                     substituted = shorthand;
-                    shorthandValue = SubstituteDeclaration(shorthand.Property, shorthand.Value, customProperties);
+                    shorthandValue = SubstituteShorthand(shorthand, customProperties);
                     longhands = shorthandValue is null ? [] : ShorthandLonghands(shorthand.Property, shorthandValue);
                 }
 
@@ -931,32 +931,57 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
 
         void Add(string name, string value) =>
             map.Add(name, value == CustomPropertyInvalidMarker ? string.Empty : value);
-
-        static string? ValueOf(Longhand[] longhands, string name)
-        {
-            foreach (var longhand in longhands)
-            {
-                if (name.Equals(longhand.Name, StringComparison.OrdinalIgnoreCase))
-                    return longhand.Value;
-            }
-
-            return null;
-        }
     }
 
     /// <summary>
-    /// The declared <paramref name="value"/> of <paramref name="property"/> with its functions substituted
-    /// and calculated, or null if it is invalid then, as it is with a <c>var()</c> that finds nothing.
+    /// The value of <paramref name="property"/> in <paramref name="cascade"/>, which is the one of
+    /// <paramref name="element"/>, with its functions substituted. Null if it has none or is invalid then. This
+    /// is for a search that asks elements for a property or two, and does not need their styles.
     /// </summary>
-    private static string? SubstituteDeclaration(
-        string property,
-        string value,
+    private string? SubstitutedValueOf(DomElement element, CascadedDeclarations cascade, string property)
+    {
+        if (!cascade.Values.TryGetValue(property, out var value))
+            return null;
+
+        PendingShorthand? shorthand = null;
+        cascade.Pending?.TryGetValue(property, out shorthand);
+        if (shorthand is null && !ContainsSubstitutionFunction(value))
+            return value;
+
+        // A longhand with a function of its own is like a shorthand that sets nothing but itself.
+        shorthand ??= new PendingShorthand(property, value);
+        var customProperties = GetResolvedCustomProperties(element, CollectCustomPropertyRegistrations());
+        if (SubstituteShorthand(shorthand, customProperties) is not { } substituted)
+            return null;
+
+        return property == shorthand.Property
+            ? substituted
+            : ValueOf(ShorthandLonghands(shorthand.Property, substituted), property);
+    }
+
+    private static string? ValueOf(Longhand[] longhands, string name)
+    {
+        foreach (var longhand in longhands)
+        {
+            if (name.Equals(longhand.Name, StringComparison.OrdinalIgnoreCase))
+                return longhand.Value;
+        }
+
+        return null;
+    }
+
+    /// <summary>
+    /// The value of <paramref name="shorthand"/> with its functions substituted and calculated, or null if
+    /// it is invalid then, as it is with a <c>var()</c> that finds nothing.
+    /// </summary>
+    private static string? SubstituteShorthand(
+        PendingShorthand shorthand,
         IReadOnlyDictionary<string, string> customProperties)
     {
-        value = ResolveKnownCustomProperties(value,
+        var value = ResolveKnownCustomProperties(shorthand.Value,
             name => customProperties.GetValueOrDefault(name, CustomPropertyInvalidMarker)).Trim();
-        return value != CustomPropertyInvalidMarker && IsAcceptableDeclarationValue(property, value)
-            ? Calculate(property, value)
+        return value != CustomPropertyInvalidMarker && IsAcceptableDeclarationValue(shorthand.Property, value)
+            ? Calculate(shorthand.Property, value)
             : null;
     }
 
