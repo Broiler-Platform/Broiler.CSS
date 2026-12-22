@@ -366,6 +366,42 @@ public sealed class CssSelectorMatcherTests
         Assert.Equal(expected, new CssSelectorMatcher().Matches(inner, selector, scope));
     }
 
+    // Where the parser leaves a `&` there is no style rule around it, and it is another :scope (CSS Nesting 1
+    // §"nest-selector"). It was passed over, and `& > .inner` asked for a parent of any kind.
+    [Theory]
+    [InlineData("& > .inner", true)]
+    [InlineData(".outer > & > *", true)]
+    [InlineData(".inner:not(&)", true)]
+    [InlineData(".outer:has(> &) .inner", true)]
+    [InlineData("&", false)]
+    [InlineData(".inner&", false)]
+    [InlineData("& & > .inner", false)]
+    [InlineData(".inner:is(&, p)", false)]
+    public void A_Nesting_Selector_Outside_Of_A_Style_Rule_Is_The_Scoping_Root(string selector, bool expected)
+    {
+        var (_, scope, inner) = NestedElements();
+
+        Assert.True(new CssSelectorMatcher().TryMatch(inner, selector, out var matches, scope));
+        Assert.Equal(expected, matches);
+    }
+
+    [Theory]
+    [InlineData("&", true)]
+    [InlineData("&&.scope:not(.inner)", true)]
+    [InlineData("div&", true)]
+    [InlineData("*&", true)]
+    // No type selector comes behind it: `&-primary` is Sass.
+    [InlineData("&div", false)]
+    [InlineData("&*", false)]
+    [InlineData("&-primary", false)]
+    public void A_Nesting_Selector_Can_Be_A_Part_Of_A_Compound(string selector, bool expected)
+    {
+        var (outer, scope, _) = NestedElements();
+
+        Assert.Equal(expected, new CssSelectorMatcher().Matches(scope, selector, scope));
+        Assert.False(new CssSelectorMatcher().Matches(outer, selector, scope));
+    }
+
     // Selectors 4 §"the-scope-pseudo"
     [Fact]
     public void Without_A_Scoping_Root_Scope_Is_The_Root_Element()
@@ -377,6 +413,8 @@ public sealed class CssSelectorMatcherTests
         Assert.False(matcher.Matches(scope, ":scope"));
         Assert.True(matcher.Matches(inner, ":scope > :not(:scope) > .inner"));
         Assert.True(matcher.Matches(outer, ".outer:has(:is(:scope > .scope))"));
+        Assert.True(matcher.Matches(outer, "&"));
+        Assert.False(matcher.Matches(scope, "&"));
     }
 
     private static (DomElement Outer, DomElement Scope, DomElement Inner) NestedElements()
