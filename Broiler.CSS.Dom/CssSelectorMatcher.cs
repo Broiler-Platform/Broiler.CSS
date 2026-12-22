@@ -226,6 +226,8 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
         {
             var name = pseudos[index].Name.ToLowerInvariant();
             var argument = pseudos[index].Argument is { } text ? CssSyntax.TrimPreservingEscapes(text) : null;
+            if (argument is not null && TakesForgivingList(name))
+                argument = DropInvalidArguments(argument);
             var nth = argument is not null && name.StartsWith("nth-", StringComparison.Ordinal) ? ParseNth(argument) : null;
             pseudoClasses[index] = new PseudoClass(name, argument, nth);
         }
@@ -311,19 +313,20 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
 
     /// <summary>
     /// Whether <paramref name="pseudo"/> makes the selector it is in invalid, so that nothing matches it.
-    /// <c>:not()</c>, <c>:has()</c> and the <c>of S</c> of <c>:nth-child()</c> take a list that has to be
-    /// valid as a whole: it may hold no pseudo-element (Selectors 4 §4.3, §4.5) and no selector that is
-    /// invalid itself, and <c>:not()</c> and <c>:has()</c> need a selector in it.
+    /// No pseudo-class takes a pseudo-element, modeled here or not. <c>:not()</c>, <c>:has()</c> and the
+    /// <c>of S</c> of <c>:nth-child()</c> take a list that has to be valid as a whole (Selectors 4 §4.3,
+    /// §4.5), and <c>:not()</c> and <c>:has()</c> need a selector in it.
     /// </summary>
     /// <remarks>
-    /// <c>:is()</c> and <c>:where()</c> never do: their list is forgiving, so <see cref="MatchesAny"/> drops
-    /// what is not valid there and answers from the rest. A <c>:not()</c> around them shows the difference:
-    /// <c>:not(:is(::before))</c> matches every element and <c>:not(:not(::before))</c> none.
+    /// <c>:is()</c> and <c>:where()</c> never do: their list is forgiving, so
+    /// <see cref="DropInvalidArguments"/> leaves out what is not valid there. A <c>:not()</c> around them
+    /// shows the difference: <c>:not(:is(::before))</c> matches every element and
+    /// <c>:not(:not(::before))</c> none.
     /// </remarks>
     private static bool MakesSelectorInvalid(Pseudo pseudo, int depth)
     {
         var name = pseudo.Name.ToLowerInvariant();
-        if (pseudo.Argument is not { } argument || name is not ("not" or "has" or "nth-child" or "nth-last-child"))
+        if (pseudo.Argument is not { } argument || TakesForgivingList(name))
             return false;
 
         if (PseudoElementStart(argument) >= 0)
@@ -333,15 +336,48 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
         foreach (var selector in SelectorArguments(name, argument))
         {
             isEmpty = false;
-            // As in DescribeGaps, a page's selectors do not nest deeply and a hostile one is cut off:
-            // followed all the way down, it would overflow the stack.
-            if (depth < 32 && SplitParts(selector).Any(part =>
-                    ExtractPseudos(part.Compound).Exists(nested => MakesSelectorInvalid(nested, depth + 1))))
+            if (!IsValidArgument(selector, depth))
                 return true;
         }
 
         return isEmpty && name is ("not" or "has");
     }
+
+    /// <summary>
+    /// Whether <paramref name="selector"/> is valid in the argument of a pseudo-class: it names no
+    /// pseudo-element, in either spelling, and nothing in it is invalid.
+    /// </summary>
+    /// <remarks>
+    /// As in <see cref="DescribeGaps(string?)"/>, a page's selectors do not nest deeply and a hostile one is
+    /// cut off: followed all the way down, it would overflow the stack.
+    /// </remarks>
+    private static bool IsValidArgument(string selector, int depth) =>
+        PseudoElementStart(selector) < 0 &&
+        (depth >= 32 || !SplitParts(selector).Any(part => ExtractPseudos(part.Compound).Exists(pseudo =>
+            IsOneColonPseudoElement(pseudo) || MakesSelectorInvalid(pseudo, depth + 1))));
+
+    /// <summary>
+    /// The list <c>:is()</c> and <c>:where()</c> match against: <paramref name="list"/> without the
+    /// selectors that are not valid in it (Selectors 4, "parse as a forgiving selector list").
+    /// </summary>
+    private static string DropInvalidArguments(string list)
+    {
+        var selectors = SplitList(list).ToList();
+        return selectors.RemoveAll(selector => !IsValidArgument(selector, depth: 0)) > 0
+            ? string.Join(", ", selectors)
+            : list;
+    }
+
+    private static bool TakesForgivingList(string name) => name is "is" or "where" or "-webkit-any";
+
+    /// <summary>
+    /// Whether <paramref name="pseudo"/> is one of the four pseudo-elements that may be written with one
+    /// colon. Selectors 4 never reads one as a pseudo-class. The matcher does where it ends the compound,
+    /// so that <c>div:before</c> reaches the div as <c>div::before</c> does.
+    /// </summary>
+    private static bool IsOneColonPseudoElement(Pseudo pseudo) =>
+        pseudo.Argument is null &&
+        pseudo.Name.ToLowerInvariant() is "before" or "after" or "first-line" or "first-letter";
 
     /// <summary>Whether every one of <paramref name="classes"/> is a token of <paramref name="classAttribute"/>.</summary>
     private static bool HasClasses(string? classAttribute, string[] classes)
@@ -589,9 +625,7 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
     {
         foreach (var selector in SplitList(selectorList))
         {
-            // A selector with a pseudo-element is not valid in here, and :is() and :where() drop it.
-            // Matches would strip the pseudo-element and answer for what is left.
-            if (PseudoElementStart(selector) < 0 && Matches(element, selector, scope))
+            if (Matches(element, selector, scope))
                 return true;
         }
         return false;
@@ -1331,7 +1365,7 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
     /// </remarks>
     internal static int PseudoElementStart(string source, bool last = false)
     {
-        // The cascade and MatchesAny ask this for every element, and hardly any selector has one.
+        // The cascade asks this for every element, and hardly any selector has one.
         if (!source.Contains("::", StringComparison.Ordinal))
             return -1;
 
@@ -1464,7 +1498,8 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
         "fullscreen", "modal", "picture-in-picture", "popover-open",
         "open", "closed", "playing", "paused", "seeking", "buffering",
         "stalled", "muted", "volume-locked",
-        // Legacy single-colon pseudo-elements (kept lenient).
+        // Legacy single-colon pseudo-elements (kept lenient where they end a compound; none is valid in
+        // an argument, see IsValidArgument).
         "before", "after", "first-line", "first-letter",
     };
 
