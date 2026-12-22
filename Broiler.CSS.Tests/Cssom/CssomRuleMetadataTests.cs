@@ -254,6 +254,23 @@ public sealed class CssomRuleMetadataTests
     }
 
     [Theory]
+    [InlineData("@layer 1x { }", true)]
+    [InlineData("@layer a, b { }", true)]
+    [InlineData("@layer initial { }", true)]
+    [InlineData("@LAYER 1x { }", true)]
+    [InlineData("@layer a.b { }", false)]
+    [InlineData(@"@layer a\ { }", false)]
+    [InlineData("@layer { }", false)]
+    // A statement, which may name several layers, and another rule.
+    [InlineData("@layer a, b;", false)]
+    [InlineData("@layer 1x;", false)]
+    [InlineData("@media 1x { }", false)]
+    public void IsInvalidLayerBlock_Finds_The_Blocks_That_Css_Drops(string css, bool expected)
+    {
+        Assert.Equal(expected, CssomRuleMetadata.IsInvalidLayerBlock((CssAtRule)ParseSingleRule(css)));
+    }
+
+    [Theory]
     [InlineData("@namespace svg url(http://www.w3.org/2000/svg);", "svg", "http://www.w3.org/2000/svg")]
     [InlineData("@namespace \"http://example.test/ns\";", null, "http://example.test/ns")]
     public void GetNamespace_Decomposes_Prefix_And_Uri(string css, string? prefix, string uri)

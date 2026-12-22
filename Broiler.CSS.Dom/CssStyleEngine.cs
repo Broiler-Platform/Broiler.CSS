@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
 using System.Threading;
+using Broiler.CSS.Cssom;
 using Broiler.Dom;
 
 namespace Broiler.CSS.Dom;
@@ -1261,13 +1262,14 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
     /// inside an <c>@media</c>/<c>@supports</c> block is still found. The nesting does not
     /// gate the definition: Media Queries 5 defines <c>@custom-media</c> only at the top
     /// level, so a nested one is already outside the grammar and treating it as global is
-    /// the same answer as ignoring the group it sits in.
+    /// the same answer as ignoring the group it sits in. Only an <c>@layer</c> block with an
+    /// invalid name is skipped, as CSS drops it with everything in it.
     /// </summary>
     private static void CollectCustomMedia(IReadOnlyList<CssRule> rules, CustomMediaRegistry registry)
     {
         foreach (var rule in rules)
         {
-            if (rule is not CssAtRule atRule)
+            if (rule is not CssAtRule atRule || CssomRuleMetadata.IsInvalidLayerBlock(atRule))
                 continue;
 
             if (atRule.Name.Equals("custom-media", StringComparison.OrdinalIgnoreCase))

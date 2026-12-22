@@ -4,6 +4,7 @@ using System.Globalization;
 using System.Linq;
 using System.Runtime.CompilerServices;
 using System.Text;
+using Broiler.CSS.Cssom;
 
 namespace Broiler.CSS;
 
@@ -161,7 +162,7 @@ public static class RendererStyleQueries
         foreach (var rule in rules)
         {
             yield return rule;
-            if (rule is CssAtRule atRule)
+            if (rule is CssAtRule atRule && !CssomRuleMetadata.IsInvalidLayerBlock(atRule))
             {
                 foreach (var nested in EnumerateRules(atRule.Rules))
                     yield return nested;

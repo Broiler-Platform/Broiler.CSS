@@ -6,6 +6,7 @@ using System.Linq;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading;
+using Broiler.CSS.Cssom;
 using Broiler.Dom;
 
 namespace Broiler.CSS.Dom;
@@ -71,7 +72,7 @@ public sealed partial class CssStyleEngine
     {
         foreach (var rule in rules)
         {
-            if (rule is not CssAtRule atRule)
+            if (rule is not CssAtRule atRule || CssomRuleMetadata.IsInvalidLayerBlock(atRule))
                 continue;
 
             if (atRule.Name.Equals("property", StringComparison.OrdinalIgnoreCase) &&

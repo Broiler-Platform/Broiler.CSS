@@ -49,4 +49,28 @@ public sealed class RendererStyleQueriesTests
         Assert.Equal(expected, types.SelectMany(static type =>
             type.Value.Select(name => $"{type.Key} {name.Key} {string.Join(' ', name.Value)}")));
     }
+
+    // CSS drops an @layer block with an invalid name, and everything in it.
+    [Theory]
+    [InlineData("@media all { RULES }", true)]
+    [InlineData("@layer { RULES }", true)]
+    [InlineData("@layer a.b { RULES }", true)]
+    [InlineData(@"@layer a\ { RULES }", true)]
+    [InlineData("@layer 1x { RULES }", false)]
+    [InlineData("@layer a, b { RULES }", false)]
+    [InlineData("@layer 1x { @media all { RULES } }", false)]
+    [InlineData("@layer a { @layer 1x { RULES } }", false)]
+    public void Rules_In_A_Layer_Block_Count_If_Its_Name_Is_Valid(string css, bool count)
+    {
+        var sheet = new CssParser().ParseStyleSheet(css.Replace("RULES", """
+            @font-face { font-family: Brand; src: url(brand.woff2); }
+            @font-feature-values Brand { @styleset { fancy: 1; } }
+            p::before, p::after { content: "x"; }
+            """));
+
+        Assert.Equal(count, RendererStyleQueries.GetFontFaces(sheet).Count == 1);
+        Assert.Equal(count, RendererStyleQueries.GetFontFeatureValues(sheet).ContainsKey("Brand"));
+        Assert.Equal(count, RendererStyleQueries.HasGeneratedPseudoElementRules(sheet, before: true));
+        Assert.Equal(count, RendererStyleQueries.HasGeneratedPseudoElementRules(sheet, before: false));
+    }
 }

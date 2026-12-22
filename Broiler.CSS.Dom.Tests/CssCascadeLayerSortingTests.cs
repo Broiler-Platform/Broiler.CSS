@@ -784,6 +784,13 @@ public sealed class CssCascadeLayerSortingTests
     [InlineData("\"x\"")]
     [InlineData("a..b")]
     [InlineData(",")]
+    // A backslash in front of a line break is no escape.
+    [InlineData("a\\\n")]
+    // The CSS-wide keywords are reserved, and `default` counts as one of them here. Chromium 159 takes them
+    // all for names, and applies the block.
+    [InlineData("initial")]
+    [InlineData("a.INHERIT")]
+    [InlineData("default")]
     public void Block_With_An_Invalid_Name_Does_Not_Apply(string name)
     {
         const string Red = "a { color: red !important }";
@@ -799,6 +806,23 @@ public sealed class CssCascadeLayerSortingTests
         AssertLinkIsGreen($$"""a { color: green } @media all { @layer {{name}} { {{Red}} } }""");
         AssertLinkIsGreen($$"""@layer m { a { color: green } @layer {{name}} { {{Red}} } }""");
         AssertLinkIsGreen($$"""@layer { a { color: green } @layer {{name}} { {{Red}} } }""");
+    }
+
+    // The rest of the sheet does not see what the block defines. It does if the name is valid, or left out.
+    [Theory]
+    [InlineData("1x", "2")]
+    [InlineData("a, b", "2")]
+    [InlineData("a", "1")]
+    [InlineData("", "1")]
+    public void Block_With_An_Invalid_Name_Defines_Nothing(string name, string expected)
+    {
+        const string Property = """@property --x { syntax: "*"; inherits: false; initial-value: 1 }""";
+
+        Assert.Equal(expected, OrderOf($$"""@layer {{name}} { {{Property}} } #i { order: var(--x, 2) }"""));
+        Assert.Equal(expected, OrderOf($$"""@layer {{name}} { @media all { {{Property}} } } #i { order: var(--x, 2) }"""));
+        Assert.Equal(expected, OrderOf($$"""@layer m { @layer {{name}} { {{Property}} } } #i { order: var(--x, 2) }"""));
+
+        Assert.Equal(expected, OrderOf($$"""@layer {{name}} { @custom-media --x all; } #i { order: 2 } @media (--x) { #i { order: 1 } }"""));
     }
 
     [Theory]
