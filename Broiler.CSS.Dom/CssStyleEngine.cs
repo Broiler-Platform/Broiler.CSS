@@ -1004,7 +1004,7 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
                     layerOrder = new CssCascadeLayerOrder();
                     layerOrders[(entry.Origin, entry.Tree)] = layerOrder;
                 }
-                layerOrder.Scan(entry.Sheet.Rules, parentLayer: null, MediaApplies, SupportsApplies);
+                layerOrder.Scan(entry.Sheet.Rules, MediaApplies, SupportsApplies);
             }
             foreach (var layerOrder in layerOrders.Values)
                 layerOrder.Freeze();
@@ -1247,10 +1247,10 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
                 case CssAtRule atRule when atRule.Name.Equals("layer", StringComparison.OrdinalIgnoreCase):
                     if (atRule.HasBlock)
                     {
+                        // A block without an index has an invalid name, and nothing in it applies.
                         var nestedLayerIndex = layerOrder.GetLayerIndex(atRule);
-                        if (nestedLayerIndex < 0)
-                            nestedLayerIndex = layerIndex;
-                        CollectFromRules(atRule.Rules, source, layerOrder, nestedLayerIndex, element, pseudoElement, winners, ref order);
+                        if (nestedLayerIndex >= 0)
+                            CollectFromRules(atRule.Rules, source, layerOrder, nestedLayerIndex, element, pseudoElement, winners, ref order);
                     }
                     break;
             }

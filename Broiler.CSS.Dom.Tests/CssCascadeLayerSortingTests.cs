@@ -24,6 +24,23 @@ public sealed class CssCascadeLayerSortingTests
         return engine;
     }
 
+    /// <summary>Asserts that a link is green, through the rule index and through the linear scan.</summary>
+    private static void AssertLinkIsGreen(string css)
+    {
+        var (_, _, body) = NewDocument();
+        var link = body.OwnerDocument.CreateElement("a");
+        body.AppendChild(link);
+
+        foreach (var useRuleIndex in new[] { true, false })
+        {
+            var engine = EngineWith(css);
+            engine.UseRuleIndex = useRuleIndex;
+
+            var color = engine.GetCascadedStyle(link).GetValueOrDefault("color");
+            Assert.True(color == "green", $"With UseRuleIndex = {useRuleIndex} it is {color ?? "unset"}: {css}");
+        }
+    }
+
     // ---- 1. Normal Author Cascade ------------------------------------------
 
     [Fact]
@@ -220,6 +237,21 @@ public sealed class CssCascadeLayerSortingTests
         var cascaded = engine.GetCascadedStyle(div);
         Assert.Equal("green", cascaded["color"]);
     }
+
+    // Checked against Chromium 159, like the blocks with an invalid name below.
+    [Theory]
+    [InlineData("@layer { a { color: green } @layer l { a { color: red } } }")]
+    [InlineData("@layer { @layer l { a { color: red } } a { color: green } }")]
+    [InlineData("@layer { a { color: green } @layer { a { color: red } } }")]
+    [InlineData("@layer m { @layer { a { color: green } @layer l { a { color: red } } } }")]
+    [InlineData("@layer m { a { color: green } @layer l { a { color: red } } }")]
+    // !important turns the order around.
+    [InlineData("@layer { a { color: red !important } @layer l { a { color: green !important } } }")]
+    // The l in an unnamed layer is neither the one in the next unnamed layer nor the one at the top level.
+    [InlineData("@layer { @layer l { body a { color: red } } } @layer { @layer l { a { color: green } } }")]
+    [InlineData("@layer { @layer l { } } @layer x { a { color: red } } @layer l { a { color: green } }")]
+    [InlineData("@layer { @layer l; } @layer x { a { color: red } } @layer l { a { color: green } }")]
+    public void Layers_Inside_An_Anonymous_Layer_Are_Its_Sublayers(string css) => AssertLinkIsGreen(css);
 
     // ---- 5. revert-layer Rollback -------------------------------------------
 
@@ -619,19 +651,40 @@ public sealed class CssCascadeLayerSortingTests
         Assert.Equal(expected, OrderOf(useRuleIndex: false));
     }
 
-    // ---- 11. Sublayers and Conditional Groups, as in Chromium 159 -----------
+    // ---- 11. Blocks With An Invalid Name -----------------------------------
 
-    // A layer's own rules sort after those of its sublayers, also when it has no name.
     [Theory]
-    [InlineData("@layer { @layer b { #i { order: 4 } } #i { order: 5 } }", "5")]
-    [InlineData("@layer { @layer { #i { order: 4 } } #i { order: 5 } }", "5")]
-    [InlineData("@layer z { @layer b { #i { order: 4 } } #i { order: 5 } }", "5")]
-    [InlineData("@layer z { @layer { @layer b { #i { order: 3 } } #i { order: 4 } } #i { order: 5 } }", "5")]
-    [InlineData("@layer { @layer b { #i { order: 4 !important } } #i { order: 5 !important } }", "4")]
-    // The names in it are its own.
-    [InlineData("@layer { @layer x, y; } @layer y { #i { order: 1 } } @layer x { #i { order: 2 } }", "2")]
-    public void Rules_Of_A_Layer_Beat_Those_Of_Its_Sublayers(string css, string expected) =>
-        AssertOrder(expected, css);
+    [InlineData("1x")]
+    [InlineData("a, b")]
+    [InlineData("\"x\"")]
+    [InlineData("a..b")]
+    [InlineData(",")]
+    public void Block_With_An_Invalid_Name_Does_Not_Apply(string name)
+    {
+        const string Red = "a { color: red !important }";
+
+        AssertLinkIsGreen($$"""a { color: green } @layer {{name}} { {{Red}} }""");
+        AssertLinkIsGreen($$"""@layer {{name}} { {{Red}} } a { color: green }""");
+
+        // Nor do the groups and the layers in it.
+        AssertLinkIsGreen($$"""a { color: green } @layer {{name}} { @media all { {{Red}} } }""");
+        AssertLinkIsGreen($$"""a { color: green } @layer {{name}} { @layer l { {{Red}} } @layer { {{Red}} } }""");
+
+        // It is no part of the group or the layer that it stands in.
+        AssertLinkIsGreen($$"""a { color: green } @media all { @layer {{name}} { {{Red}} } }""");
+        AssertLinkIsGreen($$"""@layer m { a { color: green } @layer {{name}} { {{Red}} } }""");
+        AssertLinkIsGreen($$"""@layer { a { color: green } @layer {{name}} { {{Red}} } }""");
+    }
+
+    [Theory]
+    [InlineData("@layer 1x { a { color: red } } @layer l { a { color: green } }")]
+    // The layers in the block are not declared: b would come before c.
+    [InlineData("@layer 1x { @layer b, c; } @layer c { a { color: red } } @layer b { a { color: green } }")]
+    // A statement has no block to drop.
+    [InlineData("@layer 1x; a { color: green }")]
+    public void Invalid_Name_Leaves_The_Rest_Of_The_Sheet_Alone(string css) => AssertLinkIsGreen(css);
+
+    // ---- 12. Conditional Groups and Imports, as in Chromium 159 ------------
 
     [Fact]
     public void Rules_Of_A_Sheet_Imported_Into_An_Anonymous_Layer_Beat_Those_Of_Its_Layers() =>

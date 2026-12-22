@@ -146,7 +146,7 @@ internal sealed class CssCascadeRuleIndex
                     order = new CssCascadeLayerOrder();
                     layerOrders[(origin, tree)] = order;
                 }
-                order.Scan(sheet.Rules, parentLayer: null, mediaApplies, supportsApplies);
+                order.Scan(sheet.Rules, mediaApplies, supportsApplies);
             }
 
             foreach (var order in layerOrders.Values)
@@ -244,10 +244,10 @@ internal sealed class CssCascadeRuleIndex
                             var nestedLayerIndex = layerOrders.TryGetValue((origin, tree), out var order)
                                 ? order.GetLayerIndex(atRule)
                                 : layerIndex;
-                            if (nestedLayerIndex < 0)
-                                nestedLayerIndex = layerIndex;
 
-                            Walk(atRule.Rules, origin, tree, containerConditions, nestedLayerIndex);
+                            // A block without an index has an invalid name, and nothing in it applies.
+                            if (nestedLayerIndex >= 0)
+                                Walk(atRule.Rules, origin, tree, containerConditions, nestedLayerIndex);
                         }
                         break;
                 }
