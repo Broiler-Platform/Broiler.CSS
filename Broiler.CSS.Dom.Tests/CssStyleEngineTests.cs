@@ -3420,7 +3420,7 @@ public sealed class CssStyleEngineTests
         Assert.Equal("1px", cascaded["border-top-width"]);
         Assert.Equal("solid", cascaded["border-top-style"]);
         // Omitted color is reset to the initial, not left as the prior red.
-        Assert.Equal("rgb(0, 0, 0)", cascaded["border-top-color"]);
+        Assert.Equal("currentcolor", cascaded["border-top-color"]);
     }
 
     [Fact]
