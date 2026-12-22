@@ -313,6 +313,9 @@ public sealed partial class CssStyleEngine
         DomElement element, CascadedDeclarations cascade, string? name, ContainerAxes needed, out DomElement source)
     {
         source = element;
+        if (!cascade.Values.ContainsKey("container-type"))
+            return null; // Like most elements, which need no closer look.
+
         var container = cascade.Container ??= CreateContainer(element, cascade, out source);
         if (container is null)
             return null;

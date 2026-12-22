@@ -1172,6 +1172,15 @@ public sealed class CssStyleEngineContainerQueryTests
     public void Container_Takes_No_Size_From_A_Parent_That_Needs_Layout(string outer) =>
         AssertAnswerInNestedContainers("(width > 0px)", false, outer, "container-type: size; width: inherit;");
 
+    // An element that is no container is passed by, however many of them there are.
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    [InlineData(3)]
+    public void Element_Without_A_Container_Type_Is_Passed_By(int count) =>
+        Assert.True(AppliesInNestedContainers(
+            "(width = 100px)", ["container-type: inline-size; width: 100px;", .. Enumerable.Repeat("width: 200px;", count)]));
+
     // Of three containers inside one another, 300px, 200px and 100px wide, the nearest that fits is found. The
     // search passes one that does not, with those that inherit the same from it, and no other.
     [Theory]
