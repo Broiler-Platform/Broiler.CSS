@@ -27,12 +27,13 @@ namespace Broiler.CSS.Dom;
 /// </para>
 /// <para>
 /// The engine resolves a query container's size from the container's own declared
-/// <c>width</c>/<c>height</c> (explicit lengths and viewport units) rather than from layout, because
-/// the cascade runs before layout. An <c>inline-size</c> or a <c>block-size</c> is another name for one of
-/// them, again by the container's writing mode, and where both are declared the later one in the cascade
-/// counts. Explicitly-sized containers (the common modal / dialog / fixed-width cases) evaluate correctly.
-/// For a size that needs layout (<c>auto</c>, a percentage) a size feature is <em>false</em>, and its
-/// negation therefore true: a browser, which has the size by then, applies one of the two as well.
+/// <c>width</c>/<c>height</c> (explicit lengths and viewport units, or <c>inherit</c> for the parent's)
+/// rather than from layout, because the cascade runs before layout. An <c>inline-size</c> or a
+/// <c>block-size</c> is another name for one of them, again by the container's writing mode, and where both
+/// are declared the later one in the cascade counts. Explicitly-sized containers (the common modal / dialog
+/// / fixed-width cases) evaluate correctly. For a size that needs layout (<c>auto</c>, a percentage) a size
+/// feature is <em>false</em>, and its negation therefore true: a browser, which has the size by then,
+/// applies one of the two as well.
 /// </para>
 /// <para>
 /// What the engine cannot judge is not false but <em>unknown</em>, which is null in the
@@ -341,14 +342,15 @@ public sealed partial class CssStyleEngine
 
         return new ContainerBox(element, SizeOf("width"), SizeOf("height"), hasBlockAxis);
 
-        double? SizeOf(string property) => ResolveContainerLength(SubstitutedValueOf(element, cascade, property));
+        double? SizeOf(string property) =>
+            ResolveContainerLength(ResolveContainerProperty(element, cascade, property, out _));
     }
 
     /// <summary>
-    /// The <c>container-name</c> or <c>container-type</c> that a query finds on <paramref name="element"/>,
-    /// whose cascade is <paramref name="cascade"/>: as <see cref="SubstitutedValueOf"/> has it, but the
-    /// parent's for <c>inherit</c>. Another CSS-wide keyword is returned as it is, which is neither a name
-    /// nor a size.
+    /// The value of <paramref name="property"/>, which is a container's name, type, width or height, that a
+    /// query finds on <paramref name="element"/>, whose cascade is <paramref name="cascade"/>: as
+    /// <see cref="SubstitutedValueOf"/> has it, but the parent's for <c>inherit</c>. Another CSS-wide keyword
+    /// is returned as it is, which is neither a name nor a type nor a length.
     /// </summary>
     /// <param name="source">
     /// The element it comes from. A search that it does not fit goes on from there, as the elements in between
