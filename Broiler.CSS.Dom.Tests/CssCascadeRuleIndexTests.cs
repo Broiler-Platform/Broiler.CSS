@@ -407,6 +407,61 @@ public sealed class CssCascadeRuleIndexTests
         Assert.Same(targets, index.TargetsAt(0));
     }
 
+    /// <summary>What it sets is found out once as well, and with it which of its declarations count.</summary>
+    [Fact]
+    public void A_Rule_Is_Read_Once_And_Says_What_It_Sets()
+    {
+        var index = CssCascadeRuleIndex.Build(
+            [new(new CssParser().ParseStyleSheet(
+                "div { color: red; margin-inline: 1px 2px; position: wobble; -webkit-box-sizing: border-box; margin-block: bogus; }"), CssOrigin.Author)],
+            _ => true,
+            _ => true);
+        Assert.Equal(0, index.CheckedRuleCount);
+
+        var declarations = index.DeclarationsAt(0);
+
+        Assert.Equal(
+            [
+                "color: red ()",
+                "margin-inline: 1px 2px (margin-inline-start: 1px, margin-inline-end: 2px)",
+                "position: wobble invalid",
+                "-webkit-box-sizing: border-box (box-sizing: border-box)",
+                "margin-block: bogus invalid",
+            ],
+            declarations.Select(static item => $"{item.Declaration.Name}: {item.Declaration.Value.Text} " +
+                (item.IsValid ? $"({string.Join(", ", item.Others.Select(static other => $"{other.Name}: {other.Value}"))})" : "invalid")));
+        Assert.Same(declarations, index.DeclarationsAt(0));
+        Assert.Equal(1, index.CheckedRuleCount);
+    }
+
+    /// <summary>
+    /// Only for the rules that match an element, and for those once: neither the next element asks again nor the
+    /// next style, also when the document has changed.
+    /// </summary>
+    [Fact]
+    public void Only_The_Declarations_Of_A_Rule_That_Matches_Are_Checked()
+    {
+        var (_, _, body) = NewDocument();
+        var first = Add(body, "div", className: "c");
+        var second = Add(body, "div", className: "c");
+        var engine = new CssStyleEngine();
+        engine.AddStyleSheet(new CssParser().ParseStyleSheet(
+            "div { color: red; } .c { margin: 1px; } .c.d { margin: 2px; } .c::before { margin: 3px; } .absent { margin: 4px; }"));
+        Assert.Equal(0, engine.CheckedRuleCount);
+
+        engine.GetCascadedStyle(first);
+        Assert.Equal(2, engine.CheckedRuleCount);
+        engine.GetComputedStyle(second);
+        engine.GetSparseComputedStyle(second);
+        Assert.Equal(2, engine.CheckedRuleCount);
+
+        engine.GetCascadedStyle(first, "::before");
+        Assert.Equal(3, engine.CheckedRuleCount);
+        second.SetAttribute("class", "c d");
+        Assert.Equal("2px", engine.GetCascadedStyle(second)["margin-top"]);
+        Assert.Equal(4, engine.CheckedRuleCount);
+    }
+
     [Fact]
     public void An_Element_Only_Sees_Rules_Its_Own_Keys_Reach()
     {
