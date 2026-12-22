@@ -131,6 +131,17 @@ internal sealed class CssFlow
             }
         }
 
+        // border-start-end-radius is that of the corner where the block starts and the line ends. The physical names
+        // have the top or the bottom first.
+        for (var blockEnd = 0; blockEnd < ends.Length; blockEnd++)
+        {
+            for (var inlineEnd = 0; inlineEnd < ends.Length; inlineEnd++)
+            {
+                var corner = isVertical ? $"{inline[inlineEnd]}-{block[blockEnd]}" : $"{block[blockEnd]}-{inline[inlineEnd]}";
+                yield return ($"border-{ends[blockEnd]}-{ends[inlineEnd]}-radius", $"border-{corner}-radius");
+            }
+        }
+
         foreach (var bound in new[] { "", "min-", "max-", "contain-intrinsic-" })
         {
             yield return ($"{bound}inline-size", bound + (isVertical ? "height" : "width"));

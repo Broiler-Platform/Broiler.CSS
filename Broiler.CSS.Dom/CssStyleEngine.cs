@@ -636,7 +636,7 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
         FoldInheritKeyword(computed, parentProps, forRenderer: true);
 
         // 7. Last, as what a size inherits is that of the same physical name.
-        NameForRenderer(computed, GetCascadedDeclarationMap(element, pseudoElement, includeInlineStyle).Logical);
+        NameForRenderer(computed, GetCascadedDeclarationMap(element, pseudoElement, includeInlineStyle));
 
         return computed;
     }
@@ -948,15 +948,17 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
         // projection (see GetSparseComputedStyle), whose consumers require an
         // undeclared property to read back as absent (null) rather than as its
         // initial value — the same non-clobbering contract GetCascadedStyle keeps.
+        var cascade = GetCascadedDeclarationMap(element, pseudoElement, includeInlineStyle: true);
         if (backfillInitials)
         {
             foreach (var kv in CssInitialValues)
                 computed.TryAdd(kv.Key, kv.Value);
+            CompleteRadius(computed, cascade.Values);
         }
 
         ApplyApproximateFormControlComputedSizes(computed, element);
         ApplyLogicalSizeAliases(computed);
-        AddLogicalNames(computed, GetCascadedDeclarationMap(element, pseudoElement, includeInlineStyle: true).Logical);
+        AddLogicalNames(computed, cascade.Logical);
 
         return computed;
     }
@@ -1367,6 +1369,7 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
             AddDeclarations(winners, declarations, pseudoElement, CssRuleSource.WithoutTree(CssOrigin.Author), CssCascadeLayerOrder.UnlayeredIndex, match, ref order);
         }
 
+        FileRadius(winners);
         SpreadAll(winners);
         var logical = FileLogicalDeclarations(element, pseudoElement, inline, winners);
         return DeclarationsOf(winners, logical);
@@ -1741,7 +1744,8 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
         // because it keeps any already-present longhand regardless of origin. Seeding
         // each longhand with the shorthand's rank/specificity/proximity/order lets the
         // ordinary cascade comparison resolve shorthand-vs-longhand precedence.
-        var others = ShorthandLonghands(property, value);
+        // `border-radius` does so only where a corner is declared: see FileRadius.
+        var others = IsKeyword(property, "border-radius") ? [] : ShorthandLonghands(property, value);
         var unprefixed = CssPropertyNames.StripVendorPrefix(property);
         if (!string.Equals(unprefixed, property, StringComparison.Ordinal))
             others = [.. others, new Longhand(unprefixed, value, null)];
@@ -1913,6 +1917,11 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
             [property] = Calculate(property, value),
         };
         ExpandCssShorthands(expanded);
+
+        // Not in that expansion, as HtmlBridge has it for its own maps: see CssStyleEngine.Corners.cs.
+        if (IsKeyword(property, "border-radius"))
+            SplitRadius(expanded, expanded[property]);
+
         expanded.Remove(property);
         return expanded;
     }
