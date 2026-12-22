@@ -1448,6 +1448,7 @@ public sealed class CssStyleEngineTests
     [InlineData("div { width: var(--p) } div { --p: calc(100px + 20px", "", "120px")]
     [InlineData("div { width: calc(var(--p) * 2) } div { --p: calc(100px + 20px", "", "140px")]
     [InlineData("div { width: calc(var(--p) * 2) }", "--p: calc(100px + 20px", "140px")]
+    [InlineData("div { width: var(--p) } @property --p { syntax: \"*\"; inherits: false; initial-value: calc(100px + 20px", "", "120px")]
     // Not closed in between either, by a fallback or by another custom property.
     [InlineData("div { width: calc(var(--none, var(--p)) * 2) } div { --p: calc(100px + 20px", "", "140px")]
     [InlineData("div { width: calc(var(--q) * 2); --q: var(--p) } div { --p: calc(100px + 20px", "", "140px")]
