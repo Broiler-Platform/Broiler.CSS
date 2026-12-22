@@ -1425,12 +1425,26 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
 
     private bool Matches(DomElement element, in CssCascadeRuleIndex.Target target, CssRuleSource source)
     {
+        if (target.Part is { } part)
+            return IsPart(part, source) && target.Element.Matches(_matcher, element, source.Tree);
+
         // What is in a slot is not in the tree: only `::slotted()` is for it, and that is for nothing else.
-        if ((target.Slot is null) != (source.Slot is null))
+        if ((target.Slot is null) != (source.Slot is null) || source.IsForPartsOnly)
             return false;
 
         return (target.Slot is null || target.Slot.Matches(_matcher, source.Slot!, source.Tree)) &&
             target.Element.Matches(_matcher, element, source.Tree);
+    }
+
+    private bool IsPart(CssCascadeRuleIndex.PartOf part, CssRuleSource source)
+    {
+        foreach (var exposed in source.Parts)
+        {
+            if (Array.TrueForAll(part.Names, exposed.Names.Contains) && part.Host.Matches(_matcher, exposed.Host, source.Tree))
+                return true;
+        }
+
+        return false;
     }
 
     private void ApplyStyleRule(
@@ -1780,8 +1794,9 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
     /// a value is not the selector's own: <c>a[title="::x"]</c> is for the link, and so is
     /// <c>:is(.btn, .btn::before).x</c>, to which <c>.btn, .btn::before { &amp;.x { … } }</c> is desugared.
     /// <para>
-    /// <c>::slotted()</c> is written like a pseudo-element and is none: <c>slot.wide::slotted(p)</c> is for the
-    /// <c>p</c> elements in that slot, and <c>slot.wide::slotted(p)::before</c> for the box of each.
+    /// <c>::slotted()</c> and <c>::part()</c> are written like pseudo-elements and are none:
+    /// <c>slot.wide::slotted(p)</c> is for the <c>p</c> elements in that slot, <c>slot.wide::slotted(p)::before</c>
+    /// for the box of each, and <c>x-tabs::part(label):hover</c> for a label inside of the tabs that is hovered.
     /// </para>
     /// </remarks>
     internal static CssCascadeRuleIndex.Target[] TargetsOf(CssStyleRule rule)
@@ -1798,6 +1813,9 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
             else if (CssSelectorMatcher.TryReadSlotted(text, start, out var slotted, out var end) &&
                 TryReadBehindSlotted(text[end..], out pseudoElement))
                 targets.Add(new(pseudoElement, new(slotted), selector.Specificity, Slot: new(OriginatingSelector(text[..start]))));
+            else if (CssSelectorMatcher.TryReadPart(text, start, out var names, out end) &&
+                TryReadBehindPart(text[end..], out var state, out pseudoElement))
+                targets.Add(new(pseudoElement, new(state), selector.Specificity, Part: new(names, new(OriginatingSelector(text[..start])))));
         }
 
         return [.. targets];
@@ -1811,6 +1829,23 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
     {
         pseudoElement = NormalizePseudoElement(text);
         return text.Length == 0 || pseudoElement is "::before" or "::after" or "::marker" or "::backdrop";
+    }
+
+    /// <summary>
+    /// Whether <paramref name="text"/> may stand behind a <c>::part()</c>: the pseudo-classes of a state, such as
+    /// <c>:hover</c>, and then what may stand behind a <c>::slotted()</c>.
+    /// </summary>
+    internal static bool TryReadBehindPart(string text, out string state, out string? pseudoElement)
+    {
+        var start = CssSelectorMatcher.PseudoElementStart(text);
+        state = start < 0 ? text : text[..start];
+        pseudoElement = null;
+        if (state.Length > 0 && !CssSelectorMatcher.AsksOnlyForState(state))
+            return false;
+
+        if (state.Length == 0)
+            state = "*";
+        return start < 0 || TryReadBehindSlotted(text[start..], out pseudoElement);
     }
 
     /// <summary>

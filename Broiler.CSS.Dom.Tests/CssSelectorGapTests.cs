@@ -30,6 +30,7 @@ public sealed class CssSelectorGapTests
     [InlineData("video:paused:not(:muted)")]
     [InlineData("a[title=\"::x\"], a[title='::x']:before")]
     [InlineData("::slotted(p), .bar > slot[name=tab]::slotted(.note:not(b))::before")]
+    [InlineData("::part(label), .bar > x-tabs::part(label active):not(:checked)::before")]
     [InlineData("a[title=\"]:x\"], a:not([title=\"[\"]:first-child), a[title=']:x']:before")]
     public void A_Modeled_Selector_Has_No_Gaps(string selector) => Assert.Empty(Gaps(selector));
 
@@ -72,7 +73,8 @@ public sealed class CssSelectorGapTests
     [InlineData("p:before:hover", "UnstyledPseudoElement :before:hover")]
     [InlineData("li:marker", "Invalid :marker")]
     [InlineData("p::before:not([title=\"::x\"])", "UnstyledPseudoElement ::before:not([title=\"::x\"])")]
-    [InlineData("::part(label)::before", "UnstyledPseudoElement ::part(label)::before")]
+    [InlineData("::part(label):first-child", "UnstyledPseudoElement ::part(label):first-child")]
+    [InlineData("x-tabs::part(label):hover", "Interactive :hover")]
     [InlineData("::part(label)::placeholder", "UnstyledPseudoElement ::part(label)::placeholder")]
     [InlineData("li:before::marker", "UnstyledPseudoElement :before::marker")]
     [InlineData(":is(.btn, .btn::before).x", "UnstyledPseudoElement ::before")]

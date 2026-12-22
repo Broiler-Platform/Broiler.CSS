@@ -151,7 +151,8 @@ public sealed class CssKernelTests
     [InlineData("::slotted(*)", CssSelectorKeyKind.Universal, "")]
     [InlineData("slot::slotted(p, b)", CssSelectorKeyKind.Universal, "")]
     [InlineData(":host(.wide)", CssSelectorKeyKind.Universal, "")]
-    [InlineData("x-button::part(label)", CssSelectorKeyKind.Type, "x-button")]
+    [InlineData("x-button::part(label)", CssSelectorKeyKind.Universal, "")]
+    [InlineData(".bar #x::PART(label):hover", CssSelectorKeyKind.Universal, "")]
     public void A_Slotted_Rule_Is_Keyed_On_What_Is_In_The_Slot(string selector, CssSelectorKeyKind kind, string name)
     {
         var key = CssSelectorParser.GetKey(selector);

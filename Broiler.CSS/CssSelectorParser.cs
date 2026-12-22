@@ -582,6 +582,10 @@ public static class CssSelectorParser
                                 onlyBranch = OnlySelectorOf(argument);
                                 return CssSelectorKey.Universal;
 
+                            // And `x-tabs::part(label)` for something inside of the tabs, whatever it is.
+                            case "part" when isElement:
+                                return CssSelectorKey.Universal;
+
                             case "is" or "where":
                                 branch = OnlySelectorOf(argument) ?? branch;
                                 break;

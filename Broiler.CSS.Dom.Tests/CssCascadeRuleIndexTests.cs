@@ -336,7 +336,7 @@ public sealed class CssCascadeRuleIndexTests
     {
         var index = CssCascadeRuleIndex.Build(
             [new(new CssParser().ParseStyleSheet(
-                "div, .c::before, p:AFTER, a::before:hover, x-button::part(label)::before, li::marker { color: red; }"), CssOrigin.Author)],
+                "div, .c::before, p:AFTER, a::before:hover, x-button::part(label)::placeholder, li::marker { color: red; }"), CssOrigin.Author)],
             _ => true,
             _ => true);
 

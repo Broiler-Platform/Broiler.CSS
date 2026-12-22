@@ -411,7 +411,62 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
     /// pseudo-element is: the compound selector in it, and the offset behind it. Answers no for any other
     /// pseudo-element, and for one whose argument is not valid.
     /// </summary>
-    internal static bool TryReadSlotted(string selector, int start, out string argument, out int end)
+    internal static bool TryReadSlotted(string selector, int start, out string argument, out int end) =>
+        TryReadFunction(selector, start, "slotted", out argument, out end) && IsCompoundSelector(argument, depth: 0);
+
+    /// <summary>
+    /// Reads the <c>::part()</c> at <paramref name="start"/> of <paramref name="selector"/>, as
+    /// <see cref="TryReadSlotted"/> reads a <c>::slotted()</c>: the names in it, one or more identifiers, and
+    /// the offset behind it.
+    /// </summary>
+    internal static bool TryReadPart(string selector, int start, out string[] names, out int end)
+    {
+        names = [];
+        if (!TryReadFunction(selector, start, "part", out var argument, out end))
+            return false;
+
+        // Not split at the spaces: one can be the end of an escape, as in `\31 a`.
+        var found = new List<string>();
+        for (var index = 0; index < argument.Length;)
+        {
+            var nameEnd = ScanIdentifier(argument, index);
+            if (nameEnd == index)
+                return false;
+
+            found.Add(Unescape(argument[index..nameEnd]));
+            for (index = nameEnd; index < argument.Length && CssSyntax.IsWhitespace(argument[index]);)
+                index++;
+        }
+
+        names = [.. found];
+        return names.Length > 0;
+    }
+
+    /// <summary>
+    /// The end of the identifier at <paramref name="start"/> of <paramref name="text"/>, or
+    /// <paramref name="start"/> when none is there: <c>1a</c> and <c>-1a</c> are none (CSS Syntax 3 §4.3.9).
+    /// </summary>
+    private static int ScanIdentifier(string text, int start)
+    {
+        var first = text[start] == '-' ? start + 1 : start;
+        if (first >= text.Length ||
+            !(CssSyntax.IsNameStart(text[first]) || CssSyntax.IsValidEscape(text, first) || first > start && text[first] == '-'))
+        {
+            return start;
+        }
+
+        var end = first;
+        while (end < text.Length)
+        {
+            if (CssSyntax.IsValidEscape(text, end)) end = CssSyntax.ConsumeEscape(text, end);
+            else if (CssSyntax.IsNameCharacter(text[end])) end++;
+            else break;
+        }
+
+        return end;
+    }
+
+    private static bool TryReadFunction(string selector, int start, string name, out string argument, out int end)
     {
         argument = string.Empty;
         end = start;
@@ -420,7 +475,7 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
 
         var nameEnd = ScanPseudoName(selector, start + 2);
         if (nameEnd >= selector.Length || selector[nameEnd] != '(' ||
-            !Unescape(selector[(start + 2)..nameEnd]).Equals("slotted", StringComparison.OrdinalIgnoreCase))
+            !Unescape(selector[(start + 2)..nameEnd]).Equals(name, StringComparison.OrdinalIgnoreCase))
         {
             return false;
         }
@@ -431,8 +486,29 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
 
         argument = CssSyntax.TrimPreservingEscapes(selector[(nameEnd + 1)..close]);
         end = close + 1;
-        return IsCompoundSelector(argument, depth: 0);
+        return true;
     }
+
+    /// <summary>
+    /// Whether <paramref name="selector"/> is one compound of pseudo-classes that ask for the state an element
+    /// is in, and not for what it is or where: all that may stand behind a <c>::part()</c>, as a component
+    /// shows no more of itself (CSS Shadow Parts 1 §3).
+    /// </summary>
+    internal static bool AsksOnlyForState(string selector, int depth = 0) =>
+        SplitParts(CssSyntax.TrimPreservingEscapes(selector)) is [{ Combinator: '\0' } part] &&
+        part.Parsed is
+        {
+            IsInvalid: false, StripsPseudoElement: false, ScannedLeniently: false,
+            Type: null, Ids.Length: 0, Classes.Length: 0, Attributes.Length: 0,
+        } &&
+        !part.Compound.StartsWith('*') &&
+        Array.TrueForAll(part.Parsed.PseudoClasses, pseudo => pseudo.Name switch
+        {
+            "is" or "where" or "not" or "-webkit-any" => pseudo.Argument is not null && depth < MaxFollowedDepth &&
+                SplitList(pseudo.Argument).All(argument => AsksOnlyForState(argument, depth + 1)),
+            "root" or "scope" or "empty" or "has" or "host" or "host-context" => false,
+            _ => !pseudo.Name.EndsWith("-child", StringComparison.Ordinal) && !pseudo.Name.EndsWith("-of-type", StringComparison.Ordinal),
+        });
 
     /// <summary>
     /// The list <c>:is()</c> and <c>:where()</c> match against: <paramref name="list"/> without the

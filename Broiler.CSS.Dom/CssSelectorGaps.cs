@@ -47,9 +47,9 @@ public enum CssSelectorGapKind
     NotModeled,
 
     /// <summary>
-    /// A pseudo-element the cascade does not style (<c>::placeholder</c>, <c>::-webkit-scrollbar</c>,
-    /// <c>::part()</c>, or a supported one followed by more, such as <c>::before:hover</c> or
-    /// <c>::before::marker</c>): its rule reaches nothing. One in the list of an <c>:is()</c> or
+    /// A pseudo-element the cascade does not style (<c>::placeholder</c>, <c>::-webkit-scrollbar</c>, or a
+    /// supported one followed by more, such as <c>::before:hover</c> or <c>::before::marker</c>): its rule
+    /// reaches nothing. One in the list of an <c>:is()</c> or
     /// <c>:where()</c> only takes its own selector out of the list, as in a browser:
     /// <c>:is(.btn, .btn::before)</c> matches <c>.btn</c>.
     /// </summary>
@@ -80,7 +80,7 @@ public sealed partial class CssSelectorMatcher
     /// <c>:-webkit-any()</c> and the <c>of S</c> of the <c>:nth-*()</c> pseudo-classes are looked into.
     /// A pseudo-element is judged as the cascade judges it: by all of the selector from the first one on
     /// that is not in an argument or an attribute's value, which must be one
-    /// <see cref="CssStyleEngine.NormalizePseudoElement"/> knows. <c>::slotted()</c> is no pseudo-element, and
+    /// <see cref="CssStyleEngine.NormalizePseudoElement"/> knows. <c>::slotted()</c> and <c>::part()</c> are none, and
     /// looked into like the pseudo-classes above. The legacy single-colon
     /// <c>:before</c>, <c>:after</c>, <c>:first-line</c> and <c>:first-letter</c> are pseudo-elements
     /// the cascade styles where nothing follows them. None is valid in an argument, in either spelling,
@@ -138,6 +138,8 @@ public sealed partial class CssSelectorMatcher
             if (TryReadSlotted(text, 0, out var slotted, out var end) &&
                 CssStyleEngine.TryReadBehindSlotted(text[end..], out _))
                 DescribeGaps(slotted, gaps, depth + 1);
+            else if (TryReadPart(text, 0, out _, out end) && CssStyleEngine.TryReadBehindPart(text[end..], out var state, out _))
+                DescribeGaps(state, gaps, depth + 1);
             else if (CssStyleEngine.NormalizePseudoElement(text) is null)
                 gaps.Add(new CssSelectorGap(text, CssSelectorGapKind.UnstyledPseudoElement));
         }

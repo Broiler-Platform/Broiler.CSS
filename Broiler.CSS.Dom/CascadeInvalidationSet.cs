@@ -82,6 +82,9 @@ public sealed class CascadeInvalidationSet
     // What decides which slot an element is in: its own `slot`, and the `name` of the slots.
     private static readonly string[] SlotAttributes = ["slot", "name"];
 
+    // What decides which part an element is, and what part of the component around it.
+    private static readonly string[] PartAttributes = ["part", "exportparts"];
+
     // Filled by the scans of Build, and never changed after it.
     private readonly HashSet<string> _attributeNames = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> _classNames = new(StringComparer.OrdinalIgnoreCase);
@@ -354,12 +357,14 @@ public sealed class CascadeInvalidationSet
                 case ':':
                 {
                     // `::before` is a pseudo-element, whose name tests nothing. `::slotted()` depends on which
-                    // slot an element is in, and that on two attributes.
+                    // slot an element is in, and that on two attributes, and so does `::part()`.
                     if (i + 1 < selector.Length && selector[i + 1] == ':')
                     {
                         i++;
                         if (string.Compare(selector, i + 1, "slotted", 0, "slotted".Length, StringComparison.OrdinalIgnoreCase) == 0)
                             _attributeNames.UnionWith(SlotAttributes);
+                        else if (string.Compare(selector, i + 1, "part(", 0, "part(".Length, StringComparison.OrdinalIgnoreCase) == 0)
+                            _attributeNames.UnionWith(PartAttributes);
                         break;
                     }
 

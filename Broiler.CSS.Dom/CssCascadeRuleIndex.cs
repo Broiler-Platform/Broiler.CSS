@@ -74,11 +74,19 @@ internal sealed class CssCascadeRuleIndex
     /// For <c>slot.wide::slotted(p)</c>, which is for a <c>p</c>, the selector of the slot the element has to be
     /// in. Null for a selector without <c>::slotted()</c>.
     /// </param>
+    /// <param name="Part">
+    /// For <c>x-tabs::part(label)</c>, which is for an element inside of an <c>x-tabs</c>, what it has to be a
+    /// part of. Null for a selector without <c>::part()</c>.
+    /// </param>
     internal readonly record struct Target(
         string? PseudoElement,
         CssSelectorMatcher.ParsedSelector Element,
         CssSpecificity Specificity,
-        CssSelectorMatcher.ParsedSelector? Slot = null);
+        CssSelectorMatcher.ParsedSelector? Slot = null,
+        PartOf? Part = null);
+
+    /// <summary>The names in a <c>::part()</c>, all of which the element has to have, and the selector of the host before it.</summary>
+    internal sealed record PartOf(string[] Names, CssSelectorMatcher.ParsedSelector Host);
 
     private readonly Entry[] _entries;
     private readonly Target[]?[] _targets;
