@@ -1,14 +1,15 @@
 using System;
 using System.Buffers;
 using System.Collections.Generic;
-using System.Globalization;
 using System.Text;
 
 namespace Broiler.CSS.Dom;
 
-// Calculated numbers for the cascade/computed-style engine. A math function computes to the number it
-// comes out as (CSS Values 4 §10.11), so who reads a style finds `opacity: 0.5` where the sheet says
-// `opacity: calc(1 / 2)`. Layout reads a number as a number and took no notice of a function there.
+// Calculations for the cascade/computed-style engine. A math function computes to what it comes out as
+// (CSS Values 4 §10.11), so who reads a style finds `opacity: 0.5` where the sheet says
+// `opacity: calc(1 / 2)`, and `gap: 1rem` for `gap: calc(.25rem * 4)`. Layout evaluates a function only
+// for some lengths, and the colour parsers for none of their arguments. One that mixes units, such as
+// `calc(100% - 20px)`, depends on where it is used, and is left to them.
 public sealed partial class CssStyleEngine
 {
     /// <summary>The numbers that can stand somewhere. A calculated one is rounded if it has to be an
@@ -21,6 +22,9 @@ public sealed partial class CssStyleEngine
         public static readonly NumberRange Weight = new(1, 1000, IsInteger: true); // No other weights are modelled.
         public static readonly NumberRange Integer = new(int.MinValue, int.MaxValue, IsInteger: true);
         public static readonly NumberRange Count = new(1, int.MaxValue, IsInteger: true);
+
+        /// <summary>The nearest of these numbers, where halves go up: 2.5 is 3 and -2.5 is -2.</summary>
+        public double Fit(double number) => Math.Clamp(IsInteger ? Math.Floor(number + 0.5) : number, Least, Greatest);
     }
 
     /// <summary>
@@ -61,10 +65,11 @@ public sealed partial class CssStyleEngine
         SearchValues.Create(["calc(", "min(", "max(", "clamp("], StringComparison.OrdinalIgnoreCase);
 
     /// <summary>
-    /// The <paramref name="value"/> of <paramref name="property"/> with each math function that comes out
-    /// as a number replaced by it, where a number can stand.
+    /// The <paramref name="value"/> of <paramref name="property"/> with what each math function comes out
+    /// as in its place, if that is the same wherever it is used. A plain number needs a place where one
+    /// can stand, as it would be a length or an angle elsewhere if it is 0.
     /// </summary>
-    private static string CalculateNumbers(string property, string value)
+    private static string Calculate(string property, string value)
     {
         // Few values have one, and this is asked of every declaration of every element.
         if (!value.AsSpan().ContainsAny(MathFunctionStarts))
@@ -115,11 +120,15 @@ public sealed partial class CssStyleEngine
                 if (end < 0)
                     break;
 
-                if (range is { } numbers && CssValueParser.TryCalculate(value[start..(end + 1)], out var number))
+                if (CssValueParser.TryCalculate(value[start..(end + 1)], out var calculated) &&
+                    (calculated.Unit != CssUnit.None || range is not null))
                 {
+                    if (calculated.Unit == CssUnit.None)
+                        calculated = calculated with { Number = range!.Value.Fit(calculated.Number) };
+
                     (result ??= new StringBuilder(value.Length))
                         .Append(value, copied, start - copied)
-                        .Append(FormatNumber(number.Number, numbers));
+                        .Append(calculated.ToCssString());
                     copied = end + 1;
                 }
 
@@ -128,16 +137,5 @@ public sealed partial class CssStyleEngine
         }
 
         return result is null ? value : result.Append(value, copied, value.Length - copied).ToString();
-    }
-
-    private static string FormatNumber(double number, NumberRange range)
-    {
-        // Halves go up, so 2.5 is 3 and -2.5 is -2.
-        if (range.IsInteger)
-            number = Math.Floor(number + 0.5);
-
-        // The sum makes a 0 of a -0. Ten digits are more than a float holds, and leave out the last ones
-        // of 0.1 + 0.2.
-        return (Math.Clamp(number, range.Least, range.Greatest) + 0.0).ToString("0.##########", CultureInfo.InvariantCulture);
     }
 }

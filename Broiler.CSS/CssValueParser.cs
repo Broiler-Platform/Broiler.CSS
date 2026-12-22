@@ -198,27 +198,55 @@ public static class CssValueParser
 
     /// <summary>
     /// Evaluates a math function of CSS Values 4 §10 — <c>calc()</c>, <c>min()</c>, <c>max()</c> or
-    /// <c>clamp()</c> — over plain numbers, which comes out the same wherever it is used. False for any
-    /// other, whose value can depend on where it is, for one that has no finite value, and for what is no
-    /// math function.
+    /// <c>clamp()</c> — that comes out the same wherever it is used. That is one over plain numbers, and
+    /// one with a single unit, which its value then has: <c>calc(14% + 10%)</c> is <c>24%</c> and
+    /// <c>calc(.25rem * 6)</c> is <c>1.5rem</c>. False for any other, for one that has no finite value,
+    /// and for what is no math function.
     /// </summary>
+    /// <remarks>Angles come out in degrees and times in seconds, whatever they are written in.</remarks>
     public static bool TryCalculate(string? text, out CssNumericValue value)
     {
         value = default;
-        if (!CssCalculation<NoUnits>.TryEvaluateFunction(text, default, out var result) || !double.IsFinite(result.Value))
+        var units = new OneUnit();
+        if (!CssCalculation<OneUnit>.TryEvaluateFunction(text, units, out var result) || !double.IsFinite(result.Value))
             return false;
 
-        value = new CssNumericValue(result.Value, CssUnit.None);
+        // What a percentage is of can be negative, as it can for background-position, and then the
+        // greater of two percentages is the lesser value.
+        if (units.Unit == CssUnit.Percent && HasComparison(text!))
+            return false;
+
+        value = new CssNumericValue(result.Value, units.Unit);
         return true;
     }
 
-    /// <summary>For an expression in which no unit stands for anything.</summary>
-    private readonly struct NoUnits : ICssUnits
+    private static bool HasComparison(string text) =>
+        text.Contains("min(", StringComparison.OrdinalIgnoreCase) ||
+        text.Contains("max(", StringComparison.OrdinalIgnoreCase) ||
+        text.Contains("clamp(", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>Takes whichever unit comes first, and no other.</summary>
+    private sealed class OneUnit : ICssUnits
     {
+        /// <summary>The unit that all values are in, or <see cref="CssUnit.None"/> without any.</summary>
+        public CssUnit Unit { get; private set; }
+
         public bool TryResolve(double number, ReadOnlySpan<char> unit, out double value)
         {
-            value = 0;
-            return false;
+            (var resolved, value) = ParseUnit(unit.ToString()) switch
+            {
+                CssUnit.Grad => (CssUnit.Deg, number * 0.9),
+                CssUnit.Rad => (CssUnit.Deg, number * 180 / Math.PI),
+                CssUnit.Turn => (CssUnit.Deg, number * 360),
+                CssUnit.Ms => (CssUnit.S, number / 1000),
+                var other => (other, number),
+            };
+
+            if (Unit == CssUnit.None)
+                Unit = resolved;
+
+            // Nothing can be calculated in fr: it is a share of what is left over.
+            return resolved == Unit && resolved is not (CssUnit.Fr or CssUnit.Unknown);
         }
     }
 

@@ -210,7 +210,7 @@ public sealed partial class CssStyleEngine
             case "font-weight":
                 return v is "normal" or "bold" or "bolder" or "lighter"
                     || (int.TryParse(v, NumberStyles.Integer, CultureInfo.InvariantCulture, out var w) && w is >= 1 and <= 1000)
-                    || CssValueParser.TryCalculate(v, out _);
+                    || (CssValueParser.TryCalculate(v, out var weight) && weight.Unit == CssUnit.None);
 
             case "background":
                 return IsAcceptableBackgroundShorthand(v);

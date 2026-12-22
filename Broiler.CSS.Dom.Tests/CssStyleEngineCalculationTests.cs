@@ -3,11 +3,13 @@ using Broiler.Dom;
 namespace Broiler.CSS.Dom.Tests;
 
 /// <summary>
-/// A math function that comes out as a number is that number in a style (CSS Values 4 §10.11).
+/// A math function is what it comes out as in a style (CSS Values 4 §10.11), if that is the same wherever
+/// it is used: <c>calc(1 / 2)</c> is 0.5 and <c>calc(.25rem * 4)</c> is 1rem.
 /// <para>
-/// REGRESSION GUARD: it used to stay as it was written, and layout, which reads a number as a number,
-/// took no notice of it. <c>flex-grow: calc(1 + 1)</c> left a box without a width and
-/// <c>opacity: calc(1 / 2)</c> left it opaque; <c>rgba(0, 0, 0, calc(1 / 2))</c> was no colour.
+/// REGRESSION GUARD: it used to stay as it was written, and layout evaluates a function for some lengths
+/// only. <c>flex-grow: calc(1 + 1)</c> left a box without a width, <c>opacity: calc(1 / 2)</c> left it
+/// opaque, and <c>gap: calc(.25rem * 4)</c> left no gap. <c>hsl(221deg, 14%, calc(14% + 10%))</c>, as
+/// Bulma writes its colours, was no colour.
 /// </para>
 /// </summary>
 /// <remarks>The expected values are the ones Chromium computes.</remarks>
@@ -72,9 +74,28 @@ public sealed class CssStyleEngineCalculationTests
     [InlineData("background-color", "rgb(calc(100 * 2) 0 0 / calc(1 / 2))", "rgb(200 0 0 / 0.5)")]
     [InlineData("background-image", "linear-gradient(rgb(calc(100 + 100) 0 0), blue)", "linear-gradient(rgb(200 0 0), blue)")]
     [InlineData("filter", "brightness(calc(1 - 2)) opacity(calc(1 / 2))", "brightness(0) opacity(0.5)")]
-    [InlineData("grid-template-columns", "repeat(calc(1 + 1), minmax(calc(1px + 1px), 1fr))", "repeat(2, minmax(calc(1px + 1px), 1fr))")]
+    [InlineData("grid-template-columns", "repeat(calc(1 + 1), 10px)", "repeat(2, 10px)")]
     [InlineData("transition-timing-function", "steps(calc(5 / 2))", "steps(3)")]
     public void So_Is_One_In_A_Function_That_Takes_Numbers(string property, string value, string expected) =>
+        Assert.Equal(expected, ValueOf(property, $"{property}: {value}"));
+
+    [Theory]
+    [InlineData("flex-basis", "calc(100% / 4)", "25%")]
+    [InlineData("flex", "1 1 calc(100% / 4)", "1 1 25%")]
+    [InlineData("width", "calc(100% / 3)", "33.3333333333%")]
+    [InlineData("row-gap", "calc(.25rem * 4)", "1rem")]
+    [InlineData("border-radius", "calc(8px * 3) calc(1em / 2)", "24px 0.5em")]
+    [InlineData("background-position", "calc(-1 * 20%) 0px", "-20% 0px")]
+    [InlineData("animation-delay", "calc(-8 / 8 * 800ms)", "-0.8s")]
+    // Only the number of columns has to be an integer, neither the width nor what it is made of.
+    [InlineData("columns", "calc(5px * calc(1 / 2)) 2", "2.5px 2")]
+    // In a function, whichever it is.
+    [InlineData("background-color", "hsl(calc(221deg - 5deg), 14%, calc(14% + 10%))", "hsl(216deg, 14%, 24%)")]
+    [InlineData("background-color", "color-mix(in srgb, red calc(0.5 * 100%), blue)", "color-mix(in srgb, red 50%, blue)")]
+    [InlineData("background-image", "linear-gradient(calc(45deg * 2), red calc(50% - 20% / 2), blue)", "linear-gradient(90deg, red 40%, blue)")]
+    [InlineData("transform", "translateX(calc(-100% * -1)) rotate(calc(1turn / 4))", "translateX(100%) rotate(90deg)")]
+    [InlineData("grid-template-columns", "repeat(2, minmax(calc(2px * 5), 1fr))", "repeat(2, minmax(10px, 1fr))")]
+    public void A_Calculation_With_One_Unit_Is_A_Value_With_That_Unit(string property, string value, string expected) =>
         Assert.Equal(expected, ValueOf(property, $"{property}: {value}"));
 
     [Theory]
@@ -84,10 +105,10 @@ public sealed class CssStyleEngineCalculationTests
     [InlineData("transform", "translate(calc(0 * -1))")]
     [InlineData("transform", "rotate(calc(1 + 1))")]
     [InlineData("box-shadow", "rgb(0 0 0) calc(0 * 1) 1px 5px")]
-    // Lengths are for layout to calculate, and a channel of another colour for who reads that.
-    [InlineData("flex", "1 1 calc(100% / 3)")]
-    [InlineData("width", "calc(10px * (1 + 1))")]
-    [InlineData("columns", "calc(10px * calc(1 / 2)) 2")]
+    // These depend on the element, on what they are a percentage of, or on another colour.
+    [InlineData("width", "calc(100% - 20px)")]
+    [InlineData("border-radius", "calc(2rem - 8px)")]
+    [InlineData("background-position", "max(10%, 20%) 0px")]
     [InlineData("background-color", "rgb(from red calc(r * .5) g b)")]
     // No functions.
     [InlineData("content", "\"calc(1 + 1)\"")]
@@ -108,6 +129,18 @@ public sealed class CssStyleEngineCalculationTests
         Assert.Equal("16px", ValueOf("font-size", Font));
         Assert.Equal("2.5", ValueOf("line-height", Font));
         Assert.Equal("serif", ValueOf("font-family", Font));
+    }
+
+    /// <summary>A size in em is of the parent's, and a child takes the size and not the calculation.</summary>
+    [Fact]
+    public void A_Font_Size_Is_Calculated_Before_It_Is_Computed()
+    {
+        var (engine, element) = Build("font-size: calc(1em * 1.5)");
+        var child = element.OwnerDocument!.CreateElement("div");
+        element.AppendChild(child);
+
+        Assert.Equal("24px", engine.GetComputedStyle(element).GetPropertyValue("font-size"));
+        Assert.Equal("36px", engine.GetComputedStyle(child).GetPropertyValue("font-size"));
     }
 
     /// <summary>A weight that is not valid as it is written stays invalid.</summary>
