@@ -21,9 +21,9 @@ public sealed partial class CssStyleEngine
     /// properties with a closed set of keyword values are validated, the sizes with
     /// their limits, and the flow-relative ones; everything else accepts nearly any
     /// non-empty value, and a custom property an empty one too.
-    /// Nothing is valid for <c>-ms-</c>, <c>-moz-</c> and <c>-o-writing-mode</c>,
-    /// and a <c>{}</c> block (<see cref="CssParser.HasStrayBlock"/>) only for a
-    /// custom property.
+    /// Nothing is valid for <c>-ms-</c>, <c>-moz-</c> and <c>-o-writing-mode</c>, nor
+    /// for <c>all</c> with a prefix, and a <c>{}</c> block
+    /// (<see cref="CssParser.HasStrayBlock"/>) only for a custom property.
     /// The supplied value must already have its <c>!important</c> flag stripped (the
     /// engine tracks importance separately).
     /// </summary>
@@ -39,10 +39,11 @@ public sealed partial class CssStyleEngine
 
         // Chromium ignores these names, whatever they are given. Here they would count for writing-mode, as
         // the cascade and its consumers file each prefixed name under the plain one: pages carry
-        // `-ms-writing-mode: tb-rl` for old Internet Explorer next to the standard property. Every
-        // declaration is asked, and few start like that.
+        // `-ms-writing-mode: tb-rl` for old Internet Explorer next to the standard property. And `-webkit-all`
+        // would count for `all`. Every declaration is asked, and few start like that.
         if (property.StartsWith('-') && (IsKeyword(property, "-ms-writing-mode") ||
-            IsKeyword(property, "-moz-writing-mode") || IsKeyword(property, "-o-writing-mode")))
+            IsKeyword(property, "-moz-writing-mode") || IsKeyword(property, "-o-writing-mode") ||
+            (property.EndsWith("-all", StringComparison.OrdinalIgnoreCase) && !IsCustomProperty(property))))
         {
             return false;
         }
@@ -61,6 +62,10 @@ public sealed partial class CssStyleEngine
         // not during raw cascade, so keep them for the later resolution step.
         if (ContainsSubstitutionFunction(v))
             return true;
+
+        // It takes nothing but these keywords.
+        if (IsKeyword(property, All))
+            return false;
 
         // A flow-relative property is checked in full. It wins over a physical one that it comes after, and an invalid
         // `padding-inline-start` would take the place of a valid `padding-left`, which itself still takes nearly any
