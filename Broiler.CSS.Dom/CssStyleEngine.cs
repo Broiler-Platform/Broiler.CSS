@@ -154,9 +154,10 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
 
     /// <summary>Registers a parsed stylesheet under the given cascade origin.</summary>
     /// <remarks>
-    /// For a sheet of the page. One from a shadow tree needs <see cref="AddStyleSheet(CssStyleSheet, DomShadowRoot)"/>:
-    /// without the tree its rules apply to every element they match, its <c>:host</c> to any element at all,
-    /// and its <c>::slotted()</c> to none.
+    /// For a page without shadow trees, and for a sheet of the user agent or the user, which applies in every
+    /// tree. A sheet of a page that has some needs <see cref="AddStyleSheet(CssStyleSheet, DomNode)"/>: without
+    /// its tree its rules apply to every element they match, its <c>:host</c> to any element at all, and its
+    /// <c>::slotted()</c> to none.
     /// </remarks>
     public void AddStyleSheet(CssStyleSheet sheet, CssOrigin origin = CssOrigin.Author)
     {
@@ -165,27 +166,46 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
     }
 
     /// <summary>
-    /// Registers a parsed stylesheet that belongs to <paramref name="shadowTree"/>, as that of a
-    /// <c>&lt;style&gt;</c> in it does.
+    /// Registers a parsed stylesheet that belongs to a tree, as that of a <c>&lt;style&gt;</c> in it does.
     /// </summary>
+    /// <param name="sheet">The sheet, which counts as the author's.</param>
+    /// <param name="tree">
+    /// The root of the tree: the document, or a shadow root. It is what <c>GetRootNode()</c> gives for the
+    /// <c>&lt;style&gt;</c>.
+    /// </param>
     /// <remarks>
-    /// Its rules are for the elements of that tree. With <c>:host</c> they are for the element that hosts it,
-    /// and with <c>::slotted()</c> for the elements in its slots (CSS Scoping 1 §3.2). Those two are elements
-    /// of the page, or of the component around this one, whose own rules win over these whatever their
-    /// specificity, and lose where both are <c>!important</c>.
+    /// <para>
+    /// Its rules are for the elements of that tree. From a shadow tree they are with <c>:host</c> for the
+    /// element that hosts it, and with <c>::slotted()</c> for the elements in its slots (CSS Scoping 1 §3.2).
+    /// Those two are elements of the page, or of the component around this one, whose own rules win over these
+    /// whatever their specificity, and lose where both are <c>!important</c>.
+    /// </para>
+    /// <para>
+    /// Once a sheet has come with its tree, every element inherits in the flat tree (§3.4): what is in a slot
+    /// from the slot, and what is at the top of a shadow tree from the host.
+    /// </para>
     /// </remarks>
-    public void AddStyleSheet(CssStyleSheet sheet, DomShadowRoot shadowTree)
+    public void AddStyleSheet(CssStyleSheet sheet, DomNode tree)
     {
         ArgumentNullException.ThrowIfNull(sheet);
-        ArgumentNullException.ThrowIfNull(shadowTree);
-        Register(new StyleSheetEntry(sheet, CssOrigin.Author, shadowTree));
+        ArgumentNullException.ThrowIfNull(tree);
+        Register(new StyleSheetEntry(sheet, CssOrigin.Author, tree));
     }
+
+    // Whether a sheet has come with its tree. A host that gives none, such as a renderer that draws no shadow
+    // trees, has its elements inherit from their parents.
+    private volatile bool _followsFlatTree;
+
+    /// <summary>The element around <paramref name="element"/>, which it inherits from and where its containers are.</summary>
+    private DomElement? ParentOf(DomElement element) =>
+        _followsFlatTree ? CssTreeContexts.ParentInFlatTree(element) : element.ParentElement;
 
     private void Register(StyleSheetEntry entry)
     {
         lock (_sync)
         {
             _sheets.Add(entry);
+            _followsFlatTree |= entry.Tree is not null;
             _sheetGeneration++;
             ForgetWhatRulesSee();
             InvalidateAll();
@@ -216,6 +236,7 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
             if (_sheets.Count == 0)
                 return;
             _sheets.Clear();
+            _followsFlatTree = false;
             _sheetGeneration++;
             ForgetWhatRulesSee();
             InvalidateAll();
@@ -455,7 +476,7 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
         if (stateProvider is null)
             return false;
 
-        for (var current = element; current is not null; current = current.ParentElement)
+        for (var current = element; current is not null; current = ParentOf(current))
         {
             if (CssSelectorMatcher.IsLink(current))
                 return (stateProvider.GetElementState(current) & CssElementState.Visited) != 0;
@@ -567,8 +588,8 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
     /// The element a style inherits from: a pseudo-element's is its originating element, and a
     /// principal box's its parent element.
     /// </summary>
-    private static DomElement? InheritanceParent(DomElement element, string? pseudoElement) =>
-        pseudoElement is null ? element.ParentElement : element;
+    private DomElement? InheritanceParent(DomElement element, string? pseudoElement) =>
+        pseudoElement is null ? ParentOf(element) : element;
 
     /// <summary>
     /// The computed style of <paramref name="parent"/>, or its sparse projection, as a style inherits
@@ -755,7 +776,7 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
             return InitialFontSizePx;
 
         var root = inheritanceParent;
-        while (root.ParentElement is { } parent)
+        while (ParentOf(root) is { } parent)
             root = parent;
 
         if (!ancestorsInProgress.Add(root))
@@ -1106,7 +1127,7 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
             {
                 ref readonly var entry = ref ruleIndex[candidate];
                 var source = entry.Tree is null
-                    ? CssRuleSource.OfPage(entry.Origin)
+                    ? CssRuleSource.WithoutTree(entry.Origin)
                     : (contexts ??= new CssTreeContexts(element)).SourceOf(entry.Tree);
                 if (source is null)
                     continue;
@@ -1122,7 +1143,7 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
         }
         else
         {
-            var layerOrders = new Dictionary<(CssOrigin, DomShadowRoot?), CssCascadeLayerOrder>();
+            var layerOrders = new Dictionary<(CssOrigin, DomNode?), CssCascadeLayerOrder>();
             foreach (var entry in sheetsSnapshot)
             {
                 if (!layerOrders.TryGetValue((entry.Origin, entry.Tree), out var layerOrder))
@@ -1138,7 +1159,7 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
             foreach (var entry in sheetsSnapshot)
             {
                 var source = entry.Tree is null
-                    ? CssRuleSource.OfPage(entry.Origin)
+                    ? CssRuleSource.WithoutTree(entry.Origin)
                     : (contexts ??= new CssTreeContexts(element)).SourceOf(entry.Tree);
                 if (source is null)
                     continue;
@@ -1153,7 +1174,7 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
             foreach (var (name, value, important) in ParseDeclarations(inline))
             {
                 if (IsAcceptableDeclarationValue(name, value))
-                    AddDeclaration(winners, name, value, important, CssRuleSource.OfPage(CssOrigin.Author), CssCascadeLayerOrder.UnlayeredIndex, int.MaxValue, order++);
+                    AddDeclaration(winners, name, value, important, CssRuleSource.WithoutTree(CssOrigin.Author), CssCascadeLayerOrder.UnlayeredIndex, int.MaxValue, order++);
                 else
                     CssEngineDiagnostics.ReportRejected(name, value);
             }
@@ -1734,8 +1755,8 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
         }
     }
 
-    /// <summary>A registered style sheet, its origin, and the shadow tree it belongs to, if it was given one.</summary>
-    internal readonly record struct StyleSheetEntry(CssStyleSheet Sheet, CssOrigin Origin, DomShadowRoot? Tree = null);
+    /// <summary>A registered style sheet, its origin, and the root of the tree it belongs to, if it was given one.</summary>
+    internal readonly record struct StyleSheetEntry(CssStyleSheet Sheet, CssOrigin Origin, DomNode? Tree = null);
 
     // ---- Declaration parsing ----------------------------------------------
 

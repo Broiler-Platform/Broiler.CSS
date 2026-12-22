@@ -8,20 +8,20 @@ namespace Broiler.CSS.Dom;
 /// Where the rules of a sheet come from, as seen from the element they are asked about: as far as that decides
 /// whether they reach it, and which of them win.
 /// </summary>
-/// <param name="Tree">The shadow tree the sheet belongs to, or null.</param>
+/// <param name="Tree">The root of the tree the sheet belongs to, or null for one that came without.</param>
 /// <param name="Place">
 /// The place of that tree among those that can reach the element, from 0 for the outermost
 /// (<see cref="CssTreeContexts"/>).
 /// </param>
 /// <param name="Slot">The slot of that tree the element is in, when that is how the rules reach it.</param>
-internal sealed record CssRuleSource(CssOrigin Origin, DomShadowRoot? Tree, int Place, DomElement? Slot)
+internal sealed record CssRuleSource(CssOrigin Origin, DomNode? Tree, int Place, DomElement? Slot)
 {
     private static readonly CssRuleSource UserAgent = new(CssOrigin.UserAgent, null, 0, null);
     private static readonly CssRuleSource User = new(CssOrigin.User, null, 0, null);
     private static readonly CssRuleSource Author = new(CssOrigin.Author, null, 0, null);
 
-    /// <summary>The source of the sheets of <paramref name="origin"/> that belong to no shadow tree, which reach every element.</summary>
-    internal static CssRuleSource OfPage(CssOrigin origin) => origin switch
+    /// <summary>The source of the sheets of <paramref name="origin"/> that came without their tree, which reach every element.</summary>
+    internal static CssRuleSource WithoutTree(CssOrigin origin) => origin switch
     {
         CssOrigin.UserAgent => UserAgent,
         CssOrigin.User => User,
@@ -57,7 +57,7 @@ internal sealed class CssTreeContexts
     private readonly List<(DomElement Slot, DomNode Root)> _slots = [];
 
     // The answer to the last question. The rules of a tree come one after the other.
-    private DomShadowRoot? _asked;
+    private DomNode? _asked;
     private CssRuleSource? _answer;
 
     internal CssTreeContexts(DomElement element)
@@ -78,7 +78,7 @@ internal sealed class CssTreeContexts
     /// The source of the rules of <paramref name="tree"/>, or null when none of them can reach the element. The
     /// tree the element is in comes first, then those whose slots it is in, and last the one it hosts.
     /// </summary>
-    internal CssRuleSource? SourceOf(DomShadowRoot tree)
+    internal CssRuleSource? SourceOf(DomNode tree)
     {
         if (ReferenceEquals(tree, _asked))
             return _answer;
@@ -87,7 +87,7 @@ internal sealed class CssTreeContexts
         return _answer = Find(tree);
     }
 
-    private CssRuleSource? Find(DomShadowRoot tree)
+    private CssRuleSource? Find(DomNode tree)
     {
         if (ReferenceEquals(_root, tree))
             return new CssRuleSource(CssOrigin.Author, tree, Place: 0, Slot: null);
@@ -102,4 +102,11 @@ internal sealed class CssTreeContexts
             ? new CssRuleSource(CssOrigin.Author, tree, Count - 1, Slot: null)
             : null;
     }
+
+    /// <summary>
+    /// The element around <paramref name="element"/> in the flat tree (CSS Scoping 1 §3.4), in which a page is
+    /// drawn: the slot it is in, or its parent, and from the top of a shadow tree the host.
+    /// </summary>
+    internal static DomElement? ParentInFlatTree(DomElement element) =>
+        DomSlotting.FindAssignedSlot(element) ?? element.ParentElement ?? (element.ParentNode as DomShadowRoot)?.Host;
 }

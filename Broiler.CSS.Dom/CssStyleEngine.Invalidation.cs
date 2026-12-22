@@ -158,6 +158,8 @@ public sealed partial class CssStyleEngine
         return IsKeyword(name, "style") ||
             IsReadForFormControlSize(element, name) ||
             _attributesReadByAttr.ContainsKey(name) ||
+            // What an element inherits from is up to the slot it is in.
+            (_followsFlatTree && (IsKeyword(name, "slot") || IsKeyword(name, "name"))) ||
             rules.AffectsStyle(name, record.OldValue, record.NewValue);
     }
 

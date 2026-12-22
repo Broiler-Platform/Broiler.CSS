@@ -58,7 +58,7 @@ public sealed partial class CssStyleEngine
             foreach (var entry in _sheets)
             {
                 // An @property in a shadow tree registers nothing, as in browsers.
-                if (entry.Tree is null)
+                if (entry.Tree is not DomShadowRoot)
                     CollectPropertyRules(entry.Sheet.Rules, registrations);
             }
 
@@ -161,7 +161,7 @@ public sealed partial class CssStyleEngine
         var chain = new List<DomElement>();
         var seen = new HashSet<DomElement>(ReferenceEqualityComparer.Instance);
         IReadOnlyDictionary<string, string>? inherited = null;
-        for (var current = element; current is not null && seen.Add(current); current = current.ParentElement)
+        for (var current = element; current is not null && seen.Add(current); current = ParentOf(current))
         {
             if (_customPropertyCache.TryGetValue((current, mode), out var known))
             {

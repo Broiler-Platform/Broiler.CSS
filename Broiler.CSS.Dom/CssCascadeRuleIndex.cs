@@ -60,7 +60,7 @@ internal sealed class CssCascadeRuleIndex
     internal readonly record struct Entry(
         CssStyleRule Rule,
         CssOrigin Origin,
-        DomShadowRoot? Tree,
+        DomNode? Tree,
         CssAtRule[]? ContainerConditions,
         int LayerIndex);
 
@@ -87,7 +87,7 @@ internal sealed class CssCascadeRuleIndex
     private readonly Dictionary<string, List<int>> _byType;
     private readonly List<int> _universal;
     // Layers belong to their tree: the "base" of a component is not that of the page.
-    private readonly Dictionary<(CssOrigin Origin, DomShadowRoot? Tree), CssCascadeLayerOrder> _layerOrders;
+    private readonly Dictionary<(CssOrigin Origin, DomNode? Tree), CssCascadeLayerOrder> _layerOrders;
     private readonly Lazy<bool> _declaresWritingMode;
 
     private CssCascadeRuleIndex(
@@ -96,7 +96,7 @@ internal sealed class CssCascadeRuleIndex
         Dictionary<string, List<int>> byClass,
         Dictionary<string, List<int>> byType,
         List<int> universal,
-        Dictionary<(CssOrigin Origin, DomShadowRoot? Tree), CssCascadeLayerOrder> layerOrders)
+        Dictionary<(CssOrigin Origin, DomNode? Tree), CssCascadeLayerOrder> layerOrders)
     {
         _entries = entries;
         _targets = new Target[entries.Length][];
@@ -144,7 +144,7 @@ internal sealed class CssCascadeRuleIndex
         var byType = new Dictionary<string, List<int>>(StringComparer.OrdinalIgnoreCase);
         var universal = new List<int>();
 
-        var layerOrders = new Dictionary<(CssOrigin Origin, DomShadowRoot? Tree), CssCascadeLayerOrder>();
+        var layerOrders = new Dictionary<(CssOrigin Origin, DomNode? Tree), CssCascadeLayerOrder>();
         if (layerOrder is not null)
         {
             layerOrders[(CssOrigin.Author, null)] = layerOrder;
@@ -212,7 +212,7 @@ internal sealed class CssCascadeRuleIndex
         void Walk(
             IReadOnlyList<CssRule> rules,
             CssOrigin origin,
-            DomShadowRoot? tree,
+            DomNode? tree,
             List<CssAtRule>? containerConditions,
             int layerIndex)
         {

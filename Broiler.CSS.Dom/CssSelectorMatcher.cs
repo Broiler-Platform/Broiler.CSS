@@ -72,22 +72,22 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
     /// <summary>What a selector is matched against, apart from the element.</summary>
     /// <param name="Scope">The element <c>:scope</c> matches, or null.</param>
     /// <param name="Tree">
-    /// The shadow tree whose style sheet the selector is in, or null when it is in none, or in one nobody
-    /// told the engine about.
+    /// The root of the tree whose style sheet the selector is in, or null when it is in none, or in one that
+    /// came without its tree.
     /// </param>
-    private readonly record struct Context(DomElement? Scope, DomShadowRoot? Tree = null)
+    private readonly record struct Context(DomElement? Scope, DomNode? Tree = null)
     {
         /// <summary>Whether <paramref name="element"/> is the host of <see cref="Tree"/>, which that tree sees in its own way.</summary>
-        public bool IsHost(DomElement element) => Tree is not null && ReferenceEquals(element, Tree.Host);
+        public bool IsHost(DomElement element) => Tree is DomShadowRoot tree && ReferenceEquals(element, tree.Host);
 
         /// <summary>
         /// The next element up from <paramref name="element"/>. For a sheet of a shadow tree that is the host,
         /// from the top of the tree, and nothing from there.
         /// </summary>
         public DomElement? ParentOf(DomElement element) =>
-            Tree is null ? element.ParentElement
+            Tree is not DomShadowRoot tree ? element.ParentElement
             : IsHost(element) ? null
-            : element.ParentElement ?? (ReferenceEquals(element.ParentNode, Tree) ? Tree.Host : null);
+            : element.ParentElement ?? (ReferenceEquals(element.ParentNode, tree) ? tree.Host : null);
     }
 
     private bool MatchesText(DomElement element, string selector, Context context) =>
@@ -567,16 +567,13 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
     /// </summary>
     private bool MatchesAround(DomElement host, string selector)
     {
-        for (DomElement? element = host; element is not null; element = Around(element))
+        for (DomElement? element = host; element is not null; element = CssTreeContexts.ParentInFlatTree(element))
         {
             if (MatchesText(element, selector, default))
                 return true;
         }
 
         return false;
-
-        static DomElement? Around(DomElement element) =>
-            DomSlotting.FindAssignedSlot(element) ?? element.ParentElement ?? (element.ParentNode as DomShadowRoot)?.Host;
     }
 
     private bool MatchesPseudoClasses(DomElement element, PseudoClass[] pseudos, Context context)
@@ -839,7 +836,7 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
         return false;
     }
 
-    private bool MatchesHas(DomElement element, string selectorList, DomShadowRoot? tree)
+    private bool MatchesHas(DomElement element, string selectorList, DomNode? tree)
     {
         var context = new Context(element, tree);
         foreach (var selector in SplitList(selectorList))
@@ -1788,8 +1785,8 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
     {
         private SelectorPart[]? _parts;
 
-        /// <param name="tree">The shadow tree whose style sheet the selector is in, if any.</param>
-        internal bool Matches(CssSelectorMatcher matcher, DomElement element, DomShadowRoot? tree) => matcher.MatchesParts(
+        /// <param name="tree">The root of the tree whose style sheet the selector is in, if it is known.</param>
+        internal bool Matches(CssSelectorMatcher matcher, DomElement element, DomNode? tree) => matcher.MatchesParts(
             element, _parts ??= SplitParts(CssSyntax.TrimPreservingEscapes(selector)), new Context(Scope: null, tree));
     }
 

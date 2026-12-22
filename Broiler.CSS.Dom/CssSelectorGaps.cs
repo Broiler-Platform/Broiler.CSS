@@ -88,8 +88,8 @@ public sealed partial class CssSelectorMatcher
     /// namespace prefix, the column combinator) are not.
     /// </para>
     /// <para>
-    /// <c>:host</c> and <c>:host-context()</c> are a guess only in a sheet the engine was given without the shadow
-    /// tree it belongs to (<see cref="CssStyleEngine.AddStyleSheet(CssStyleSheet, DomShadowRoot)"/>). The text
+    /// <c>:host</c> and <c>:host-context()</c> are a guess only in a sheet the engine was given without the
+    /// tree it belongs to (<see cref="CssStyleEngine.AddStyleSheet(CssStyleSheet, DomNode)"/>). The text
     /// does not tell, so they are reported.
     /// </para>
     /// </remarks>
