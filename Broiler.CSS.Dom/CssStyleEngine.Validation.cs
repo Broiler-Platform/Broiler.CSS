@@ -170,7 +170,7 @@ public sealed partial class CssStyleEngine
             case "vertical-align":
                 return v is "baseline" or "sub" or "super" or "text-top"
                     or "text-bottom" or "middle" or "top" or "bottom"
-                    || IsLengthOrPercentage(v);
+                    || CssLengthParser.IsValidLength(v);
 
             case "box-sizing":
                 return v is "content-box" or "border-box";
@@ -315,7 +315,7 @@ public sealed partial class CssStyleEngine
                         or "repeat" or "repeat-x" or "repeat-y" or "no-repeat" or "space" or "round"
                         or "left" or "right" or "top" or "bottom" or "center"
                         or "inherit" or "auto" or "cover" or "contain"
-                    || IsLengthOrPercentage(lower))
+                    || CssLengthParser.IsValidLength(lower))
                 {
                     continue;
                 }
@@ -440,20 +440,7 @@ public sealed partial class CssStyleEngine
             or "solid" or "double" or "groove" or "ridge"
             or "inset" or "outset";
 
-    // ---- Length parsing ----------------------------------------------------
-
-    private static bool IsLengthOrPercentage(string v)
-    {
-        if (string.IsNullOrWhiteSpace(v))
-            return false;
-
-        v = v.Trim();
-        if (v == "0")
-            return true;
-        if (v.EndsWith('%'))
-            return double.TryParse(v[..^1], NumberStyles.Float, CultureInfo.InvariantCulture, out _);
-        return !double.IsNaN(CssLengthParser.ParseToPixels(v));
-    }
+    // ---- Lengths -----------------------------------------------------------
 
     // Properties whose grammar takes a <length-percentage> (optionally alongside
     // keywords such as auto/none), where a min()/max()/clamp() argument may never

@@ -224,8 +224,7 @@ public static class CssLengthParser
     /// or a number by itself.
     /// </summary>
     public static bool IsValidLength(string value) =>
-        TryEvaluate(value, defaultUnit: null,
-            new ElementBases(100, CssMetrics.DefaultFontSizePx, DefaultLineHeightPx, DefaultLineHeightPx), out _);
+        CssCalculation<AnyLength>.TryEvaluate(value, default, out var result) && IsLength(value, result);
 
     public static double ParseNumber(string number, double hundredPercent)
     {
@@ -263,24 +262,32 @@ public static class CssLengthParser
         var bases = new ElementBases(hundredPercent, emFactor,
             lineHeightFactor ?? (emFactor * CssMetrics.NormalLineHeightFactor),
             rootLineHeightFactor ?? DefaultLineHeightPx, fontAdjust, returnPoints);
-        return TryEvaluate(length, defaultUnit, bases, out var pixels) ? pixels : 0;
+        if (!CssCalculation<ElementBases>.TryEvaluate(length, bases, out var result) || !IsLength(length, result))
+            return 0;
+
+        // A number by itself is in the default unit, or in pixels without one.
+        if (!result.IsNumber || string.IsNullOrEmpty(defaultUnit))
+            return result.Value;
+
+        return bases.TryResolve(result.Value, defaultUnit, out var pixels) ? pixels : 0;
     }
 
     /// <summary>
-    /// Evaluates <paramref name="length"/> on an element. A number by itself is a length in
-    /// <paramref name="defaultUnit"/>, or in pixels without one, as an HTML attribute gives it. A
-    /// math function that comes out as a number is not: browsers drop <c>width: calc(2 * 30)</c>.
+    /// Whether what <paramref name="text"/> comes out as is a length. A number by itself is one, as an
+    /// HTML attribute gives it. A math function that comes out as a number is not: browsers drop
+    /// <c>width: calc(2 * 30)</c>.
     /// </summary>
-    private static bool TryEvaluate(string length, string? defaultUnit, ElementBases bases, out double pixels)
-    {
-        pixels = 0;
-        if (!CssCalculation<ElementBases>.TryEvaluate(length, bases, out var result))
-            return false;
+    private static bool IsLength(string text, CssCalculationResult result) =>
+        !result.IsNumber || TryParseCssNumber(text, out _);
 
-        pixels = result.Value;
-        return !result.IsNumber
-            || (TryParseCssNumber(length, out _)
-                && (string.IsNullOrEmpty(defaultUnit) || bases.TryResolve(result.Value, defaultUnit, out pixels)));
+    /// <summary>What a unit stands for when that does not matter, but only whether there is such a unit.</summary>
+    private readonly struct AnyLength : ICssUnits
+    {
+        public bool TryResolve(double number, ReadOnlySpan<char> written, out double value)
+        {
+            value = number;
+            return CanonicalUnit(written) is not null;
+        }
     }
 
     /// <summary>

@@ -65,6 +65,10 @@ public sealed class CssDeclarationValidatorTests
     [InlineData("color", "currentcolor", true)]
     [InlineData("color", "Canvas", true)]
     [InlineData("color", "#0f08", true)]
+    // A length can have a viewport unit or be calculated from percentages, but not from numbers.
+    [InlineData("vertical-align", "1vw", true)]
+    [InlineData("vertical-align", "calc(50% - 2px)", true)]
+    [InlineData("vertical-align", "calc(2 * 3)", false)]
     // CSS Values 4 calc-type-checking: a bare <number> (unitless, incl. 0) is a
     // type error as a top-level min()/max()/clamp() argument in a length context,
     // so the declaration is dropped (WPT css-values/max-unitless-zero-invalid).
