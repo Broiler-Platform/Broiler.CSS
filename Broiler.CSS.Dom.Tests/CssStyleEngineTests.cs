@@ -1398,6 +1398,61 @@ public sealed class CssStyleEngineTests
         Assert.Equal("green", engine.GetComputedStyle(link).GetPropertyValue("color"));
     }
 
+    // What comes after the broken rule or declaration applies, and that itself does not, on any level.
+    [Theory]
+    [InlineData(".b) { color: blue } .b { color: red; width: 5px }", "red")]
+    [InlineData(".b { color: red } .x] { top: 0 } .b { color: lime; width: 5px }", "lime")]
+    [InlineData(".b { width: 5px; width: a); color: red } .c { margin: 0 }", "red")]
+    public void What_Comes_After_A_Stray_Closer_Applies(string rules, string color)
+    {
+        var (_, _, body) = NewDocument();
+        var paragraph = body.OwnerDocument.CreateElement("p");
+        paragraph.ClassName = "b";
+        body.AppendChild(paragraph);
+
+        foreach (var around in new[] { "#", "@media screen { # }", "body { # }", "body { @media screen { # } }" })
+        {
+            var style = EngineWith(around.Replace("#", rules)).GetComputedStyle(paragraph);
+
+            Assert.Equal(color, style.GetPropertyValue("color"));
+            Assert.Equal("5px", style.GetPropertyValue("width"));
+        }
+    }
+
+    [Theory]
+    [InlineData("color: green; color: blue) ; width: 5px")]
+    // At the end it hides nothing, but the declaration with it counted.
+    [InlineData("width: 5px; color: green; color: rgb(0, 0, 255}")]
+    [InlineData("color: green; width: var(--w, 5px); --w: calc(9px}")]
+    public void A_Stray_Closer_In_A_Style_Attribute_Spoils_Only_Its_Own_Declaration(string declarations)
+    {
+        var (_, _, body) = NewDocument();
+        body.SetAttribute("style", declarations);
+
+        var style = new CssStyleEngine().GetComputedStyle(body);
+
+        Assert.Equal("green", style.GetPropertyValue("color"));
+        Assert.Equal("5px", style.GetPropertyValue("width"));
+    }
+
+    // Nothing closes the function, so the brace of the rule is in it. That is invalid, and what the declaration was
+    // to replace counts: the one before it, or the fallback for a custom property.
+    [Theory]
+    [InlineData("width: 5px; color: green; color: rgb(0, 0, 255")]
+    [InlineData("color: green; width: var(--w, 5px); --w: calc(9px")]
+    public void A_Declaration_With_The_Brace_Of_Its_Rule_In_It_Does_Not_Apply(string declarations)
+    {
+        var (_, _, body) = NewDocument();
+
+        foreach (var css in new[] { $"body {{ {declarations} }}", $"@media screen {{ body {{ {declarations} }} }}" })
+        {
+            var style = EngineWith(css).GetComputedStyle(body);
+
+            Assert.Equal("green", style.GetPropertyValue("color"));
+            Assert.Equal("5px", style.GetPropertyValue("width"));
+        }
+    }
+
     // HTML's comment marks are passed over between the rules of a sheet, where old pages have them. Anywhere else
     // they make the rule they are in invalid.
     [Theory]

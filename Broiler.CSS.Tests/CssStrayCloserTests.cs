@@ -69,13 +69,13 @@ public sealed class CssStrayCloserTests
             OneLine(CssSerializer.Serialize(new CssParser().ParseStyleSheet($"a {{ {block} }} p {{ left: 1px }}"))));
     }
 
-    // An open function takes in the brace of its rule and the rules after it. If there is only that brace, the
-    // value stays as it is written, see CssStyleEngineCalculationTests.
+    // An open function takes in the brace of its rule, and the rules after it if there are any.
     [Theory]
     [InlineData("a { top: 1px; width: calc(1px } p { left: 1px }", "a { top: 1px; }")]
     [InlineData("a { top: 1px; width: calc(1px } p { left: 1px } }", "a { top: 1px; }")]
-    [InlineData("@media all { a { top: 1px; width: calc(1px } }", "@media all { a { top: 1px; width: calc(1px } }; } }")]
-    public void The_Brace_Of_The_Rule_In_An_Open_Function_Counts_If_More_Follows(string css, string expected) =>
+    [InlineData("a { top: 1px; width: calc(1px }", "a { top: 1px; }")]
+    [InlineData("@media all { a { top: 1px; width: calc(1px } }", "@media all { a { top: 1px; } }")]
+    public void The_Brace_Of_The_Rule_Is_One_In_An_Open_Function(string css, string expected) =>
         Assert.Equal(expected, OneLine(CssSerializer.Serialize(new CssParser().ParseStyleSheet(css))));
 
     // In a style rule this brace would close the block.
@@ -197,6 +197,7 @@ public sealed class CssStrayCloserTests
     [InlineData("p { top: 1px } a) { width: 1px", "p { top: 1px; }")]
     [InlineData("p { top: 1px } @layer a), b", "p { top: 1px; }")]
     [InlineData("p { top: 1px } @layer a) { a { width: 1px }", "p { top: 1px; }")]
+    [InlineData("p { top: 1px } @layer a( }", "p { top: 1px; }")]
     public void One_In_The_Last_Declaration_Or_Rule_Leaves_What_Is_Before(string css, string expected)
     {
         var sheet = new CssParser().ParseStyleSheet(css);

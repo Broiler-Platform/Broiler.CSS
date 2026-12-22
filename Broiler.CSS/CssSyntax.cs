@@ -188,7 +188,8 @@ public static class CssSyntax
     /// </summary>
     /// <remarks>
     /// No declaration is valid with one, not even that of a custom property, whose value may be nearly anything
-    /// else (CSS Syntax 3 §8.2, <c>&lt;declaration-value&gt;</c>).
+    /// else (CSS Syntax 3 §8.2, <c>&lt;declaration-value&gt;</c>). The brace of a rule is one too where a function in
+    /// front of it is left open, as in <c>a { width: calc(1px }</c>, and takes it in.
     /// </remarks>
     internal static bool HasStrayCloser(string text)
     {
@@ -223,12 +224,9 @@ public static class CssSyntax
                 case '[': closers.Push(']'); break;
                 case '(': closers.Push(')'); index = SkipUrlAddress(text, index); break;
                 case '}' or ']' or ')':
-                    if (closers.TryPop(out var closer) && closer == character)
-                        break;
-
-                    // A bracket that is left open goes on to the end of the sheet. If nothing is there but the
-                    // braces of the rules around it, it is the open bracket that is wrong, and no brace is stray.
-                    return closer == '\0' || !text.AsSpan(index).Trim("} \t\r\n\f").IsEmpty;
+                    if (!closers.TryPop(out var closer) || closer != character)
+                        return true;
+                    break;
             }
         }
         return false;

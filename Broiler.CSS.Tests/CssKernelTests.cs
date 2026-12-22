@@ -397,7 +397,7 @@ public sealed class CssKernelTests
     [InlineData("a { width: 1px !important /* c", "a { width: 1px !important; }")]
     // Invalid, and still so: the brace is in the function, and a newline does not go in a string. Nor does a
     // space go in a url, whose `/*` opens no comment. Closed at that, it was a valid one for something else.
-    [InlineData("a { width: calc(1px }", "a { width: calc(1px }; }")]
+    [InlineData("a { width: calc(1px }", "a { }")]
     [InlineData("a { content: \"x\n", "a { content: \"x; }")]
     [InlineData("a { cursor: url(http://x.test/a/*b.cur; }", "a { cursor: url(http://x.test/a; }")]
     public void The_End_Of_The_Sheet_Closes_What_Is_Open_In_A_Value(string css, string expected)
@@ -419,6 +419,7 @@ public sealed class CssKernelTests
     [InlineData("a { --p: f(1", "f(1")]
     [InlineData("a { --p: \"x", "\"x")]
     [InlineData("a { --p: f(1 !important", "f(1 !important")]
+    [InlineData("a { --p: f(\"}\" \\}", "f(\"}\" \\}")]
     public void A_Custom_Property_Keeps_Its_Text_Open(string css, string expected)
     {
         var rule = Assert.IsType<CssStyleRule>(Assert.Single(new CssParser().ParseStyleSheet(css).Rules));
@@ -436,6 +437,35 @@ public sealed class CssKernelTests
         var property = Assert.IsType<CssAtRule>(Assert.Single(sheet.Rules));
         Assert.Equal("f(1", property.Declarations!.GetPropertyValue("initial-value"));
     }
+
+    /// <summary>
+    /// What is left open takes in the braces of the rules around it. They close nothing in there, which is invalid
+    /// in any property, also in a custom one (CSS Variables 1 §2). They were kept in the value.
+    /// </summary>
+    [Theory]
+    [InlineData("a { opacity: 0; opacity: calc(1 / 2 }", "a { opacity: 0; }")]
+    [InlineData("@media all { a { color: red; color: rgb(1, 2, 3 } }", "@media all { a { color: red; } }")]
+    [InlineData("a { @media all { top: 1px; top: max(2px, (3px) } }", "a { } @media all { a { top: 1px; } }")]
+    [InlineData("@font-face { font-family: A; src: url(\"a.woff2\" }", "@font-face { font-family: A; }")]
+    [InlineData("a { width: 1px; --p: calc(1px }", "a { width: 1px; }")]
+    [InlineData("a { --p: 1; --p: [(b) }", "a { --p: 1; }")]
+    [InlineData("a { b { width: 1px; --p: (c; d } }", "a { } a b { width: 1px; }")]
+    [InlineData("@media all { a { width: 1px; \\--p: url(\"b\" } }", "@media all { a { width: 1px; } }")]
+    public void A_Declaration_With_The_Brace_Of_Its_Rule_In_It_Is_Dropped(string css, string expected)
+    {
+        var sheet = new CssParser().ParseStyleSheet(css);
+
+        Assert.Equal(expected, OneLine(sheet));
+        Assert.Contains("CSS2001", sheet.Diagnostics.Select(static diagnostic => diagnostic.Code));
+    }
+
+    // No rule is around a style attribute, but a brace at its end closes nothing either.
+    [Theory]
+    [InlineData("width: 1px; width: calc(2px}", "width: 1px;")]
+    [InlineData("width: 1px; --p: (a}", "width: 1px;")]
+    [InlineData("--p: 1; --p: [a }} ", "--p: 1;")]
+    public void So_Is_One_With_A_Brace_At_The_End_Of_A_Style_Attribute(string block, string expected) =>
+        Assert.Equal(expected, OneLine(CssSerializer.Serialize(new CssParser().ParseDeclarations(block))));
 
     // What is closed at the end takes no room in the source.
     [Theory]
@@ -1169,6 +1199,47 @@ public sealed class CssKernelTests
         Assert.Empty(sheet.Diagnostics);
         Assert.Equal(3, sheet.Rules.Count);
     }
+
+    /// <summary>
+    /// A <c>)</c> or <c>]</c> that closes nothing makes the selectors or the declaration it is in invalid, and what
+    /// comes after that is read as ever, on any level. The brackets were counted, and with one closer too many no
+    /// <c>{</c> and no <c>;</c> was found any more. <see cref="CssStrayCloserTests"/> has the details.
+    /// </summary>
+    [Theory]
+    [InlineData(".b) { color: blue } .b { color: red }", "^.b { color: red; }", "CSS1001", ".b) { color: blue }")]
+    [InlineData(
+        ".b { color: red } .x] { top: 0 } .b { color: lime }",
+        "^.b { color: red; } ^.b { color: lime; }", "CSS1001", ".x] { top: 0 }")]
+    [InlineData(
+        ".b { width: a); color: red } .c { margin: 0 }",
+        "^.b { color: red; } ^.c { margin: 0; }", "CSS2001", "width: a)")]
+    public void A_Closer_Too_Many_Spoils_Only_What_It_Is_In(string rules, string expected, string code, string faulty)
+    {
+        foreach (var (around, expectedAround, parent) in new[]
+        {
+            ("#", "#", ""),
+            ("@media all { # }", "@media all { # }", ""),
+            (".a { # }", ".a { } #", ".a "),
+            (".a { @media all { # } }", ".a { } @media all { # }", ".a "),
+        })
+        {
+            var source = around.Replace("#", rules);
+            var sheet = new CssParser().ParseStyleSheet(source);
+
+            Assert.Equal(expectedAround.Replace("#", expected.Replace("^", parent)), OneLine(sheet));
+            var diagnostic = Assert.Single(sheet.Diagnostics);
+            Assert.Equal(code, diagnostic.Code);
+            Assert.Equal(faulty, source.Substring(diagnostic.Range.Start, diagnostic.Range.Length));
+        }
+    }
+
+    [Theory]
+    [InlineData("color: green; color: blue) ; width: 5px", "color: green; width: 5px;")]
+    // The ) closes nothing in the [, and not the ( in front of that either. So the first ; is in the parentheses.
+    [InlineData("color: green; --p: ( [ ) ] ; ) ; width: 5px", "color: green; width: 5px;")]
+    [InlineData("color: green; --p: ( [ ) ] ; width: 5px", "color: green;")]
+    public void So_Does_One_In_A_Style_Attribute(string block, string expected) =>
+        Assert.Equal(expected, OneLine(CssSerializer.Serialize(new CssParser().ParseDeclarations(block))));
 
     /// <summary>
     /// Old pages have <c>&lt;!--</c> and <c>--&gt;</c> around the content of a <c>&lt;style&gt;</c>, to hide it from
