@@ -143,7 +143,7 @@ public sealed partial class CssStyleEngine
 
         for (var ancestor = start; ancestor is not null; ancestor = ancestor.ParentElement)
         {
-            var declared = GetCascadedDeclarationMap(ancestor, null, includeInlineStyle: true);
+            var declared = GetCascadedDeclarationMap(ancestor, null, includeInlineStyle: true).Values;
             if (ContainerNameMatches(declared.GetValueOrDefault("container-name"), name))
                 return ancestor;
         }
@@ -225,7 +225,7 @@ public sealed partial class CssStyleEngine
         var start = pseudoElement is not null ? element : element.ParentElement;
         for (var ancestor = start; ancestor is not null; ancestor = ancestor.ParentElement)
         {
-            var declared = GetCascadedDeclarationMap(ancestor, null, includeInlineStyle: true);
+            var declared = GetCascadedDeclarationMap(ancestor, null, includeInlineStyle: true).Values;
             var type = (declared.GetValueOrDefault("container-type") ?? "normal").Trim().ToLowerInvariant();
             var hasBlockAxis = type == "size";
             if (!hasBlockAxis && (needsBlockAxis || type != "inline-size"))

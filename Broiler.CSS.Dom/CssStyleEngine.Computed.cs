@@ -172,7 +172,7 @@ public sealed partial class CssStyleEngine
         for (var index = chain.Count - 1; index >= 0; index--)
         {
             Interlocked.Increment(ref _customPropertyResolutionCount);
-            var declared = GetCascadedDeclarationMap(chain[index], pseudoElement: null, includeInlineStyle: true);
+            var declared = GetCascadedDeclarationMap(chain[index], pseudoElement: null, includeInlineStyle: true).Values;
             resolved = ResolveCustomProperties(declared, resolved, registrations);
             StoreIfCurrent(_customPropertyCache, (chain[index], mode), resolved, generation);
         }
