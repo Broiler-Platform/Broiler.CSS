@@ -144,7 +144,7 @@ public class CascadeInvalidationSetTests
     // ...and these the same for every element: the matcher guesses that the first two match and
     // knows that the others do not. Nearly every real sheet has a vendor's pseudo-class in it, so
     // giving up the whole set over one would leave nothing to elide.
-    [InlineData("input:-webkit-autofill, x-tabs:defined, button:-moz-focusring, p:bogus{color:red}")]
+    [InlineData("p:-webkit-whatever, x-tabs:defined, input:-webkit-autofill, button:-moz-focusring, p:bogus{color:red}")]
     public void A_pseudo_class_no_attribute_decides_files_nothing(string css)
     {
         var set = Set(css);

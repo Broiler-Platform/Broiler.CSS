@@ -33,7 +33,7 @@ public sealed class CssSelectorGapTests
     public void A_Modeled_Selector_Has_No_Gaps(string selector) => Assert.Empty(Gaps(selector));
 
     [Theory]
-    [InlineData("input:-webkit-autofill", "Guessed :-webkit-autofill")]
+    [InlineData("p:-webkit-whatever", "Guessed :-webkit-whatever")]
     [InlineData("x-tabs:not(:defined)", "Guessed :defined")]
     [InlineData(":host(.dark) p", "Guessed :host(.dark)")]
     [InlineData(":host(::before)", "Invalid :host(::before)")]
@@ -55,6 +55,8 @@ public sealed class CssSelectorGapTests
     [InlineData("input:user-invalid", "Interactive :user-invalid")]
     [InlineData("video:fullscreen", "Interactive :fullscreen")]
     [InlineData("video:-webkit-full-screen", "Interactive :-webkit-full-screen")]
+    [InlineData("input:autofill", "Interactive :autofill")]
+    [InlineData("input:-webkit-autofill ~ label", "Interactive :-webkit-autofill")]
     [InlineData("section:target-within", "NotModeled :target-within")]
     [InlineData("a:not(:active-view-transition)", "NotModeled :active-view-transition")]
     [InlineData("video:playing", "NotModeled :playing")]
@@ -106,8 +108,8 @@ public sealed class CssSelectorGapTests
     public void Every_Selector_Of_A_List_Is_Reported()
     {
         Assert.Equal(
-            ["Invalid :-moz-focusring", "Guessed :-webkit-autofill"],
-            Gaps("button:-moz-focusring,\n[type=\"button\"]:-webkit-autofill"));
+            ["Invalid :-moz-focusring", "Guessed :defined"],
+            Gaps("button:-moz-focusring,\n[type=\"button\"]:defined"));
     }
 
     [Theory]
@@ -133,7 +135,7 @@ public sealed class CssSelectorGapTests
         var matcher = new CssSelectorMatcher();
 
         var names = CssSelectorMatcher.RecognizedPseudoClassNames
-            .Concat(["-webkit-any", "matches", "any", "-moz-any", "-moz-focusring", "-ms-input-placeholder", "-webkit-autofill", "bogus"])
+            .Concat(["-webkit-any", "matches", "any", "-moz-any", "-moz-focusring", "-ms-input-placeholder", "-webkit-whatever", "bogus"])
             .Distinct()
             .ToArray();
         Assert.Contains("defined", names);

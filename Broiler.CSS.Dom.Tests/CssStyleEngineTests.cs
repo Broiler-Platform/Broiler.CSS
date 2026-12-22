@@ -2282,6 +2282,30 @@ public sealed class CssStyleEngineTests
         Assert.DoesNotContain(property, EngineWith(css).GetCascadedStyle(button).Keys);
     }
 
+    // Nothing fills a form in here, so no field is autofilled, in the older spelling as in the standard one. The
+    // older was guessed to match, and Bootstrap has `.form-control:-webkit-autofill ~ label`: the label of every
+    // empty floating-label field was drawn small and at the top, as if the field were filled in.
+    [Theory]
+    [InlineData("input:-webkit-autofill", null)]
+    [InlineData("input:-webkit-autofill ~ label", null)]
+    [InlineData("input:not(:-webkit-autofill)", "input")]
+    [InlineData("input:autofill", null)]
+    [InlineData("input:autofill ~ label", null)]
+    [InlineData("input:not(:autofill)", "input")]
+    public void No_Field_Is_Autofilled_In_Either_Spelling(string selector, string? styled)
+    {
+        var (document, _, body) = NewDocument();
+        var input = document.CreateElement("input");
+        var label = document.CreateElement("label");
+        body.AppendChild(input);
+        body.AppendChild(label);
+
+        var engine = EngineWith(selector + " { color: green; }");
+
+        Assert.Equal(styled == "input", engine.GetCascadedStyle(input).ContainsKey("color"));
+        Assert.Equal(styled == "label", engine.GetCascadedStyle(label).ContainsKey("color"));
+    }
+
     // The selector's own pseudo-element does, and its rule still leaves the element alone.
     [Theory]
     [InlineData("a::before")]

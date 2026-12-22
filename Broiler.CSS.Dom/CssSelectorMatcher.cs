@@ -702,8 +702,10 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
                     && HasConstraintViolation(element),
                 // An empty field showing its placeholder.
                 "placeholder-shown" => IsPlaceholderShown(element),
-                // Nothing here fills a form in for the user, so nothing is autofilled.
-                "autofill" => false,
+                // Nothing here fills a form in for the user, so nothing is autofilled. The older spelling
+                // used to fall through to the lenient default and match every element, so Bootstrap's
+                // `.form-control:-webkit-autofill ~ label` shrank the label of every empty field.
+                "autofill" or "-webkit-autofill" => false,
                 // A recognized-but-unmodeled pseudo-class (:defined, and :host in a sheet that came
                 // without its shadow tree) stays lenient — matching as it did before — so this is a
                 // strict narrowing.
@@ -777,8 +779,8 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
             or "empty" or "root" or "scope" or "not" or "is" or "where" or "-webkit-any" or "has" => [],
         // Every video and audio element, as nothing plays here.
         "paused" => [],
-        // Never matches, as nothing fills a form in; and the four that are pseudo-elements.
-        "autofill" or "before" or "after" or "first-line" or "first-letter" => [],
+        // Never matches in either spelling, as nothing fills a form in; and the four that are pseudo-elements.
+        "autofill" or "-webkit-autofill" or "before" or "after" or "first-line" or "first-letter" => [],
         // A guess matches every element and an invalid or unmodeled name none, whatever their attributes.
         _ when ClassifyPseudoClass(name)
             is CssSelectorGapKind.Guessed or CssSelectorGapKind.Invalid or CssSelectorGapKind.NotModeled => [],
@@ -1731,7 +1733,7 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
         "enabled", "disabled", "read-only", "read-write", "placeholder-shown",
         "default", "checked", "indeterminate", "valid", "invalid",
         "in-range", "out-of-range", "required", "optional",
-        "user-valid", "user-invalid", "autofill",
+        "user-valid", "user-invalid", "autofill", "-webkit-autofill",
         // Tree / element identity
         "defined", "host", "host-context",
         // Display / media / top-layer
