@@ -41,6 +41,7 @@ public sealed class CssSelectorGapTests
     [InlineData(":host(::before)", "Invalid :host(::before)")]
     [InlineData(":host(:before)", "Invalid :host(:before)")]
     [InlineData(":host(.a, .b)", "Invalid :host(.a, .b)")]
+    [InlineData(":host(.a,)", "Invalid :host(.a,)")]
     [InlineData("::slotted(p:defined)", "Guessed :defined")]
     [InlineData("slot:defined::slotted(p)", "Guessed :defined")]
     [InlineData("::slotted(p b)", "UnstyledPseudoElement ::slotted(p b)")]

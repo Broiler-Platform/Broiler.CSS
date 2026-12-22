@@ -1441,6 +1441,33 @@ public sealed class CssStyleEngineTests
         Assert.Equal("green", engine.GetComputedStyle(link).GetPropertyValue("color"));
     }
 
+    // A selector that is missing beside a comma makes the list invalid and the rule with it. The rule was for what
+    // the other selectors match. An :is() and a :where() do without it.
+    [Theory]
+    [InlineData("a, { opacity: 0 }", false)]
+    [InlineData(", a { opacity: 0 }", false)]
+    [InlineData("a,, p { opacity: 0 }", false)]
+    [InlineData("a, /* p */ { opacity: 0 }", false)]
+    [InlineData("body, { a { opacity: 0 } }", false)]
+    [InlineData("body { a, { opacity: 0 } }", false)]
+    [InlineData("@media screen { a, { opacity: 0 } }", false)]
+    [InlineData("a:not(p,) { opacity: 0 }", false)]
+    [InlineData("a:is(a,) { opacity: 0 }", true)]
+    [InlineData("a\\,, a { opacity: 0 }", true)]
+    // A no-break space is no white space in CSS, but the name of an element.
+    [InlineData("a,\u00a0{ opacity: 0 }", true)]
+    public void A_Rule_With_A_Selector_Missing_In_Its_List_Styles_Nothing(string css, bool applies)
+    {
+        var (_, _, body) = NewDocument();
+        var link = body.OwnerDocument.CreateElement("a");
+        body.AppendChild(link);
+
+        var engine = EngineWith(css + " a { color: green }");
+
+        Assert.Equal(applies, engine.GetComputedStyle(link).GetPropertyValue("opacity") == "0");
+        Assert.Equal("green", engine.GetComputedStyle(link).GetPropertyValue("color"));
+    }
+
     [Theory]
     [InlineData("print), screen", true)]
     [InlineData("print, not screen], screen", true)]
