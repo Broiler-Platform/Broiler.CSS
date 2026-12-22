@@ -124,6 +124,43 @@ public sealed class CssKernelTests
     }
 
     /// <summary>
+    /// <c>::slotted()</c> weighs what a pseudo-element does and <c>:host()</c> what a pseudo-class does, and
+    /// both what their argument does as well (CSS Scoping 1 §3.2).
+    /// </summary>
+    [Theory]
+    [InlineData("::slotted(p)", 0, 0, 2)]
+    [InlineData("::slotted(*)", 0, 0, 1)]
+    [InlineData("slot.wide::slotted(p.note#x)", 1, 2, 3)]
+    [InlineData("::slotted(:is(p, #x))::before", 1, 0, 2)]
+    [InlineData(":host", 0, 1, 0)]
+    [InlineData(":host(.wide)", 0, 2, 0)]
+    [InlineData(":host(x-tabs#x) ::slotted(p)", 1, 1, 3)]
+    [InlineData(":host-context(.dark)", 0, 2, 0)]
+    [InlineData("::part(label)", 0, 0, 1)]
+    public void Slotted_And_Host_Add_The_Weight_Of_Their_Argument(string selector, int ids, int classes, int types) =>
+        Assert.Equal(new CssSpecificity(ids, classes, types), CssSelectorParser.CalculateSpecificity(selector));
+
+    /// <summary>
+    /// The rule index files <c>slot.wide::slotted(p)</c> for the p elements it is for, and not for the slot.
+    /// </summary>
+    [Theory]
+    [InlineData("::slotted(p)", CssSelectorKeyKind.Type, "p")]
+    [InlineData("slot.wide::slotted(p)", CssSelectorKeyKind.Type, "p")]
+    [InlineData("#bar > slot.wide::SLOTTED( p.note )::before", CssSelectorKeyKind.Class, "note")]
+    [InlineData("::slotted([slot=tab]#x)", CssSelectorKeyKind.Id, "x")]
+    [InlineData("::slotted(*)", CssSelectorKeyKind.Universal, "")]
+    [InlineData("slot::slotted(p, b)", CssSelectorKeyKind.Universal, "")]
+    [InlineData(":host(.wide)", CssSelectorKeyKind.Universal, "")]
+    [InlineData("x-button::part(label)", CssSelectorKeyKind.Type, "x-button")]
+    public void A_Slotted_Rule_Is_Keyed_On_What_Is_In_The_Slot(string selector, CssSelectorKeyKind kind, string name)
+    {
+        var key = CssSelectorParser.GetKey(selector);
+
+        Assert.Equal(kind, key.Kind);
+        Assert.Equal(name, key.Name ?? string.Empty);
+    }
+
+    /// <summary>
     /// <c>:is()</c> drops a selector that names a pseudo-element, in either spelling, and what it drops has
     /// no weight. Two colons in a value and an escaped colon in a name do not name one, and one that follows
     /// the <c>:is()</c> weighs what a type selector does.
@@ -247,6 +284,87 @@ public sealed class CssKernelTests
         Assert.Contains(sheet.Diagnostics, static diagnostic => diagnostic.Code == "CSS1002");
         Assert.Equal(2, sheet.Rules.Count);
     }
+
+    /// <summary>
+    /// The end of the sheet closes every block that is still open: a parse error, but the content counts
+    /// (CSS Syntax 3, "consume a simple block"). Each open block used to lose its last character, as if that
+    /// were the missing brace: <c>order: 12</c> came out as 1 and, two blocks deep, <c>100px</c> as 100.
+    /// </summary>
+    [Theory]
+    [InlineData("a { order: 12", "order: 12;")]
+    [InlineData("a { order: 1", "order: 1;")]
+    [InlineData("a { content: \"x\"", "content: \"x\";")]
+    [InlineData("a { color: red !important", "color: red !important;")]
+    [InlineData("a { { order: 1; } order: 12", "order: 12;")] // behind a block without a selector
+    public void Unclosed_Style_Rule_Keeps_Its_Last_Character(string css, string expected)
+    {
+        var sheet = new CssParser().ParseStyleSheet(css);
+
+        var rule = Assert.IsType<CssStyleRule>(Assert.Single(sheet.Rules));
+        Assert.Equal(expected, CssSerializer.Serialize(rule.Declarations).TrimEnd());
+        Assert.Equal(new CssSourceRange(0, css.Length), rule.Range);
+        Assert.Equal([("CSS1002", rule.Range)], CodesAndRanges(sheet));
+    }
+
+    [Fact]
+    public void Unclosed_Nested_Style_Rule_Keeps_Its_Last_Character()
+    {
+        const string css = ".a { .b { width: 100px";
+        var sheet = new CssParser().ParseStyleSheet(css);
+
+        Assert.Equal(2, sheet.Rules.Count);
+        var outer = Assert.IsType<CssStyleRule>(sheet.Rules[0]);
+        var inner = Assert.IsType<CssStyleRule>(sheet.Rules[1]);
+        Assert.Equal("100px", inner.Declarations.GetPropertyValue("width"));
+        Assert.Equal(new CssSourceRange(0, css.Length), outer.Range);
+        Assert.Equal(new CssSourceRange(5, css.Length - 5), inner.Range);
+        Assert.Equal([("CSS1002", outer.Range), ("CSS1002", inner.Range)], CodesAndRanges(sheet));
+    }
+
+    // What the outer block lost here was the brace of the inner one. That one is closed, but was reported
+    // as unterminated and lost its own last character as well.
+    [Fact]
+    public void Closed_Rule_In_An_Unclosed_One_Keeps_Its_Brace()
+    {
+        const string css = ".a { .b { width: 100px}";
+        var sheet = new CssParser().ParseStyleSheet(css);
+
+        Assert.Equal(2, sheet.Rules.Count);
+        var inner = Assert.IsType<CssStyleRule>(sheet.Rules[1]);
+        Assert.Equal("100px", inner.Declarations.GetPropertyValue("width"));
+        Assert.Equal(new CssSourceRange(5, css.Length - 5), inner.Range);
+        Assert.Equal([("CSS1002", new CssSourceRange(0, css.Length))], CodesAndRanges(sheet));
+    }
+
+    [Fact]
+    public void Unclosed_At_Rule_Keeps_Its_Last_Character()
+    {
+        const string css = "@font-face { font-family: Ahem";
+        var sheet = new CssParser().ParseStyleSheet(css);
+
+        var fontFace = Assert.IsType<CssAtRule>(Assert.Single(sheet.Rules));
+        Assert.Equal("Ahem", fontFace.Declarations!.GetPropertyValue("font-family"));
+        Assert.Equal(" font-family: Ahem", fontFace.BlockText);
+        Assert.Equal(new CssSourceRange(0, css.Length), fontFace.Range);
+        Assert.Equal([("CSS1004", fontFace.Range)], CodesAndRanges(sheet));
+    }
+
+    [Fact]
+    public void Unclosed_Style_Rule_In_An_Unclosed_At_Rule_Keeps_Its_Last_Character()
+    {
+        const string css = "@media screen { a { order: 12";
+        var sheet = new CssParser().ParseStyleSheet(css);
+
+        var media = Assert.IsType<CssAtRule>(Assert.Single(sheet.Rules));
+        var style = Assert.IsType<CssStyleRule>(Assert.Single(media.Rules));
+        Assert.Equal("12", style.Declarations.GetPropertyValue("order"));
+        Assert.Equal(new CssSourceRange(0, css.Length), media.Range);
+        Assert.Equal(new CssSourceRange(16, css.Length - 16), style.Range);
+        Assert.Equal([("CSS1004", media.Range), ("CSS1002", style.Range)], CodesAndRanges(sheet));
+    }
+
+    private static IEnumerable<(string, CssSourceRange)> CodesAndRanges(CssStyleSheet sheet) =>
+        sheet.Diagnostics.Select(static diagnostic => (diagnostic.Code, diagnostic.Range));
 
     [Fact]
     public void Unclosed_Parenthesis_In_Value_Swallows_Following_Braces_Until_Matched()
@@ -399,8 +517,8 @@ public sealed class CssKernelTests
 
     /// <summary>
     /// The rule has the parent's selector as it is, and not what <c>&amp;</c> would make of it. There is one for
-    /// each run of declarations, in its place among the nested rules. The parent's own declarations go in front
-    /// of all nested rules, except for those that come after a group, which has to lose to them.
+    /// each run of declarations, in its place among the nested rules. Only what comes before all of these is the
+    /// parent's own. What came after a nested style rule used to be gathered in front of it as well.
     /// </summary>
     [Theory]
     [InlineData(".btn { &.x { @media all { color: red } } }", ".btn { } .btn.x { } @media all { .btn.x { color: red; } }")]
@@ -426,11 +544,18 @@ public sealed class CssKernelTests
     [InlineData(
         ".btn { @media all { .y { color: red }; ; .z { color: blue } } }",
         ".btn { } @media all { .btn .y { color: red; } .btn .z { color: blue; } }")]
+    [InlineData(".btn { .y { color: blue } color: red }", ".btn { } .btn .y { color: blue; } .btn { color: red; }")]
+    [InlineData(
+        ".btn { color: blue; & { color: red } color: green; margin: 0; .y { .z { width: 1px } height: 1px } height: 2px }",
+        ".btn { color: blue; } .btn { color: red; } .btn { color: green; margin: 0; } .btn .y { } .btn .y .z { width: 1px; } .btn .y { height: 1px; } .btn { height: 2px; }")]
+    // Only a style rule or a group comes between declarations. Other at-rules are not valid here.
+    [InlineData(".btn { .y { width: 1px } color: red; @layer base; margin: 0 }", ".btn { } .btn .y { width: 1px; } @layer base; .btn { color: red; margin: 0; }")]
+    [InlineData(".btn { color: blue; @font-face { src: url(x) } color: red }", ".btn { color: blue; color: red; } @font-face { src: url(x); }")]
+    [InlineData(".btn { @layer base; color: red }", ".btn { color: red; } @layer base;")]
     // As they were before
     [InlineData(".btn { @media all { & { color: red } } }", ".btn { } @media all { .btn { color: red; } }")]
     [InlineData("@media all { .btn { color: red } }", "@media all { .btn { color: red; } }")]
-    [InlineData(".btn { .y { color: blue } color: red }", ".btn { color: red; } .btn .y { color: blue; }")]
-    [InlineData(".btn { @layer base; color: red }", ".btn { color: red; } @layer base;")]
+    [InlineData(".btn { color: red; .y { color: blue } }", ".btn { color: red; } .btn .y { color: blue; }")]
     public void Nested_Declarations_Keep_Selector_And_Place(string css, string expected)
     {
         var sheet = new CssParser().ParseStyleSheet(css);
@@ -498,6 +623,17 @@ public sealed class CssKernelTests
     }
 
     [Fact]
+    public void Declarations_After_A_Nested_Rule_Have_A_Source_Range_Of_Their_Own()
+    {
+        const string css = ".a { top: 0; .b { top: 1px } left: 0; ; right: 0 }";
+        var sheet = new CssParser().ParseStyleSheet(css);
+
+        Assert.Equal(
+            [css, ".b { top: 1px }", "left: 0; ; right: 0"],
+            sheet.Rules.Cast<CssStyleRule>().Select(static rule => css.Substring(rule.Range.Start, rule.Range.Length)));
+    }
+
+    [Fact]
     public void Nested_Declarations_And_What_Is_Wrong_With_Them_Have_Their_Source_Range()
     {
         const string css = ".a { width: 1px } .btn { @media all { & { width: 2px } color: red; nonsense; margin: 0 } }";
@@ -554,14 +690,23 @@ public sealed class CssKernelTests
 
     /// <summary>
     /// <c>&amp;</c> is <c>:is()</c> around the parent's selector (CSS Nesting 1). The text of the selector alone
-    /// takes its place only where that means the same: at the start, or for a parent that is one compound. A name
-    /// right behind the <c>&amp;</c> is invalid, as only Sass makes a class name of <c>&amp;-primary</c>.
+    /// takes its place only where that means the same: at the start, also of a selector in an argument other than
+    /// that of <c>:has()</c>, or for a parent that is one compound. A name right behind the <c>&amp;</c> is
+    /// invalid, as only Sass makes a class name of <c>&amp;-primary</c>.
     /// </summary>
     [Theory]
     [InlineData(".nav .item", "&:hover", ".nav .item:hover")]
     [InlineData(".nav .item", "& + &", ".nav .item + :is(.nav .item)")]
     [InlineData(".nav .item", ".dark &", ".dark :is(.nav .item)")]
     [InlineData(".nav .item", ":has(&)", ":has(:is(.nav .item))")]
+    [InlineData(".nav .item", "p:has(> b, &)", "p:has(> b, :is(.nav .item))")]
+    [InlineData(".nav .item", "a:not(&)", "a:not(.nav .item)")]
+    [InlineData(".nav .item", ":is(.x, & > b)", ":is(.x, .nav .item > b)")]
+    [InlineData(".nav .item", "a:not(.x &)", "a:not(.x :is(.nav .item))")]
+    [InlineData(".nav .item", @".x\(&", @".x\(:is(.nav .item)")]
+    [InlineData(".wrap .btn", ".wrap &", ".wrap :is(.wrap .btn)")]
+    [InlineData(".wrap .btn", "&.x", ".wrap .btn.x")]
+    [InlineData(".wrap .btn", "& > .y", ".wrap .btn > .y")]
     [InlineData("li:nth-child(2n + 1)", ".dark &", ".dark li:nth-child(2n + 1)")]
     [InlineData("li", ".x&", ".x:is(li)")]
     [InlineData("li", @".a\31 &", @".a\31 :is(li)")]
