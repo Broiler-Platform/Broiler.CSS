@@ -12,8 +12,8 @@ namespace Broiler.CSS.Dom;
 /// Shared cascade and computed-style authority over the canonical
 /// <see cref="Broiler.Dom"/> tree. Stylesheets are added with an explicit
 /// <see cref="CssOrigin"/>; <see cref="GetComputedStyle"/> resolves the cascade
-/// (origin, importance, specificity, source order), inheritance, custom
-/// properties, shorthands, and initial values into an immutable
+/// (origin, importance, layers, specificity, scope proximity, source order), inheritance,
+/// custom properties, shorthands, and initial values into an immutable
 /// <see cref="CssComputedStyle"/>.
 /// </summary>
 /// <remarks>
@@ -313,7 +313,7 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
     /// <summary>
     /// Returns the full computed-style pipeline for <paramref name="element"/> —
     /// cascade winners (stylesheets + inline), custom-property/<c>var()</c> resolution,
-    /// CSS-wide keyword handling, shorthand expansion, <c>attr()</c> length substitution,
+    /// shorthand expansion, CSS-wide keyword handling, <c>attr()</c> length substitution,
     /// relative font-weight resolution, inheritance backfill, form-control size synthesis
     /// and logical-size aliases — but <em>without</em> the initial-value backfill that
     /// <see cref="GetComputedStyle"/> applies. An undeclared, non-inherited property is
@@ -399,7 +399,7 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
     /// Returns the cascade-resolved values for <paramref name="element"/> intended for
     /// the HTML renderer's box projection: cascade winners from all registered
     /// stylesheets (origin/importance/specificity/source order), with custom-property
-    /// and <c>var()</c> resolution, CSS-wide keyword handling, shorthand expansion,
+    /// and <c>var()</c> resolution, shorthand expansion, CSS-wide keyword handling,
     /// <c>attr()</c> length substitution, and relative font-weight resolution — but
     /// <em>without</em> inheritance backfill, initial-value backfill, or the
     /// form-control/logical-size synthesis that <see cref="GetComputedStyle"/> performs.
@@ -567,15 +567,21 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
         // 2. Custom properties: inheritance, registered defaults, var().
         var computed = CreateStyleMap(element, pseudoElement, includeInlineStyle);
 
-        // 3. CSS-wide keywords (initial/unset/revert resolved; inherit preserved here).
-        ResolveCssWideKeywordProperties(computed, parentProps);
+        // 3. Shorthand expansion, for a shorthand with a vendor prefix. The cascade has set the longhands of
+        // the others. It fills in every longhand that is missing, so it comes before step 4, which removes
+        // those that a keyword resets to nothing.
+        ExpandCssShorthands(computed);
 
-        // 4. Shorthand expansion and attr() length substitution.
-        ExpandCssShorthands(computed, cascaded: true);
+        // 4. CSS-wide keywords (initial/unset/revert resolved; inherit preserved here), and attr() length
+        // substitution.
+        ResolveCssWideKeywordProperties(computed, parentProps);
         ResolveLengthAttrFunctions(computed, element, _attributesReadByAttr);
 
         // 5. Relative font-weight keywords need the inherited numeric weight.
         ResolveFontWeightKeywords(computed, parentProps);
+
+        // 5b. The renderer compares writing modes with the current keywords.
+        ResolveWritingMode(computed);
 
         // 6. Fold any remaining `inherit` to the parent's computed (used) value so the
         // renderer projects a concrete value. Drop it if the parent has none.
@@ -846,15 +852,17 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
         var computed = CreateStyleMap(element, pseudoElement, includeInlineStyle: true,
             room: backfillInitials ? CssInitialValues.Count : CssInheritedProperties.Count);
 
-        // 4. CSS-wide keywords (initial / unset / revert; inherit preserved).
-        ResolveCssWideKeywordProperties(computed, parentStyle);
+        // 4. Shorthand expansion, before the CSS-wide keywords for the reason in ComputeCascadedStyle.
+        ExpandCssShorthands(computed);
 
-        // 5. Shorthand expansion and attr() length substitution.
-        ExpandCssShorthands(computed, cascaded: true);
+        // 5. CSS-wide keywords (initial / unset / revert; inherit preserved), and attr() length
+        // substitution.
+        ResolveCssWideKeywordProperties(computed, parentStyle);
         ResolveLengthAttrFunctions(computed, element, _attributesReadByAttr);
 
         // 6. Relative font-weight keywords need the inherited numeric weight.
         ResolveFontWeightKeywords(computed, parentStyle);
+        ResolveWritingMode(computed);
 
         // 6b. Computed values the rest of the tree inherits from. `inherit` takes the parent's
         // computed value (folded only now, after shorthand expansion, so a `font: inherit` is
@@ -966,6 +974,16 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
 
         PendingShorthand? shorthand = null;
         cascade.Pending?.TryGetValue(property, out shorthand);
+        return Substitute(element, property, value, shorthand);
+    }
+
+    /// <summary>
+    /// The <paramref name="value"/> that <paramref name="element"/> declares for <paramref name="property"/>,
+    /// with its functions substituted, or null if it is invalid then. If the property is pending on a
+    /// <paramref name="shorthand"/>, its value is taken from that.
+    /// </summary>
+    private string? Substitute(DomElement element, string property, string value, PendingShorthand? shorthand = null)
+    {
         if (shorthand is null && !ContainsSubstitutionFunction(value))
             return value;
 
@@ -993,7 +1011,7 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
 
     /// <summary>
     /// The value of <paramref name="shorthand"/> with its functions substituted and calculated, or null if
-    /// it is invalid then, as it is with a <c>var()</c> that finds nothing.
+    /// it is invalid then, as it is with a <c>var()</c> that finds nothing or something that does not fit.
     /// </summary>
     private static string? SubstituteShorthand(
         PendingShorthand shorthand,
@@ -1001,9 +1019,20 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
     {
         var value = ResolveKnownCustomProperties(shorthand.Value,
             name => customProperties.GetValueOrDefault(name, CustomPropertyInvalidMarker)).Trim();
-        return value != CustomPropertyInvalidMarker && IsAcceptableDeclarationValue(shorthand.Property, value)
-            ? Calculate(shorthand.Property, value)
+        if (value == CustomPropertyInvalidMarker)
+            return null;
+
+        var quirksMode = CssDocumentMode.QuirksMode;
+        if (shorthand.Last is { } last && last.Text == value && last.QuirksMode == quirksMode)
+            return last.Value;
+
+        // It is checked as it is written: what a calculation comes out as is brought into range.
+        var parts = SeparateParts(value);
+        var result = IsAcceptableDeclarationValue(shorthand.Property, parts) && FitsShorthand(shorthand.Property, parts)
+            ? Calculate(shorthand.Property, parts)
             : null;
+        shorthand.Last = new CheckedValue(value, quirksMode, result);
+        return result;
     }
 
     /// <summary>
@@ -1031,6 +1060,39 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
         /// when the cascade is. Any thread may set it, to one that is the same as any other's.
         /// </remarks>
         public ContainerBox? Container { get; set; }
+
+        /// <summary>
+        /// The declarations that <see cref="Values"/> has the winners of. Only they tell which of two
+        /// properties comes later in the cascade. Kept for a container that declares a logical size, and null
+        /// for any other element.
+        /// </summary>
+        public Dictionary<string, CascadeSlot>? Slots { get; init; }
+
+        /// <summary>
+        /// The value of <paramref name="physical"/> where <paramref name="logical"/> is another name for it,
+        /// as <c>inline-size</c> is for <c>width</c> in a horizontal writing mode.
+        /// </summary>
+        /// <remarks>
+        /// The declarations of both then compete as if they were of one property, by every criterion of the
+        /// cascade. A <c>width: revert-layer</c> can roll back to an <c>inline-size</c>. Chromium does the same.
+        /// </remarks>
+        public string? ValueOf(string physical, string logical)
+        {
+            if (Slots is null)
+                return Values.GetValueOrDefault(physical);
+
+            var winners = new Dictionary<string, CascadeSlot>(1);
+            foreach (var property in new[] { physical, logical })
+            {
+                for (var slot = Slots.GetValueOrDefault(property); slot is not null; slot = slot.NextTier)
+                {
+                    AddSlot(winners, physical, slot.Value, slot.Shorthand,
+                        slot.Rank, slot.LayerIndex, slot.Specificity, slot.Proximity, slot.Order);
+                }
+            }
+
+            return winners.GetValueOrDefault(physical)?.RollBack().Value;
+        }
     }
 
     /// <summary>
@@ -1044,7 +1106,19 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
         public string Property => property;
 
         public string Value => value;
+
+        /// <summary>
+        /// The last value it was substituted to. The elements that share the declaration mostly come to the
+        /// same one, which is then checked once. Any thread may set it, as it is replaced as a whole.
+        /// </summary>
+        public CheckedValue? Last { get; set; }
     }
+
+    /// <summary>
+    /// The value a shorthand was substituted to, as <paramref name="Text"/>, and what it comes to in the
+    /// document mode it was checked in: <paramref name="Value"/>, or null if it is invalid.
+    /// </summary>
+    private sealed record CheckedValue(string Text, bool QuirksMode, string? Value);
 
     /// <summary>
     /// Returns the cascade-winning declared values (registered stylesheets, plus the
@@ -1117,6 +1191,7 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
         var winners = new Dictionary<string, CascadeSlot>(StringComparer.OrdinalIgnoreCase);
         var order = 0;
         CssTreeContexts? contexts = null;
+        var scopes = new CssCascadeScope.Lookup(_matcher, element);
 
         if (ruleIndex is not null)
         {
@@ -1138,7 +1213,7 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
                     continue;
                 }
 
-                ApplyStyleRule(entry.Rule, ruleIndex.TargetsAt(candidate), source, entry.LayerIndex, element, pseudoElement, winners, ref order);
+                ApplyStyleRule(entry.Rule, ruleIndex.TargetsAt(candidate), scopes.RootsOf(entry.Scope, source), source, entry.LayerIndex, element, pseudoElement, winners, ref order);
             }
         }
         else
@@ -1165,7 +1240,7 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
                     continue;
 
                 var layerOrder = layerOrders[(entry.Origin, entry.Tree)];
-                CollectFromRules(entry.Sheet.Rules, source, layerOrder, CssCascadeLayerOrder.UnlayeredIndex, element, pseudoElement, winners, ref order);
+                CollectFromRules(entry.Sheet.Rules, source, layerOrder, CssCascadeLayerOrder.UnlayeredIndex, scope: null, scopes, element, pseudoElement, winners, ref order);
             }
         }
 
@@ -1174,28 +1249,36 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
             foreach (var (name, value, important) in ParseDeclarations(inline))
             {
                 if (IsAcceptableDeclarationValue(name, value))
-                    AddDeclaration(winners, name, value, important, CssRuleSource.WithoutTree(CssOrigin.Author), CssCascadeLayerOrder.UnlayeredIndex, int.MaxValue, order++);
+                    AddDeclaration(winners, name, value, important, CssRuleSource.WithoutTree(CssOrigin.Author), CssCascadeLayerOrder.UnlayeredIndex, specificity: int.MaxValue, proximity: int.MaxValue, order++);
                 else
                     CssEngineDiagnostics.ReportRejected(name, value);
             }
         }
 
+        return DeclarationsOf(winners);
+    }
+
+    /// <summary>
+    /// What <paramref name="winners"/>, the slots of a finished cascade, come to. In a method of its own, as a
+    /// container query runs the cascade recursively, up the tree, and this would take room on the stack at
+    /// every level.
+    /// </summary>
+    private static CascadedDeclarations DeclarationsOf(Dictionary<string, CascadeSlot> winners)
+    {
         var map = new Dictionary<string, string>(winners.Count, StringComparer.OrdinalIgnoreCase);
         Dictionary<string, PendingShorthand>? pending = null;
         foreach (var (prop, head) in winners)
         {
-            var current = head;
-            while (string.Equals(current.Value, "revert-layer", StringComparison.OrdinalIgnoreCase) &&
-                   current.NextLowerLayer() is { } lower)
-            {
-                current = lower;
-            }
+            var current = head.RollBack();
             map[prop] = current.Value;
             if (current.Shorthand is { } shorthand)
                 (pending ??= new(StringComparer.OrdinalIgnoreCase)).Add(prop, shorthand);
         }
 
-        return new CascadedDeclarations(map, pending);
+        // Nobody asks for the slots of any other element, so that they can go.
+        var isSizedLogically = map.ContainsKey("container-type") &&
+            (map.ContainsKey("inline-size") || map.ContainsKey("block-size"));
+        return new CascadedDeclarations(map, pending) { Slots = isSizedLogically ? winners : null };
     }
 
     /// <summary>
@@ -1379,6 +1462,8 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
         CssRuleSource source,
         CssCascadeLayerOrder layerOrder,
         int layerIndex,
+        CssCascadeScope? scope,
+        CssCascadeScope.Lookup scopes,
         DomElement element,
         string? pseudoElement,
         Dictionary<string, CascadeSlot> winners,
@@ -1389,17 +1474,17 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
             switch (rule)
             {
                 case CssStyleRule styleRule:
-                    ApplyStyleRule(styleRule, TargetsOf(styleRule), source, layerIndex, element, pseudoElement, winners, ref order);
+                    ApplyStyleRule(styleRule, TargetsOf(styleRule, isScoped: scope is not null), scopes.RootsOf(scope, source), source, layerIndex, element, pseudoElement, winners, ref order);
                     break;
 
                 case CssAtRule atRule when atRule.Name.Equals("media", StringComparison.OrdinalIgnoreCase):
                     if (MediaApplies(atRule.Prelude))
-                        CollectFromRules(atRule.Rules, source, layerOrder, layerIndex, element, pseudoElement, winners, ref order);
+                        CollectFromRules(atRule.Rules, source, layerOrder, layerIndex, scope, scopes, element, pseudoElement, winners, ref order);
                     break;
 
                 case CssAtRule atRule when atRule.Name.Equals("supports", StringComparison.OrdinalIgnoreCase):
                     if (SupportsApplies(atRule.Prelude))
-                        CollectFromRules(atRule.Rules, source, layerOrder, layerIndex, element, pseudoElement, winners, ref order);
+                        CollectFromRules(atRule.Rules, source, layerOrder, layerIndex, scope, scopes, element, pseudoElement, winners, ref order);
                     break;
 
                 case CssAtRule atRule when atRule.Name.Equals("container", StringComparison.OrdinalIgnoreCase):
@@ -1407,7 +1492,12 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
                     // satisfies the size condition. An unresolved container/size evaluates to false,
                     // matching the prior behaviour of ignoring the rule (see CssStyleEngine.ContainerQueries).
                     if (EvaluateContainerQuery(atRule.Prelude, element, pseudoElement))
-                        CollectFromRules(atRule.Rules, source, layerOrder, layerIndex, element, pseudoElement, winners, ref order);
+                        CollectFromRules(atRule.Rules, source, layerOrder, layerIndex, scope, scopes, element, pseudoElement, winners, ref order);
+                    break;
+
+                case CssAtRule atRule when atRule.Name.Equals("scope", StringComparison.OrdinalIgnoreCase):
+                    if (CssCascadeScope.Create(atRule, scope, source.Tree) is { } innerScope)
+                        CollectFromRules(atRule.Rules, source, layerOrder, layerIndex, innerScope, scopes, element, pseudoElement, winners, ref order);
                     break;
 
                 case CssAtRule atRule when atRule.Name.Equals("layer", StringComparison.OrdinalIgnoreCase):
@@ -1416,40 +1506,36 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
                         // A block without an index has an invalid name, and nothing in it applies.
                         var nestedLayerIndex = layerOrder.GetLayerIndex(atRule);
                         if (nestedLayerIndex >= 0)
-                            CollectFromRules(atRule.Rules, source, layerOrder, nestedLayerIndex, element, pseudoElement, winners, ref order);
+                            CollectFromRules(atRule.Rules, source, layerOrder, nestedLayerIndex, scope, scopes, element, pseudoElement, winners, ref order);
                     }
                     break;
             }
         }
     }
 
-    private bool Matches(DomElement element, in CssCascadeRuleIndex.Target target, CssRuleSource source)
+    private bool Matches(DomElement element, in CssCascadeRuleIndex.Target target, DomElement? scopingRoot, CssRuleSource source)
     {
+        var context = new CssSelectorMatcher.Context(scopingRoot, source.Tree);
         if (target.Part is { } part)
-            return IsPart(part, source) && target.Element.Matches(_matcher, element, source.Tree);
+        {
+            return source.PartOf is { } shown &&
+                Array.TrueForAll(part.Names, shown.Names.Contains) &&
+                part.Host.Matches(_matcher, shown.Host, context) &&
+                target.Element.Matches(_matcher, element, context);
+        }
 
         // What is in a slot is not in the tree: only `::slotted()` is for it, and that is for nothing else.
         if ((target.Slot is null) != (source.Slot is null) || source.IsForPartsOnly)
             return false;
 
-        return (target.Slot is null || target.Slot.Matches(_matcher, source.Slot!, source.Tree)) &&
-            target.Element.Matches(_matcher, element, source.Tree);
-    }
-
-    private bool IsPart(CssCascadeRuleIndex.PartOf part, CssRuleSource source)
-    {
-        foreach (var exposed in source.Parts)
-        {
-            if (Array.TrueForAll(part.Names, exposed.Names.Contains) && part.Host.Matches(_matcher, exposed.Host, source.Tree))
-                return true;
-        }
-
-        return false;
+        return (target.Slot is null || target.Slot.Matches(_matcher, source.Slot!, context)) &&
+            target.Element.Matches(_matcher, element, context);
     }
 
     private void ApplyStyleRule(
         CssStyleRule styleRule,
         CssCascadeRuleIndex.Target[] targets,
+        CssCascadeScope.Root[] roots,
         CssRuleSource source,
         int layerIndex,
         DomElement element,
@@ -1458,17 +1544,27 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
         ref int order)
     {
         var bestSpecificity = -1;
+        var bestProximity = int.MaxValue;
         foreach (ref readonly var target in targets.AsSpan())
         {
-            if (target.PseudoElement == pseudoElement && Matches(element, target, source))
+            if (target.PseudoElement != pseudoElement)
+                continue;
+
+            foreach (var root in roots)
             {
+                if (!Matches(element, target, root.Element, source))
+                    continue;
+
                 // Specificity is computed once at parse time and stored on the
                 // selector (CssSelector.Specificity); reuse it rather than
                 // re-parsing the selector text on every match in the cascade hot
                 // path.
                 var spec = target.Specificity.Encoded;
-                if (spec > bestSpecificity)
-                    bestSpecificity = spec;
+                if (spec > bestSpecificity || (spec == bestSpecificity && root.Proximity < bestProximity))
+                    (bestSpecificity, bestProximity) = (spec, root.Proximity);
+
+                // The other roots are further away.
+                break;
             }
         }
 
@@ -1489,7 +1585,7 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
             }
 
             var currentOrder = order++;
-            AddDeclaration(winners, declaration.Name, declaration.Value.Text, declaration.Important, source, layerIndex, bestSpecificity, currentOrder);
+            AddDeclaration(winners, declaration.Name, declaration.Value.Text, declaration.Important, source, layerIndex, bestSpecificity, bestProximity, currentOrder);
         }
     }
 
@@ -1501,10 +1597,11 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
         CssRuleSource source,
         int layerIndex,
         int specificity,
+        int proximity,
         int order)
     {
         var rank = CascadeRank(source.Origin, important, source.Place);
-        AddSlot(winners, property, value, null, rank, layerIndex, specificity, order);
+        AddSlot(winners, property, value, null, rank, layerIndex, specificity, proximity, order);
 
         // A shorthand must also compete for the longhands it sets within the
         // cascade, so a higher-precedence shorthand overrides a lower-precedence
@@ -1513,14 +1610,14 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
         // `background: lime` overriding a UA `background-color: white` longhand
         // (native `<dialog>` UA chrome) — which the post-cascade expansion cannot do
         // because it keeps any already-present longhand regardless of origin. Seeding
-        // each longhand with the shorthand's rank/specificity/order lets the ordinary
-        // cascade comparison resolve shorthand-vs-longhand precedence.
-        AddShorthandLonghandSlots(winners, property, value, rank, layerIndex, specificity, order);
+        // each longhand with the shorthand's rank/specificity/proximity/order lets the
+        // ordinary cascade comparison resolve shorthand-vs-longhand precedence.
+        AddShorthandLonghandSlots(winners, property, value, rank, layerIndex, specificity, proximity, order);
 
         var unprefixed = CssPropertyNames.StripVendorPrefix(property);
         if (!string.Equals(unprefixed, property, StringComparison.Ordinal))
         {
-            AddSlot(winners, unprefixed, value, null, rank, layerIndex, specificity, order);
+            AddSlot(winners, unprefixed, value, null, rank, layerIndex, specificity, proximity, order);
         }
     }
 
@@ -1532,12 +1629,13 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
         int rank,
         int layerIndex,
         int specificity,
+        int proximity,
         int order)
     {
         var isInline = specificity == int.MaxValue;
         if (!winners.TryGetValue(property, out var head))
         {
-            winners[property] = new CascadeSlot(value, shorthand, rank, layerIndex, specificity, order);
+            winners[property] = new CascadeSlot(value, shorthand, rank, layerIndex, specificity, proximity, order);
             return;
         }
 
@@ -1556,18 +1654,21 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
         {
             bool beats = specificity != existingTierNode.Specificity
                 ? specificity > existingTierNode.Specificity
-                : order >= existingTierNode.Order;
+                : proximity != existingTierNode.Proximity
+                    ? proximity < existingTierNode.Proximity
+                    : order >= existingTierNode.Order;
             if (beats)
             {
                 existingTierNode.Value = value;
                 existingTierNode.Shorthand = shorthand;
                 existingTierNode.Specificity = specificity;
+                existingTierNode.Proximity = proximity;
                 existingTierNode.Order = order;
             }
             return;
         }
 
-        var newSlot = new CascadeSlot(value, shorthand, rank, layerIndex, specificity, order);
+        var newSlot = new CascadeSlot(value, shorthand, rank, layerIndex, specificity, proximity, order);
         if (newSlot.Beats(head))
         {
             newSlot.NextTier = head;
@@ -1588,7 +1689,7 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
     /// <summary>
     /// When <paramref name="property"/> is a modelled CSS shorthand, adds a cascade
     /// slot for each longhand it expands to — carrying the shorthand's
-    /// rank/specificity/order — so the ordinary <see cref="CascadeSlot.Beats"/>
+    /// rank/specificity/proximity/order — so the ordinary <see cref="CascadeSlot.Beats"/>
     /// comparison lets the shorthand override lower-precedence longhands (and be
     /// overridden by later same-or-higher-precedence ones). This is the
     /// shorthand-vs-longhand precedence the post-cascade expansion cannot resolve on
@@ -1606,13 +1707,14 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
         int rank,
         int layerIndex,
         int specificity,
+        int proximity,
         int order)
     {
         if (value is null)
             return;
 
         foreach (var (name, longhandValue, shorthand) in ShorthandLonghands(property, value))
-            AddSlot(winners, name, longhandValue, shorthand, rank, layerIndex, specificity, order);
+            AddSlot(winners, name, longhandValue, shorthand, rank, layerIndex, specificity, proximity, order);
     }
 
     // What a declaration expands to depends on the declaration alone, and the cascade expands every
@@ -1702,13 +1804,14 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
     private static int NormalRankOf(int rank) =>
         rank >= FirstImportantRank ? 2 * FirstImportantRank - 1 - rank : rank;
 
-    private sealed class CascadeSlot(string value, PendingShorthand? shorthand, int rank, int layerIndex, int specificity, int order)
+    private sealed class CascadeSlot(string value, PendingShorthand? shorthand, int rank, int layerIndex, int specificity, int proximity, int order)
     {
         public string Value { get; set; } = value;
         public PendingShorthand? Shorthand { get; set; } = shorthand; // What the value is pending on, if it is.
         public int Rank { get; } = rank;
         public int LayerIndex { get; } = layerIndex;
         public int Specificity { get; set; } = specificity;
+        public int Proximity { get; set; } = proximity;
         public int Order { get; set; } = order;
         public CascadeSlot? NextTier { get; set; }
 
@@ -1728,7 +1831,26 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
             if (Specificity != other.Specificity)
                 return Specificity > other.Specificity;
 
+            if (Proximity != other.Proximity)
+                return Proximity < other.Proximity;
+
             return Order >= other.Order;
+        }
+
+        /// <summary>
+        /// The slot whose value counts when this one wins: this one, or for <c>revert-layer</c> the one that
+        /// it rolls back to, if there is one.
+        /// </summary>
+        public CascadeSlot RollBack()
+        {
+            var current = this;
+            while (string.Equals(current.Value, "revert-layer", StringComparison.OrdinalIgnoreCase) &&
+                   current.NextLowerLayer() is { } lower)
+            {
+                current = lower;
+            }
+
+            return current;
         }
 
         /// <summary>
@@ -1799,7 +1921,8 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
     /// for the box of each, and <c>x-tabs::part(label):hover</c> for a label inside of the tabs that is hovered.
     /// </para>
     /// </remarks>
-    internal static CssCascadeRuleIndex.Target[] TargetsOf(CssStyleRule rule)
+    /// <param name="isScoped">Whether the rule is in an <c>@scope</c>, where <c>:scope</c> may be implied.</param>
+    internal static CssCascadeRuleIndex.Target[] TargetsOf(CssStyleRule rule, bool isScoped)
     {
         var targets = new List<CssCascadeRuleIndex.Target>(rule.Selectors.Selectors.Count);
         foreach (var selector in rule.Selectors.Selectors)
@@ -1807,18 +1930,20 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
             var text = CssSyntax.TrimPreservingEscapes(selector.Text);
             var start = CssSelectorMatcher.PseudoElementStart(text);
             if (start < 0)
-                targets.Add(new(null, new(text), selector.Specificity));
+                targets.Add(new(null, Read(text), selector.Specificity));
             else if (NormalizePseudoElement(text[start..]) is { } pseudoElement)
-                targets.Add(new(pseudoElement, new(OriginatingSelector(text[..start])), selector.Specificity));
+                targets.Add(new(pseudoElement, Read(OriginatingSelector(text[..start])), selector.Specificity));
             else if (CssSelectorMatcher.TryReadSlotted(text, start, out var slotted, out var end) &&
                 TryReadBehindSlotted(text[end..], out pseudoElement))
-                targets.Add(new(pseudoElement, new(slotted), selector.Specificity, Slot: new(OriginatingSelector(text[..start]))));
+                targets.Add(new(pseudoElement, new(slotted), selector.Specificity, Slot: Read(OriginatingSelector(text[..start]))));
             else if (CssSelectorMatcher.TryReadPart(text, start, out var names, out end) &&
                 TryReadBehindPart(text[end..], out var state, out pseudoElement))
-                targets.Add(new(pseudoElement, new(state), selector.Specificity, Part: new(names, new(OriginatingSelector(text[..start])))));
+                targets.Add(new(pseudoElement, new(state), selector.Specificity, Part: new(names, Read(OriginatingSelector(text[..start])))));
         }
 
         return [.. targets];
+
+        CssSelectorMatcher.ParsedSelector Read(string text) => new(isScoped ? CssCascadeScope.SpellOutRoot(text) : text);
     }
 
     /// <summary>

@@ -66,6 +66,14 @@ public readonly record struct CssImportMetadata(
 public readonly record struct CssNamespaceMetadata(string? Prefix, string Uri);
 
 /// <summary>
+/// Decomposed <c>@scope</c> prelude according to CSS Cascade 6 §"scope-syntax":
+/// <c>[ ( &lt;scope-start&gt; ) ]? [ to ( &lt;scope-end&gt; ) ]?</c>.
+/// </summary>
+/// <param name="Start">The selectors that find the scoping roots, or null where there are none.</param>
+/// <param name="End">The selectors that find the scoping limits, or null where there are none.</param>
+public readonly record struct CssScopeMetadata(string? Start, string? End);
+
+/// <summary>
 /// Engine-neutral CSSOM metadata projected directly from the parsed
 /// <see cref="CssRule"/> model. Consumers (notably the HtmlBridge CSSOM wrappers)
 /// read structured rule metadata here instead of serializing a rule to text and
@@ -377,6 +385,51 @@ public static class CssomRuleMetadata
         }
 
         return new CssNamespaceMetadata(prefix, namespaceUri);
+    }
+
+    /// <summary>
+    /// Decomposes the prelude of an <c>@scope</c>. False if it does not fit the grammar, which makes the whole
+    /// rule invalid. What the selectors in it say is not looked at, only that none is missing.
+    /// </summary>
+    public static bool TryParseScopePrelude(string prelude, out CssScopeMetadata scope)
+    {
+        ArgumentNullException.ThrowIfNull(prelude);
+        scope = default;
+        string? start = null;
+        string? end = null;
+
+        var i = SkipWhitespaceAndComments(prelude, 0);
+        if (i < prelude.Length && prelude[i] == '(' && !TryReadSelectorsInParentheses(prelude, ref i, out start))
+            return false;
+
+        i = SkipWhitespaceAndComments(prelude, i);
+        if (StartsWithIdent(prelude, i, "to"))
+        {
+            // Something has to stand between the two: `to(` is a function.
+            var afterKeyword = i + "to".Length;
+            i = SkipWhitespaceAndComments(prelude, afterKeyword);
+            if (i == afterKeyword || !TryReadSelectorsInParentheses(prelude, ref i, out end))
+                return false;
+            i = SkipWhitespaceAndComments(prelude, i);
+        }
+
+        if (i < prelude.Length)
+            return false;
+
+        scope = new CssScopeMetadata(start, end);
+        return true;
+    }
+
+    private static bool TryReadSelectorsInParentheses(string text, ref int i, out string? selectors)
+    {
+        selectors = null;
+        var close = i < text.Length && text[i] == '(' ? CssSyntax.FindMatching(text, i, '(', ')') : -1;
+        if (close < 0)
+            return false;
+
+        selectors = CssSyntax.TrimPreservingEscapes(CssSyntax.RemoveComments(text[(i + 1)..close]));
+        i = close + 1;
+        return CssSyntax.SplitTopLevel(selectors, ',').All(static selector => !string.IsNullOrWhiteSpace(selector));
     }
 
     /// <summary>

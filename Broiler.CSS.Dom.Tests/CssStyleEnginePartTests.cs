@@ -65,12 +65,15 @@ public sealed class CssStyleEnginePartTests
 
     private static CssStyleSheet Parse(string css) => new CssParser().ParseStyleSheet(css);
 
-    private string Reached(string selector, DomNode tree, string? pseudoElement = null)
+    private string Reached(string selector, DomNode tree, string? pseudoElement = null) =>
+        ReachedBy(selector + " { outline-color: green }", tree, pseudoElement);
+
+    private string ReachedBy(string css, DomNode tree, string? pseudoElement = null)
     {
         var answers = new[] { true, false }.Select(useRuleIndex =>
         {
             var engine = new CssStyleEngine { UseRuleIndex = useRuleIndex };
-            engine.AddStyleSheet(Parse(selector + " { outline-color: green }"), tree);
+            engine.AddStyleSheet(Parse(css), tree);
             return string.Join(' ', _elements
                 .Where(element => engine.GetCascadedStyle(element, pseudoElement).ContainsKey("outline-color"))
                 .Select(element => element.Id));
@@ -133,6 +136,17 @@ public sealed class CssStyleEnginePartTests
     [InlineData("x-h::part(a)", "")]
     public void A_Component_Styles_The_Parts_Of_Those_In_It(string selector, string reached) =>
         Assert.Equal(reached, Reached(selector, _tree));
+
+    /// <summary>A component in a component names its own parts as it calls them, not as they are handed on.</summary>
+    [Theory]
+    [InlineData(":host::part(q)", "q")]
+    [InlineData(":host::part(r)", "r")]
+    [InlineData(":host::part(a)", "r")]
+    [InlineData(":host::part(t)", "t")]
+    [InlineData(":host::part(s)", "")]
+    [InlineData("::part(q)", "")]
+    public void A_Component_In_A_Component_Styles_Its_Own_Parts(string selector, string reached) =>
+        Assert.Equal(reached, Reached(selector, _inner));
 
     /// <summary>A name in <c>::part()</c> is an identifier, whatever the attribute holds.</summary>
     [Theory]
@@ -235,6 +249,67 @@ public sealed class CssStyleEnginePartTests
         Assert.Equal("page", engine.GetCascadedStyle(this["q"])["color"]);
         Assert.Equal("2px", engine.GetCascadedStyle(this["q"])["margin-top"]);
     }
+
+    /// <summary>A part is in the scopes its host is in, and <c>:scope::part()</c> names those of the root.</summary>
+    [Theory]
+    [InlineData("(.c)", "x-h::part(a)", "b i")]
+    [InlineData("(.c)", "::part(a)", "b i")]
+    [InlineData("(.c)", ":scope x-h::part(a)", "b i")]
+    [InlineData("(.c)", "> x-h::part(a)", "b i")]
+    [InlineData("(.c)", "x-h::part(q)", "q")]
+    [InlineData("(.c)", "x-h::part(s)", "r")]
+    [InlineData("(:root)", "x-h::part(a)", "b i b2")]
+    [InlineData("(x-h)", ":scope::part(a)", "b i b2")]
+    [InlineData("(x-h)", "&::part(a)", "b i b2")]
+    [InlineData("(.k)", "&::part(a)", "b i")]
+    [InlineData("(.k)", ":scope::part(q)", "q")]
+    [InlineData("(.c) to (.none)", "x-h::part(a)", "b i")]
+    [InlineData("(x-h)", "::part(a)", "")]
+    [InlineData("(x-h)", "x-h::part(a)", "")]
+    [InlineData("(.c) to (x-h)", "x-h::part(a)", "")]
+    [InlineData("(.c) to (.k)", "::part(a)", "")]
+    [InlineData("(x-h) to (:scope)", ":scope::part(a)", "")]
+    [InlineData("(b)", "x-h::part(a)", "")]
+    [InlineData("(x-i)", "x-h::part(a)", "")]
+    [InlineData("(x-h::part(a))", ":scope", "")]
+    public void A_Part_Is_In_The_Scopes_Of_Its_Host(string scope, string selector, string reached) =>
+        Assert.Equal(reached, ReachedBy($"@scope {scope} {{ {selector} {{ outline-color: green }} }}", _document));
+
+    [Theory]
+    [InlineData("(x-i)", ":scope::part(q)", "q")]
+    [InlineData("(x-i)", "&::part(q)", "q")]
+    [InlineData("(:host)", "x-i::part(q)", "q")]
+    [InlineData("(:host)", "::part(q)", "q")]
+    [InlineData("(:host)", ":scope x-i::part(q)", "q")]
+    [InlineData("", "x-i::part(q)", "q")]
+    [InlineData("(:host(.k))", "x-i::part(q)", "q")]
+    [InlineData("(x-i)", "::part(q)", "")]
+    [InlineData("(:host)", ":host::part(a)", "")]
+    [InlineData("(:host) to (x-i)", "x-i::part(q)", "")]
+    public void And_Of_Those_In_A_Component(string scope, string selector, string reached) =>
+        Assert.Equal(reached, ReachedBy($"@scope {scope} {{ {selector} {{ outline-color: green }} }}", _tree));
+
+    [Theory]
+    [InlineData("@scope (body) { x-h::part(a) { color: near } } @scope (html) { x-h::part(a) { color: far } }", "near")]
+    [InlineData("@scope (html) { x-h::part(a) { color: scoped } } x-h::part(a) { color: unscoped }", "scoped")]
+    [InlineData("@scope (.c) { @scope (x-h) { :scope::part(a) { color: both } } }", "both")]
+    public void The_Nearest_Scope_Wins(string css, string expected)
+    {
+        var engine = new CssStyleEngine();
+        engine.AddStyleSheet(Parse(css), _document);
+
+        Assert.Equal(expected, engine.GetCascadedStyle(this["b"])["color"]);
+    }
+
+    /// <summary>
+    /// A limit in a page's sheet is none of what is inside of a component, which the page does not see.
+    /// Chromium looks for it there too, and leaves the <c>b</c> out.
+    /// </summary>
+    [Theory]
+    [InlineData("(.c) to (b)", "x-h::part(a)")]
+    [InlineData("(.k) to (:scope > b)", ":scope::part(a)")]
+    public void The_Limit_Of_A_Scope_Is_Not_Looked_For_In_A_Component(string scope, string selector) =>
+        Assert.Equal("b i", ReachedBy($"@scope {scope} {{ {selector} {{ outline-color: green }} }}", _document));
 
     /// <summary>Without the tree of its sheet a <c>::part()</c> reaches nothing, as before.</summary>
     [Fact]

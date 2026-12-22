@@ -200,6 +200,28 @@ public sealed class CssCascadeRuleIndexTests
             new CssEnvironment(800, 600));
     }
 
+    // Which scopes an element is in is asked per element, as a container query is. Both of the nested .c are
+    // scoping roots, and the inner one has rules of its own.
+    [Theory]
+    [InlineData("@scope (.c) { color: red; > span { color: green } } @scope (#x) { span { color: blue } }")]
+    [InlineData("@scope (div, #x) to (.c .c) { :scope { color: red } span { color: green } * { margin: 1px } }")]
+    [InlineData(".c { @scope (& .c) { &::before { order: 1 } :scope, p { color: red } } } p { color: blue }")]
+    [InlineData("@scope (#x) { .c { color: red; @scope (> span) { color: green } } @media all { & { margin: 1px } } }")]
+    [InlineData("@scope (:not(.c)) { :scope { color: red } } @scope () { :scope { color: blue } } @scope { * { color: blue } }")]
+    [InlineData("@scope (body) { @scope (:scope > div) { :scope:not(p) { color: red } } @layer l { :where(:scope) .c { margin: 1px } } }")]
+    public void Rules_In_Scopes_Apply_As_They_Did(string css)
+    {
+        AssertCascadesAgree(css, body =>
+        {
+            var outer = Add(body, "div", id: "x", className: "c");
+            Add(outer, "span");
+            var inner = Add(outer, "div", className: "c");
+            Add(inner, "span", className: "c");
+            Add(inner, "p");
+            Add(body, "span");
+        });
+    }
+
     [Fact]
     public void A_Sheet_Added_After_The_First_Cascade_Rebuilds_The_Index()
     {
@@ -328,6 +350,42 @@ public sealed class CssCascadeRuleIndexTests
                 Add(list, "li", className: "item").SetAttribute("hidden", "");
                 Add(body, "p", className: "item");
             });
+    }
+
+    /// <summary>
+    /// Most rules for a scoping root name no class or id: declarations directly in an <c>@scope</c> have a
+    /// <c>:where(:scope)</c>. What they reach has to match the <c>&lt;scope-start&gt;</c>, so they are filed
+    /// under what that names. Only the last three are left for every element: one with a selector that is not
+    /// for the root, and those of an <c>@scope</c> that can start anywhere.
+    /// </summary>
+    [Fact]
+    public void The_Index_Files_Rules_For_A_Scoping_Root_Under_The_Scope_Start()
+    {
+        var index = CssCascadeRuleIndex.Build(
+            [new(new CssParser().ParseStyleSheet(
+                """
+                @scope (.card, #main > .c) {
+                  color: red;
+                  :scope:hover, &::before, .dark :scope { color: green; }
+                  > p { color: blue; }
+                  :scope, * { color: black; }
+                }
+                @scope (.card, [data-x]) { color: pink; :scope { color: grey; } }
+                """), CssOrigin.Author)],
+            _ => true,
+            _ => true);
+
+        Assert.Equal(6, index.RuleCount);
+        Assert.Equal(3, index.UniversalRuleCount);
+
+        var (_, _, body) = NewDocument();
+        var candidates = new List<int>();
+        index.CollectCandidates(Add(body, "div", className: "card"), candidates);
+        Assert.Equal([0, 1, 3, 4, 5], candidates);
+        index.CollectCandidates(Add(body, "div", className: "c"), candidates);
+        Assert.Equal([0, 1, 3, 4, 5], candidates);
+        index.CollectCandidates(Add(body, "p"), candidates);
+        Assert.Equal([2, 3, 4, 5], candidates);
     }
 
     /// <summary>The other half of the claim: a rule is read once, and a selector that reaches nothing is not kept.</summary>

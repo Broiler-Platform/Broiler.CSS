@@ -6,7 +6,7 @@ using System.Text;
 namespace Broiler.CSS.Dom;
 
 // Value resolution for the cascade/computed-style engine: the CSS-wide keywords,
-// var() and env() substitution, and relative font weights. Like Shorthands,
+// var() and env() substitution, relative font weights, and writing modes. Like Shorthands,
 // Validation and MediaQueries, which hold the other value transforms, these work on
 // strings and string dictionaries, never on the DOM, so they are deterministic and
 // unit-testable in isolation.
@@ -42,9 +42,8 @@ public sealed partial class CssStyleEngine
         IDictionary<string, string> computed,
         Lazy<IReadOnlyDictionary<string, string>?> parentProps)
     {
-        // "inherit" is preserved here: it is folded to the parent's computed value
-        // after shorthand expansion (FoldInheritKeyword), which is the only point
-        // at which a `font: inherit` has become the longhands it stands for.
+        // "inherit" is preserved here: FoldInheritKeyword folds it to the parent's
+        // computed value, which the sparse-inheritance projection leaves to its consumer.
         foreach (var (key, value) in SnapshotWhere(computed, static (key, value) =>
             !IsCustomProperty(key) && IsCssWideKeyword(value) && !IsKeyword(value, "inherit")))
         {
@@ -125,11 +124,11 @@ public sealed partial class CssStyleEngine
             int fnIndex = FindNextSubstitutionFunction(value, position, out bool isEnv);
             if (fnIndex < 0)
             {
-                sb.Append(value, position, value.Length - position);
+                Append(value.AsSpan(position));
                 break;
             }
 
-            sb.Append(value, position, fnIndex - position);
+            Append(value.AsSpan(position, fnIndex - position));
 
             // Both "var(" and "env(" carry a 3-character name before the '('.
             int openParenIndex = fnIndex + 3;
@@ -150,7 +149,7 @@ public sealed partial class CssStyleEngine
                 }
                 else
                 {
-                    sb.Append(recovered);
+                    Append(recovered);
                     changed = true;
                 }
                 break;
@@ -176,7 +175,7 @@ public sealed partial class CssStyleEngine
             }
             else
             {
-                sb.Append(replacement);
+                Append(replacement);
                 changed = true;
                 isOpen = isOpen || (depth == 0 && !isCustom &&
                     !ReferenceEquals(CssSyntax.CloseOpenConstructs(replacement), replacement));
@@ -197,6 +196,20 @@ public sealed partial class CssStyleEngine
         if (!changed)
             return value;
         return isOpen ? CssSyntax.CloseOpenConstructs(sb.ToString()) : sb.ToString();
+
+        // A function stands for whole tokens. What touches it, as in `var(--a)0`, is another one, and white
+        // space keeps the two from being read as one. A calculation is no exception: it can become a number.
+        void Append(ReadOnlySpan<char> text)
+        {
+            if (sb.Length > 0 && text.Length > 0 &&
+                (CssSyntax.IsNameCharacter(sb[^1]) || sb[^1] is '%' or ')') &&
+                (CssSyntax.IsNameCharacter(text[0]) || text[0] is '.' or '+' or '%'))
+            {
+                sb.Append(' ');
+            }
+
+            sb.Append(text);
+        }
     }
 
     private static string ResolveVarFunction(string inner, Func<string, string?> valueOf, int depth)
@@ -393,4 +406,26 @@ public sealed partial class CssStyleEngine
         < 750 => 400,
         _ => 700,
     };
+
+    // ---- Writing mode ------------------------------------------------------
+
+    /// <summary>
+    /// Makes a <c>writing-mode</c> the keyword it computes to, which for a legacy one is another.
+    /// </summary>
+    /// <remarks>
+    /// The cascade has dropped every declaration of something else, so what is no writing mode here came
+    /// out of a <c>var()</c> or an <c>env()</c>. That is invalid at computed-value time, and the property
+    /// inherits as if it were not declared. No earlier declaration comes back for it.
+    /// </remarks>
+    private static void ResolveWritingMode(IDictionary<string, string> computed)
+    {
+        // `inherit` is folded later, and in the sparse-inheritance projection not at all.
+        if (!computed.TryGetValue("writing-mode", out var value) || IsKeyword(value, "inherit"))
+            return;
+
+        if (CssWritingMode.Normalize(value) is { } keyword)
+            computed["writing-mode"] = keyword;
+        else
+            computed.Remove("writing-mode");
+    }
 }

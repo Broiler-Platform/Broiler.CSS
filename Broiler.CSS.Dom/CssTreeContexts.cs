@@ -20,8 +20,8 @@ internal sealed record CssRuleSource(CssOrigin Origin, DomNode? Tree, int Place,
     private static readonly CssRuleSource User = new(CssOrigin.User, null, CssTreeContexts.Own, null);
     private static readonly CssRuleSource Author = new(CssOrigin.Author, null, CssTreeContexts.Own, null);
 
-    /// <summary>As what parts of which hosts the element shows itself to the tree, which <c>::part()</c> asks for.</summary>
-    internal IReadOnlyList<CssExposedParts> Parts { get; init; } = [];
+    /// <summary>As what the element shows itself to the tree, which <c>::part()</c> asks for.</summary>
+    internal CssShownParts? PartOf { get; init; }
 
     /// <summary>Whether the rules can reach the element through <c>::part()</c> alone: it is in a component of the tree.</summary>
     internal bool IsForPartsOnly { get; init; }
@@ -36,7 +36,7 @@ internal sealed record CssRuleSource(CssOrigin Origin, DomNode? Tree, int Place,
 }
 
 /// <summary>The names under which an element inside of <paramref name="Host"/> is one of its parts.</summary>
-internal sealed record CssExposedParts(DomElement Host, IReadOnlySet<string> Names);
+internal sealed record CssShownParts(DomElement Host, IReadOnlySet<string> Names);
 
 /// <summary>
 /// The trees whose style sheets can reach an element, and the order in which their rules compete.
@@ -70,8 +70,8 @@ internal sealed class CssTreeContexts
     private readonly DomNode _root;
     private readonly List<(DomElement Slot, DomNode Root)> _slots = [];
 
-    // From the component the element is in outward.
-    private List<CssExposedParts>? _parts;
+    // Of the component the element is in, and then of those around it.
+    private List<CssShownParts>? _parts;
 
     // The answer to the last question. The rules of a tree come one after the other.
     private DomNode? _asked;
@@ -107,9 +107,10 @@ internal sealed class CssTreeContexts
 
     private CssRuleSource? Find(DomNode tree)
     {
-        // From inside its own tree a part is one of `:host`.
+        // From inside of its own tree a part is one of `:host`. What a component in that tree hands on is none
+        // there, as in Chromium: `x-i::part(q)` names that.
         if (ReferenceEquals(_root, tree))
-            return new CssRuleSource(CssOrigin.Author, tree, Own, Slot: null) { Parts = PartsFor(tree) };
+            return new CssRuleSource(CssOrigin.Author, tree, Own, Slot: null) { PartOf = Parts is [var own, ..] ? own : null };
 
         for (var index = 0; index < _slots.Count; index++)
         {
@@ -123,36 +124,28 @@ internal sealed class CssTreeContexts
         for (var index = 0; index < Parts.Count; index++)
         {
             if (ReferenceEquals(Parts[index].Host.GetRootNode(), tree))
-                return new CssRuleSource(CssOrigin.Author, tree, Math.Max(Own - 1 - index, 0), Slot: null) { Parts = PartsFor(tree), IsForPartsOnly = true };
+                return new CssRuleSource(CssOrigin.Author, tree, Math.Max(Own - 1 - index, 0), Slot: null) { PartOf = Parts[index], IsForPartsOnly = true };
         }
 
         return null;
     }
 
-    /// <summary>
-    /// The parts <paramref name="tree"/> can name: those of a host in it, and with <c>:host</c> its own. What a
-    /// component in it hands on is none of its own there, as in Chromium: <c>x-i::part(q)</c> names that.
-    /// </summary>
-    private List<CssExposedParts> PartsFor(DomNode tree) => Parts.FindAll(parts =>
-        ReferenceEquals(parts.Host.GetRootNode(), tree) ||
-        ReferenceEquals(_root, tree) && ReferenceEquals(parts.Host.InternalShadowRoot, tree));
-
-    private List<CssExposedParts> Parts => _parts ??= FindParts();
+    private List<CssShownParts> Parts => _parts ??= FindParts();
 
     /// <summary>
     /// As what the element shows itself outside of the component it is in, by its <c>part</c> attribute, and
     /// outside of those around that, as far as each hands it on with <c>exportparts</c>.
     /// </summary>
-    private List<CssExposedParts> FindParts()
+    private List<CssShownParts> FindParts()
     {
-        var found = new List<CssExposedParts>();
+        var found = new List<CssShownParts>();
         if (_root is not DomShadowRoot tree || _element.GetAttribute("part") is not { } attribute)
             return found;
 
         var names = new HashSet<string>(attribute.Split([' ', '\t', '\n', '\r', '\f'], StringSplitOptions.RemoveEmptyEntries), StringComparer.Ordinal);
         while (names.Count > 0 && tree.Host is { } host)
         {
-            found.Add(new CssExposedParts(host, names));
+            found.Add(new CssShownParts(host, names));
             if (host.GetRootNode() is not DomShadowRoot around)
                 break;
 

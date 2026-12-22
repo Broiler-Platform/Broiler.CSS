@@ -30,7 +30,8 @@ namespace Broiler.CSS.Dom;
 /// browser's invalidation set, and deliberately so.
 /// </para>
 /// <para>
-/// <b>Four sources, not one.</b> The names a selector spells out are the obvious one. The next two are
+/// <b>Four sources, not one.</b> The names a selector spells out are the obvious one, be it a rule's or
+/// one of an <c>@scope</c>, which decides where the rules in it apply. The next two are
 /// easy to miss. A pseudo-class tests an attribute without spelling it out: <c>button:disabled</c> is a
 /// test of <c>disabled</c>, on the button and on a <c>&lt;fieldset&gt;</c> around it, so each files
 /// what the selector matcher reads to answer for it
@@ -148,6 +149,10 @@ public sealed class CascadeInvalidationSet
                     // apply, but this set outlives no build and costs one hash entry per name: a
                     // group that is inert today is not worth a second code path.
                     case CssAtRule atRule:
+                        // What stands between the selectors of an @scope names nothing, and is skipped.
+                        if (atRule.Name.Equals("scope", StringComparison.OrdinalIgnoreCase))
+                            conservative |= !set.ScanSelector(atRule.Prelude);
+
                         conservative |= !set.ScanDeclarations(atRule.Declarations);
                         Walk(atRule.Rules);
                         break;
