@@ -25,10 +25,14 @@ public sealed class CssParser
     // What a block is nested in. Parent is the selector of the nearest style rule: what `&` stands for, and
     // what the selectors in the block are relative to. It is null at the top level and directly in an
     // @scope, where selectors stay as they are written. That those of an @scope are relative to its scoping
-    // root is left to the cascade, and so it goes for a Parent in one.
-    private readonly record struct Nesting(string? Parent, bool InStyleRule, bool InScope)
+    // root is left to the cascade, and so it goes for a Parent in one. ParentRule is what the rules in the block
+    // are told of that style rule. An @scope in between does not change it.
+    private readonly record struct Nesting(string? Parent, CssParentRule? ParentRule, bool InScope)
     {
-        public Nesting InRule(string selector) => this with { Parent = selector, InStyleRule = true };
+        public bool InStyleRule => ParentRule is not null;
+
+        public Nesting InRule(string selector, string selectorAsWritten) =>
+            this with { Parent = selector, ParentRule = new CssParentRule(selectorAsWritten, ParentRule) };
 
         public Nesting InScopeBody() => this with { Parent = null, InScope = true };
     }
@@ -193,11 +197,11 @@ public sealed class CssParser
 
             var blockStart = Index + 1;
             var (declarations, nestedRules) = ParseStyleRuleBlock(
-                text[blockStart..close], sourceOffset + blockStart, nesting.InRule(effectiveSelector));
+                text[blockStart..close], sourceOffset + blockStart, nesting.InRule(effectiveSelector, selectorText));
             rules.Add(new CssStyleRule(
                 selectors,
                 declarations,
-                new CssSourceRange(sourceOffset + ruleStart, ruleEnd - ruleStart)));
+                new CssSourceRange(sourceOffset + ruleStart, ruleEnd - ruleStart)) { ParentRule = nesting.ParentRule });
             // CSS Nesting §: nested rules desugar to independent flattened rules placed
             // immediately after their parent, so the cascade's document-order tie-break keeps
             // a nested declaration winning over an equally-specific one in front of it in the
@@ -248,7 +252,7 @@ public sealed class CssParser
                 null,
                 null,
                 null,
-                new CssSourceRange(sourceOffset + start, text.Length - start));
+                new CssSourceRange(sourceOffset + start, text.Length - start)) { ParentRule = nesting.ParentRule };
         }
 
         var preludeText = CssSyntax.TrimPreservingEscapes(CssSyntax.RemoveComments(text[position..delimiter.Index]));
@@ -261,7 +265,7 @@ public sealed class CssParser
                 null,
                 null,
                 null,
-                new CssSourceRange(sourceOffset + start, position - start));
+                new CssSourceRange(sourceOffset + start, position - start)) { ParentRule = nesting.ParentRule };
         }
 
         var close = FindClosingBrace(text, delimiter.Index);
@@ -303,7 +307,7 @@ public sealed class CssParser
             // An @scope around it changes nothing (CSS Cascade 6 §"scope-scope"). In a style rule it is not
             // valid, and with selectors that are relative to one it has no keyframes.
             nestedRules = ParseRules(blockText, sourceOffset + blockStart,
-                nesting.InStyleRule ? nesting.InRule(nesting.Parent ?? ScopingRoot) : default);
+                nesting.InStyleRule ? nesting with { Parent = nesting.Parent ?? ScopingRoot } : default);
         else if (name is "scope")
         {
             // CSS Cascade 6 §"scoped-declarations": the body of an @scope holds what that of a style rule
@@ -326,7 +330,7 @@ public sealed class CssParser
             blockText,
             declarations,
             nestedRules,
-            new CssSourceRange(sourceOffset + start, position - start));
+            new CssSourceRange(sourceOffset + start, position - start)) { ParentRule = nesting.ParentRule };
     }
 
     private CssDeclarationBlock ParseDeclarationBlock(string text, int sourceOffset)
@@ -457,7 +461,10 @@ public sealed class CssParser
             nestedRules.Add(new CssStyleRule(
                 CssSelectorParser.Parse(nesting.Parent ?? ScopingRoot),
                 new CssDeclarationBlock(run),
-                new CssSourceRange(sourceOffset + runStart, text.AsSpan(runStart, runEnd - runStart).TrimEnd().Length)));
+                new CssSourceRange(sourceOffset + runStart, text.AsSpan(runStart, runEnd - runStart).TrimEnd().Length))
+            {
+                ParentRule = nesting.ParentRule,
+            });
             run.Clear();
         }
 
@@ -549,13 +556,13 @@ public sealed class CssParser
 
             var blockStart = delimiterIndex + 1;
             var (childDeclarations, childNested) = ParseStyleRuleBlock(
-                text[blockStart..close], sourceOffset + blockStart, nesting.InRule(nestedSelector));
+                text[blockStart..close], sourceOffset + blockStart, nesting.InRule(nestedSelector, prelude));
 
             EndRun();
             nestedRules.Add(new CssStyleRule(
                 selectors,
                 childDeclarations,
-                new CssSourceRange(sourceOffset + ruleStart, ruleEnd - ruleStart)));
+                new CssSourceRange(sourceOffset + ruleStart, ruleEnd - ruleStart)) { ParentRule = nesting.ParentRule });
             nestedRules.AddRange(childNested);
             position = ruleEnd;
         }

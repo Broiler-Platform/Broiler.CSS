@@ -2761,21 +2761,116 @@ public sealed class CssStyleEngineTests
         Append(list, "li", "one", "item x");
         Append(list, "li", "two", "item");
         Append(list, "li", "three", "item item-primary");
+
+        Assert.Equal(expected, ElementsWithAColor(document, css));
+    }
+
+    private static DomElement Append(DomElement parent, string tag, string id, string className)
+    {
+        var element = parent.OwnerDocument.CreateElement(tag);
+        element.Id = id;
+        element.ClassName = className;
+        parent.AppendChild(element);
+        return element;
+    }
+
+    // The ids of the elements that the sheet declares a color for
+    private static string ElementsWithAColor(DomDocument document, string css)
+    {
         var engine = EngineWith(css);
+        return string.Join(' ', document.Descendants().OfType<DomElement>()
+            .Where(element => engine.GetCascadedDeclaredValues(element).ContainsKey("color"))
+            .Select(element => element.Id));
+    }
 
-        var styled = document.Descendants().OfType<DomElement>()
-            .Where(element => engine.GetCascadedDeclaredValues(element).ContainsKey("color"));
+    // <div id="wrap" class="wrap"><p id="y" class="y"><a id="one" class="btn x"><a id="two" class="btn y"></p></div>
+    // <a id="three" class="btn">
+    private static DomDocument WrappedLinks()
+    {
+        var (document, _, body) = NewDocument();
+        var paragraph = Append(Append(body, "div", "wrap", "wrap"), "p", "y", "y");
+        Append(paragraph, "a", "one", "btn x");
+        Append(paragraph, "a", "two", "btn y");
+        Append(body, "a", "three", "btn");
+        return document;
+    }
 
-        Assert.Equal(expected, string.Join(' ', styled.Select(element => element.Id)));
+    // A browser drops a rule that is not valid with all that is nested in it. The parser cannot tell, and an `&` that
+    // does not start its selector becomes an `:is()`, which drops an invalid parent. So the first two of these were
+    // for every link, and the third for every .y.
+    [Theory]
+    [InlineData(".wrap :bogus { a:not(.y &) { color: red } }")]
+    [InlineData(".wrap input:-moz-focusring { a:not(.y &) { color: red } }")]
+    [InlineData(".wrap :bogus { :is(.y, &) { color: red } }")]
+    [InlineData(":bogus, :nope { a:not(&) { color: red } }")]
+    [InlineData(".wrap::before:bogus { a:not(.y &) { color: red } }")]
+    [InlineData(".wrap:before:bogus { a:not(.y &) { color: red } }")]
+    [InlineData(".btn { &-primary { a:not(.y &) { color: red } } }")]
+    // At any depth, and in a group
+    [InlineData(".wrap :bogus { b { a:not(.y &) { color: red } } }")]
+    [InlineData(".wrap { :bogus & { a:not(.y &) { color: red } } }")]
+    [InlineData(".wrap :bogus { @media all { a:not(.y &) { color: red } } }")]
+    [InlineData("@media all { .wrap :bogus { a:not(.y &) { color: red } } }")]
+    [InlineData(".wrap :bogus { @layer { a:not(.y &) { color: red } } }")]
+    [InlineData(".wrap :bogus { @scope (a:not(.y &)) { :scope { color: red } } }")]
+    [InlineData(".wrap :bogus { @scope (a:not(.y &)) { color: red } }")]
+    [InlineData("@scope (.wrap) { :bogus { a:not(.y &) { color: red } } }")]
+    public void What_Is_Nested_In_An_Invalid_Rule_Styles_Nothing(string css) =>
+        Assert.Equal("", ElementsWithAColor(WrappedLinks(), css));
 
-        DomElement Append(DomElement parent, string tag, string id, string className)
-        {
-            var element = document.CreateElement(tag);
-            element.Id = id;
-            element.ClassName = className;
-            parent.AppendChild(element);
-            return element;
-        }
+    // One valid selector is enough. For a browser the rule is invalid all the same, but the cascade keeps the valid
+    // rest of a list. What is nested in the rule stays with it, for the elements that the rest matches.
+    [Theory]
+    [InlineData(".btn, :bogus { color: red }", "one two three")]
+    [InlineData(".btn, :bogus { .wrap & { color: red } }", "one two")]
+    [InlineData(":bogus, .x { a:not(&) { color: red } }", "two three")]
+    [InlineData(".btn, :bogus { @media all { .wrap & { color: red } } }", "one two")]
+    [InlineData(".btn { :bogus &, .wrap & { &.x { color: red } } }", "one")]
+    [InlineData(".btn { &-y, &.x { .y & { color: red } } }", "one")]
+    public void What_Is_Nested_In_A_List_Applies_For_Its_Valid_Selectors(string css, string expected) =>
+        Assert.Equal(expected, ElementsWithAColor(WrappedLinks(), css));
+
+    // A valid rule may match nothing as well, and what is nested in it applies.
+    [Theory]
+    [InlineData("#nope")]
+    [InlineData(":hover")]
+    [InlineData(".wrap:target-current")]
+    [InlineData(".wrap:is(:bogus)")]
+    [InlineData(".wrap:not(:is(:bogus))")]
+    [InlineData("[title=':bogus']")]
+    [InlineData(@".a\:bogus")]
+    [InlineData(@".a\::hover")]
+    [InlineData(".wrap::before")]
+    [InlineData(".wrap::placeholder")]
+    [InlineData(".wrap::-webkit-scrollbar:horizontal")]
+    [InlineData("::part(label):hover")]
+    public void What_Is_Nested_In_A_Valid_Rule_Applies_Whatever_That_Matches(string parent) =>
+        Assert.Equal("one two three", ElementsWithAColor(WrappedLinks(), $"{parent} {{ a:not(.y &) {{ color: red }} }}"));
+
+    // Were b declared in there, the layer a would come after it and win.
+    [Theory]
+    [InlineData(".wrap :bogus { @layer b { } }")]
+    [InlineData(".wrap :bogus { @layer b; }")]
+    [InlineData(".wrap :bogus { p { @media all { @layer b { } } } }")]
+    public void An_Invalid_Rule_Declares_No_Layer(string css)
+    {
+        var link = WrappedLinks().Descendants().OfType<DomElement>().First(element => element.Id == "one");
+        var engine = EngineWith(css + " @layer a { a { color: red } } @layer b { a { color: green } }");
+
+        Assert.Equal("green", engine.GetComputedStyle(link).GetPropertyValue("color"));
+    }
+
+    [Fact]
+    public void An_Invalid_Rule_Registers_No_Property()
+    {
+        const string property = "@property --n { syntax: '*'; inherits: false; initial-value: 5 }";
+        var link = WrappedLinks().Descendants().OfType<DomElement>().First(element => element.Id == "one");
+
+        string? OrderWith(string css) =>
+            EngineWith(css + " a { order: var(--n, 1) }").GetComputedStyle(link).GetPropertyValue("order");
+
+        Assert.Equal("5", OrderWith(property));
+        Assert.Equal("1", OrderWith($".wrap :bogus {{ {property} }}"));
     }
 
     // An escaped colon is part of the name it is in and starts no pseudo-element: `.x\:before` is the

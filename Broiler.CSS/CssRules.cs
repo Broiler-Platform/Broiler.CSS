@@ -6,12 +6,37 @@ namespace Broiler.CSS;
 
 public abstract class CssRule
 {
+    /// <summary>
+    /// The style rule that this rule is nested in, also with a group such as <c>@media</c> in between, or null if
+    /// there is none.
+    /// </summary>
+    /// <remarks>
+    /// Browsers drop a style rule that is not valid with all that is nested in it. The parser does not know which
+    /// pseudo-classes there are, and so leaves that to whoever applies the rules. The selector it gives a nested
+    /// rule does not show it: <c>a:not(.x &amp;)</c> in a rule for <c>.nav :bogus</c> becomes
+    /// <c>a:not(.x :is(.nav :bogus))</c>, which is valid and matches every link. Whoever makes a new rule of a parsed
+    /// one has to hand this on.
+    /// </remarks>
+    public CssParentRule? ParentRule { get; init; }
+}
+
+/// <summary>A style rule, as the rules that are nested in it know it.</summary>
+public sealed class CssParentRule(string selectorText, CssParentRule? parentRule)
+{
+    /// <summary>
+    /// Its selectors as they are written, but for comments. A <c>&amp;</c> in them is for its own parent rule.
+    /// </summary>
+    public string SelectorText { get; } = selectorText;
+
+    /// <summary>The style rule that it is nested in itself, or null if there is none.</summary>
+    public CssParentRule? ParentRule { get; } = parentRule;
 }
 
 /// <summary>
-/// A style rule. The parser flattens nested ones (CSS Nesting 1): each follows the rule it was nested in and
-/// has an absolute selector. Declarations that come after a nested rule, or directly in a nested group such
-/// as <c>@media</c>, are a rule of their own in that place, with the selector of the rule they belong to.
+/// A style rule. The parser flattens nested ones (CSS Nesting 1): each follows the rule it was nested in, its
+/// <see cref="CssRule.ParentRule"/>, and has an absolute selector. Declarations that come after a nested rule, or
+/// directly in a nested group such as <c>@media</c>, are a rule of their own in that place, with the selector of
+/// the rule they belong to.
 /// </summary>
 public sealed class CssStyleRule(CssSelectorList selectors, CssDeclarationBlock declarations, CssSourceRange range) : CssRule
 {

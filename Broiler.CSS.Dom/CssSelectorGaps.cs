@@ -19,6 +19,7 @@ public enum CssSelectorGapKind
     /// (<c>:bogus</c>, <c>:matches()</c>, <c>:blank</c>, <c>:-moz-focusring</c>, <c>:-ms-input-placeholder</c>), or one
     /// its argument makes invalid (<c>:host(::before)</c>): it matches nothing. A browser drops the whole
     /// rule; the cascade here drops only the selector it is in, so the rest of a selector list still applies.
+    /// What is nested in the rule applies with that rest, and is dropped if no selector of the list is valid.
     /// </summary>
     Invalid,
 

@@ -2040,6 +2040,9 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
     /// <param name="isScoped">Whether the rule is in an <c>@scope</c>, where <c>:scope</c> may be implied.</param>
     internal static CssCascadeRuleIndex.Target[] TargetsOf(CssStyleRule rule, bool isScoped)
     {
+        if (IsInInvalidRule(rule))
+            return [];
+
         var targets = new List<CssCascadeRuleIndex.Target>(rule.Selectors.Selectors.Count);
         foreach (var selector in rule.Selectors.Selectors)
         {
@@ -2060,6 +2063,33 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
         return [.. targets];
 
         CssSelectorMatcher.ParsedSelector Read(string text) => new(isScoped ? CssCascadeScope.SpellOutRoot(text) : text);
+    }
+
+    /// <summary>
+    /// Whether <paramref name="rule"/> is nested in a style rule that is not valid, at whatever depth. Nothing in
+    /// such a rule counts, be it a style rule, an <c>@layer</c> or an <c>@property</c>.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// The selectors that the parser makes of nested ones do not tell. An <c>:is()</c> around the parent's drops an
+    /// invalid one, so that <c>a:not(.x &amp;)</c> matches every link, and <c>:is(.x, &amp;)</c> every <c>.x</c>.
+    /// </para>
+    /// <para>
+    /// One valid selector is enough to make a rule valid. In a browser all of them have to be, but the cascade
+    /// keeps the valid rest of a list (<see cref="CssSelectorGapKind.Invalid"/>), and what is nested in the rule is
+    /// treated like the rule itself: for <c>.btn, :bogus { color: red; .dark &amp; { color: blue } }</c> a
+    /// <c>.btn</c> is red, and blue in a <c>.dark</c>.
+    /// </para>
+    /// </remarks>
+    internal static bool IsInInvalidRule(CssRule rule)
+    {
+        for (var parent = rule.ParentRule; parent is not null; parent = parent.ParentRule)
+        {
+            if (!CssSelectorMatcher.HasValidSelector(parent.SelectorText))
+                return true;
+        }
+
+        return false;
     }
 
     /// <summary>

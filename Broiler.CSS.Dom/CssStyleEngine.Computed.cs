@@ -75,7 +75,7 @@ public sealed partial class CssStyleEngine
                 continue;
 
             if (atRule.Name.Equals("property", StringComparison.OrdinalIgnoreCase) &&
-                atRule.Declarations is { } declarations)
+                atRule.Declarations is { } declarations && !IsInInvalidRule(atRule))
             {
                 var name = atRule.Prelude.Trim();
                 if (name.StartsWith("--", StringComparison.Ordinal))

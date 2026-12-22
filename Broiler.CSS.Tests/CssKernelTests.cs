@@ -1138,6 +1138,61 @@ public sealed class CssKernelTests
     public void A_Selector_Is_Relative_To_The_Scoping_Root_Unless_It_Names_That(string selector, bool isRelative) =>
         Assert.Equal(isRelative, CssSelectorParser.IsRelativeToScope(selector));
 
+    /// <summary>
+    /// The selector of a nested rule is made an absolute one, which does not tell whether the rule around it was
+    /// valid. So each rule knows that one, as it is written, on either side of a group and of an <c>@scope</c>.
+    /// </summary>
+    [Fact]
+    public void A_Nested_Rule_Knows_The_Rule_Around_It()
+    {
+        var sheet = new CssParser().ParseStyleSheet("""
+            .a/*,*/, :b {
+                .y & { @media all { top: 0; > .z { top: 1px } } left: 0 }
+                @layer l;
+                @scope (.s) { bottom: 0; .t { &-u { .v { } } } }
+                @keyframes k { to { } }
+            }
+            @media all { .w { } }
+            @scope (.x) { > .y { & { } } }
+            .p { @layer q
+            """);
+
+        Assert.Equal(
+            [
+                ".a, :b",
+                ".y :is(.a, :b) < .a, :b",
+                "@media all < .y & < .a, :b",
+                ".y :is(.a, :b) < .y & < .a, :b",
+                ".y :is(.a, :b) > .z < .y & < .a, :b",
+                ".y :is(.a, :b) < .y & < .a, :b",
+                "@layer l < .a, :b",
+                "@scope (:is(.a, :b) .s) < .a, :b",
+                ":where(:scope) < .a, :b",
+                ".t < .a, :b",
+                ":is() < .t < .a, :b",
+                ":is() .v < &-u < .t < .a, :b",
+                "@keyframes k < .a, :b",
+                ":is(.a, :b) to < .a, :b",
+                "@media all",
+                ".w",
+                "@scope (.x)",
+                "> .y",
+                "> .y < > .y",
+                ".p",
+                "@layer q < .p",
+            ],
+            Describe(sheet.Rules));
+
+        static IEnumerable<string> Describe(IEnumerable<CssRule> rules) => rules.SelectMany(static rule =>
+        {
+            var text = rule is CssAtRule group ? $"@{group.Name} {group.Prelude}"
+                : string.Join(", ", ((CssStyleRule)rule).Selectors.Selectors);
+            for (var parent = rule.ParentRule; parent is not null; parent = parent.ParentRule)
+                text += " < " + parent.SelectorText;
+            return Describe((rule as CssAtRule)?.Rules ?? []).Prepend(text);
+        });
+    }
+
     [Fact]
     public void Declarations_After_A_Nested_Rule_Have_A_Source_Range_Of_Their_Own()
     {
