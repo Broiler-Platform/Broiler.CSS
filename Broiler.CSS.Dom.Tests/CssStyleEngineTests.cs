@@ -1938,7 +1938,7 @@ public sealed class CssStyleEngineTests
         Assert.Equal("green", EngineWith(css).GetComputedStyle(link, null, "::before").GetPropertyValue("color"));
     }
 
-    // <a class="btn x" title="::x" part="label">
+    // <a class="btn x" title="::x" part="label">, with the pointer over it
     private static DomElement LinkTitledWithTwoColons()
     {
         var (document, _, body) = NewDocument();
@@ -1946,6 +1946,7 @@ public sealed class CssStyleEngineTests
         link.ClassName = "btn x";
         link.SetAttribute("title", "::x");
         link.SetAttribute("part", "label");
+        link.SetAttribute(CssUserActionStateMarkup.AttributeName, "hover");
         body.AppendChild(link);
         return link;
     }
@@ -1995,6 +1996,29 @@ public sealed class CssStyleEngineTests
         Assert.Equal("green", engine.GetComputedStyle(LinkTitledWithTwoColons()).GetPropertyValue("color"));
     }
 
+    // The one-colon spelling is a pseudo-element wherever it is, not only where the selector ends. With more
+    // after it, it was taken for a pseudo-class that matches every element, and each of these styled the link.
+    [Theory]
+    [InlineData("a:before:hover { color: red; }")]
+    [InlineData("a:after:first-child { color: red; }")]
+    [InlineData("a:first-letter[title] { color: red; }")]
+    [InlineData("a:BEFORE.x { color: red; }")]
+    [InlineData("body:before a { color: red; }")]
+    [InlineData("body:first-line > a { color: red; }")]
+    [InlineData(".btn:before { &.x { color: red; } }")]
+    [InlineData(".btn:after { &:hover { color: red; } }")]
+    public void A_One_Colon_Pseudo_Element_Is_One_With_Anything_After_It(string css) =>
+        Assert.Equal("green", EngineWith("a { color: green; } " + css)
+            .GetComputedStyle(LinkTitledWithTwoColons()).GetPropertyValue("color"));
+
+    // Only :before, :after, :first-line and :first-letter have that spelling.
+    [Theory]
+    [InlineData("a:marker", "::marker")]
+    [InlineData("a:selection", "::selection")]
+    public void Other_Pseudo_Elements_Have_No_One_Colon_Spelling(string selector, string pseudoElement) =>
+        Assert.False(EngineWith(selector + " { color: red; }")
+            .GetCascadedDeclaredValues(LinkTitledWithTwoColons(), pseudoElement).ContainsKey("color"));
+
     // What a ::before query takes. The last `::` of the text used to be taken for the selector's own, which
     // lost a one-colon `:before` behind two colons in an argument or a value. Where the selector itself
     // names two pseudo-elements, the last still decides: `::part(label)::before` is a rule for ::before.
@@ -2002,12 +2026,16 @@ public sealed class CssStyleEngineTests
     [InlineData("a[title=\"::x\"]:before { color: green; }", true)]
     [InlineData("a:is(::before, a):before { color: green; }", true)]
     [InlineData(".btn, .btn::after { &:before { color: green; } }", true)]
+    [InlineData("a:is(:after, a):before { color: green; }", true)]
     [InlineData("a[title=\"::x\"]::before { color: green; }", true)]
     [InlineData("::part(label)::before { color: green; }", true)]
     [InlineData("a:is(::before, a) { color: green; }", false)]
     [InlineData("a:not([title=\"::before\"]) { color: green; }", false)]
     [InlineData("a::before:hover { color: green; }", false)]
     [InlineData("a::marker:before { color: green; }", false)]
+    [InlineData("a:before:before { color: green; }", false)]
+    [InlineData("a:first-line:before { color: green; }", false)]
+    [InlineData("a:before:hover { color: green; }", false)]
     [InlineData(".btn, .btn::before { &:after { color: green; } }", false)]
     public void Only_What_A_Selector_Ends_In_Is_Its_Pseudo_Element(string css, bool styled)
     {

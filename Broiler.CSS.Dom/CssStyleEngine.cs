@@ -1514,7 +1514,13 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
     private bool SelectorMatchesComputedStyleTarget(DomElement element, string selector, string? pseudoElement)
     {
         if (pseudoElement is null)
-            return !ContainsPseudoElementSelector(selector) && _matcher.Matches(element, selector);
+        {
+            return !ContainsPseudoElementSelector(selector)
+                && _matcher.Matches(element, selector)
+                // One colon with more after it, as in `a:before:hover`, takes reading the selector to see, so
+                // that is left for the few that match.
+                && CssSelectorMatcher.PseudoElementStart(selector) < 0;
+        }
 
         if (!TryStripPseudoElementSelector(selector, pseudoElement, out var baseSelector))
             return false;
@@ -1523,8 +1529,8 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
     }
 
     /// <summary>
-    /// Whether <paramref name="selector"/> is for a pseudo-element, so that its rule does not style the
-    /// element itself.
+    /// Whether <paramref name="selector"/> is for a pseudo-element, which it ends in or spells with two
+    /// colons, so that its rule does not style the element itself.
     /// </summary>
     /// <remarks>
     /// A <c>::</c> in an argument or a value does not make it one. It used to, which lost the rules of
@@ -1538,7 +1544,7 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
             || EndsWithPseudoElement(selector, ":first-line")
             || EndsWithPseudoElement(selector, ":first-letter")
             // Asked last: it has to read the selector, and most that have a `::` end in one of these.
-            || CssSelectorMatcher.PseudoElementStart(selector) >= 0;
+            || CssSelectorMatcher.PseudoElementStart(selector, oneColon: false) >= 0;
     }
 
     /// <summary>
@@ -1566,10 +1572,11 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
         }
 
         // The one-colon spelling, of a selector that names no other pseudo-element. A `::` in an argument
-        // or a value is not one: `a[title="::x"]:before` is for ::before.
+        // or a value is not one: `a[title="::x"]:before` is for ::before. Nor is `:marker`, which has only
+        // the two-colon spelling.
         var singleColonSuffix = pseudoElement[1..];
         if (!EndsWithPseudoElement(selector, singleColonSuffix)
-            || CssSelectorMatcher.PseudoElementStart(selector) >= 0)
+            || CssSelectorMatcher.PseudoElementStart(selector) != selector.Length - singleColonSuffix.Length)
             return false;
 
         baseSelector = OriginatingSelector(selector[..^singleColonSuffix.Length]);
