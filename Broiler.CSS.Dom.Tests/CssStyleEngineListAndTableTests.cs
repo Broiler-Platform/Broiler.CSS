@@ -185,6 +185,91 @@ public sealed class CssStyleEngineListAndTableTests
     }
 
     /// <summary>
+    /// The renderer has the spacing of a table from its <c>cellspacing</c>, too, which is not in the cascade. It inherits that
+    /// by itself, but it lets the attribute of an element count over what that inherits, unless it is told of a spacing.
+    /// </summary>
+    /// <param name="elements">
+    /// The name, the <c>cellspacing</c> and the style of an element that is in the one before it. It is about the last.
+    /// </param>
+    [Theory]
+    // The attribute of the table around counts, and not the 2px that the style sheet of the browser has for that.
+    [InlineData("0px", "table|0|", "td||", "table||border-spacing: inherit")]
+    [InlineData("5px", "table|5|", "td||", "table||border-spacing: unset")]
+    [InlineData("5px", "table|5|", "td||", "table||all: inherit")]
+    [InlineData("5px", "table|5|", "td||", "table||border-spacing: inherit", "td||", "table||border-spacing: inherit")]
+    [InlineData("5px", "table|5|", "td||", "table|5|border-spacing: inherit")]
+    [InlineData("5px", "table|5|", "td||border-spacing: inherit", "table|5|border-spacing: inherit")]
+    // The attribute of the element itself does not count over a declaration, wherever that inherits from.
+    [InlineData("7px", "div||border-spacing: 7px", "table|3|border-spacing: inherit")]
+    [InlineData("7px", "div||border-spacing: 7px", "table|3|border-spacing: unset")]
+    [InlineData("7px", "div||border-spacing: 7px", "table|3|border-spacing: var(--none)")]
+    [InlineData("7px", "div||border-spacing: 7px", "table|3|all: inherit")]
+    [InlineData("7px", "div||border-spacing: 7px", "table|3|all: unset")]
+    [InlineData("0px", "div||border-spacing: 0px", "table|3|border-spacing: inherit")]
+    [InlineData("0px", "div||", "table|3|border-spacing: inherit")]
+    [InlineData("2px", "table||", "td||", "table|3|border-spacing: inherit")]
+    [InlineData("8px", "table|5|border-spacing: 8px", "td||", "table|3|border-spacing: inherit")]
+    [InlineData("8px", "table|5|", "td||border-spacing: 8px", "table|3|border-spacing: inherit")]
+    [InlineData("7px", "div||border-spacing: 7px", "table|5|all: unset", "td||", "table|3|border-spacing: inherit")]
+    // Without a declaration it counts, and a revert-layer goes back to it. An initial does not.
+    [InlineData("3px", "div||border-spacing: 7px", "table|3|")]
+    [InlineData("3px", "div||border-spacing: 7px", "table|3|border-spacing: revert-layer")]
+    [InlineData("0px", "div||border-spacing: 7px", "table|3|border-spacing: initial")]
+    public void The_Renderer_Has_A_Spacing_From_Attributes_Too(string expected, params string[] elements)
+    {
+        DomNode last = Add(new DomDocument(), "html");
+        foreach (var element in elements.Select(static element => element.Split('|')))
+        {
+            last = Add(last, element[0], style: element[2]);
+            if (element[1].Length > 0)
+                ((DomElement)last).SetAttribute("cellspacing", element[1]);
+        }
+
+        // The renderer also asks an engine without the style sheet of the browser, which does not count over the attribute.
+        var author = new CssStyleEngine();
+        var engine = new CssStyleEngine();
+        engine.AddStyleSheet(new CssParser().ParseStyleSheet("table { border-spacing: 2px }"), CssOrigin.UserAgent);
+
+        Assert.Equal(expected, SpacingOf((DomElement)last));
+
+        string SpacingOf(DomElement element)
+        {
+            var told = SpacingFor(engine, element);
+            if (element.GetAttribute("cellspacing") is { } attribute && (told is null || SpacingFor(author, element) is null))
+                return $"{attribute}px";
+
+            return told ?? (element.ParentElement is { } parent ? SpacingOf(parent) : "0px");
+        }
+    }
+
+    /// <summary>What the renderer is told is up to the attribute of the element, and to those further up.</summary>
+    [Fact]
+    public void The_Renderer_Follows_A_Change_Of_An_Attribute()
+    {
+        // No rule asks for the attribute.
+        var engine = new CssStyleEngine();
+        engine.AddStyleSheet(new CssParser().ParseStyleSheet("table::before { border-spacing: inherit }"));
+        var outer = Add(Add(new DomDocument(), "html"), "table");
+        var inner = Add(Add(outer, "td"), "table", style: "border-spacing: inherit");
+        Assert.Null(SpacingFor(engine, inner));
+
+        inner.SetAttribute("cellspacing", "3");
+        Assert.Equal("0px", SpacingFor(engine, inner));
+
+        outer.SetAttribute("cellspacing", "5");
+        Assert.Null(SpacingFor(engine, inner));
+
+        outer.SetAttribute("style", "border-spacing: 8px");
+        Assert.Equal("8px", SpacingFor(engine, inner));
+
+        // A pseudo-element does not have the attributes of its element, and inherits from that.
+        Assert.DoesNotContain("border-spacing", engine.GetCascadedStyle(inner, "::before").Keys);
+    }
+
+    private static string? SpacingFor(CssStyleEngine engine, DomElement element) =>
+        engine.GetCascadedStyle(element, includeInlineStyle: true).GetValueOrDefault("border-spacing");
+
+    /// <summary>
     /// The <paramref name="properties"/> of an element, separated by spaces. A script, HtmlBridge and the renderer have to have
     /// the same.
     /// </summary>
