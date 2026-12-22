@@ -21,7 +21,8 @@ namespace Broiler.CSS.Dom;
 /// <para>
 /// What the engine cannot judge is not false but <em>unknown</em>, which is null in the
 /// <c>bool?</c> of the methods below: a feature it does not know, a malformed range, a bound it cannot
-/// read, a query function it does not support, and a size where there is no container to ask for it,
+/// read (one in percent or container units, or in viewport units where there is no viewport), a query
+/// function it does not support, and a size where there is no container to ask for it,
 /// such as the height within an <c>inline-size</c> container. As with <see cref="MediaMatch"/>, a
 /// plain bool would let <c>not</c> turn a condition the engine cannot honour into one that matches
 /// everything. The operators <c>!</c>, <c>&amp;</c> and <c>|</c> of <c>bool?</c> are three-valued
@@ -599,12 +600,17 @@ public sealed partial class CssStyleEngine
         }
     }
 
-    private static double? ParseFeatureLength(string value)
+    /// <summary>
+    /// The pixels of a bound, or null if the engine cannot read it: a percentage, a container unit, a
+    /// viewport unit without a viewport, or no length at all. The viewport is the one
+    /// <see cref="ResolveContainerLength"/> takes, so that the two sides of a comparison agree on it.
+    /// </summary>
+    private double? ParseFeatureLength(string value)
     {
         var v = value.Trim();
         if (v.Length == 0 || v.Contains('%'))
             return null;
-        var px = CssLengthParser.ParseToPixels(v);
+        var px = CssLengthParser.ParseToPixels(v, _environment.ViewportWidth, _environment.ViewportHeight);
         return double.IsNaN(px) ? null : px;
     }
 }
