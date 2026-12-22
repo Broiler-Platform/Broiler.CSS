@@ -129,8 +129,8 @@ internal sealed class CssCascadeRuleIndex
 
     /// <summary>
     /// Builds an index over the sheets in cascade order. <paramref name="mediaApplies"/> and
-    /// <paramref name="supportsApplies"/> decide the environment-fixed conditional groups now;
-    /// <c>@container</c> groups are kept for per-element evaluation.
+    /// <paramref name="supportsApplies"/> decide the environment-fixed conditional groups now, for the
+    /// layer order as well as for the rules; <c>@container</c> groups are kept for per-element evaluation.
     /// </summary>
     internal static CssCascadeRuleIndex Build(
         IReadOnlyList<CssStyleEngine.StyleSheetEntry> sheets,
@@ -158,7 +158,7 @@ internal sealed class CssCascadeRuleIndex
                     order = new CssCascadeLayerOrder();
                     layerOrders[(origin, tree)] = order;
                 }
-                order.Scan(sheet.Rules);
+                order.Scan(sheet.Rules, mediaApplies, supportsApplies);
             }
 
             foreach (var order in layerOrders.Values)

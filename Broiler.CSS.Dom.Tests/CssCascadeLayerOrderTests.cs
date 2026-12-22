@@ -323,6 +323,42 @@ public sealed class CssCascadeLayerOrderTests
         Assert.Equal(["wide", "grid"], order.OrderedLayerNames);
     }
 
+    // Above, without an environment, every group counts. The engine has one.
+    [Theory]
+    [InlineData("@media not all { @layer b; }")]
+    [InlineData("@media not all { @layer b { p { color: red; } } }")]
+    [InlineData("@supports (unknown: 1) { @layer b; }")]
+    [InlineData("@media all { @supports (unknown: 1) { @layer b; } }")]
+    [InlineData("@supports (color: red) { @media not all { @layer b; } }")]
+    [InlineData("@import url(x.css) layer(b) not all;")]
+    [InlineData("@import url(x.css) layer(b) supports(unknown: 1);")]
+    public void Layers_Are_Not_Declared_By_What_Does_Not_Apply(string css) =>
+        Assert.Equal(["a", "b"], OrderInEngine(css + " @layer a, b;"));
+
+    [Fact]
+    public void Sublayers_Are_Not_Declared_By_What_Does_Not_Apply() =>
+        Assert.Equal(["z.a", "z.b", "z"], OrderInEngine("@layer z { @media not all { @layer b; } @layer a, b; }"));
+
+    [Theory]
+    [InlineData("@media all { @layer b; }")]
+    [InlineData("@supports (color: red) { @layer b; }")]
+    [InlineData("@import url(x.css) layer(b) all;")]
+    [InlineData("@import url(x.css) layer(b) supports(color: red);")]
+    [InlineData("@import url(x.css) layer(b) supports(not (unknown: 1)) all;")]
+    // Whether these apply depends on the element, and there is one order for all elements.
+    [InlineData("@container (min-width: 99999px) { @layer b; }")]
+    [InlineData("@scope (.none) { @layer b; }")]
+    [InlineData("@starting-style { @layer b; }")]
+    public void Layers_Are_Declared_By_What_Applies_Or_May(string css) =>
+        Assert.Equal(["b", "a"], OrderInEngine(css + " @layer a, b;"));
+
+    private static IReadOnlyList<string> OrderInEngine(string css)
+    {
+        var engine = new CssStyleEngine();
+        engine.AddStyleSheet(Parse(css));
+        return engine.GetLayerOrder().OrderedLayerNames;
+    }
+
     [Fact]
     public void Rule_Index_Includes_Rules_Inside_Layer_Blocks_With_Correct_Layer_Index()
     {
