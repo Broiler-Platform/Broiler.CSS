@@ -235,10 +235,10 @@ internal sealed class CssCascadeRuleIndex
                             var nestedLayerIndex = layerOrders.TryGetValue(origin, out var order)
                                 ? order.GetLayerIndex(atRule)
                                 : layerIndex;
-                            if (nestedLayerIndex < 0)
-                                nestedLayerIndex = layerIndex;
 
-                            Walk(atRule.Rules, origin, containerConditions, nestedLayerIndex);
+                            // A block without an index has an invalid name, and nothing in it applies.
+                            if (nestedLayerIndex >= 0)
+                                Walk(atRule.Rules, origin, containerConditions, nestedLayerIndex);
                         }
                         break;
                 }

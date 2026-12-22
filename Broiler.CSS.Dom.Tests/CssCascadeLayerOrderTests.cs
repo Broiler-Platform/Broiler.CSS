@@ -158,6 +158,82 @@ public sealed class CssCascadeLayerOrderTests
         Assert.Equal("base", order.OrderedLayerNames[2]);
     }
 
+    // Whether a block or a statement declares it, and in whichever group.
+    [Theory]
+    [InlineData("@layer { @layer l { } }", "$anon_1.l", "$anon_1")]
+    [InlineData("@layer { @layer { } }", "$anon_1.$anon_2", "$anon_1")]
+    [InlineData("@layer { @layer b, a; @layer a.c; }", "$anon_1.b", "$anon_1.a.c", "$anon_1.a", "$anon_1")]
+    [InlineData("@layer { @media all { @layer l { } } }", "$anon_1.l", "$anon_1")]
+    [InlineData("@layer { @layer { @layer l { } } }", "$anon_1.$anon_2.l", "$anon_1.$anon_2", "$anon_1")]
+    [InlineData("@layer m { @layer { @layer l { } } }", "m.$anon_1.l", "m.$anon_1", "m")]
+    [InlineData("@layer m { @layer l { } }", "m.l", "m")]
+    [InlineData("@layer { @layer l { } } @layer l { }", "$anon_1.l", "$anon_1", "l")]
+    [InlineData("@layer { @layer l { } } @layer { @layer l { } }", "$anon_1.l", "$anon_1", "$anon_2.l", "$anon_2")]
+    public void Layer_Inside_An_Anonymous_Layer_Sorts_As_Its_Sublayer(string css, params string[] expected)
+    {
+        var order = CssCascadeLayerOrder.Build(Parse(css).Rules);
+
+        Assert.Equal(expected, order.OrderedLayerNames);
+    }
+
+    [Fact]
+    public void Identifier_Of_An_Anonymous_Layer_Names_It_As_A_Parent()
+    {
+        var order = new CssCascadeLayerOrder();
+        var outer = order.DeclareAnonymousLayer();
+
+        var named = order.DeclareLayer("l", outer);
+        var inner = order.DeclareAnonymousLayer(outer);
+        order.DeclareStatement("s", outer);
+        order.Scan(Parse("@import url(a.css) layer(i); @import url(b.css) layer; @layer b { }").Rules, outer);
+
+        Assert.Equal($"{outer}.l", named);
+        Assert.Equal(
+            [named, inner, $"{outer}.s", $"{outer}.i", $"{outer}.$anon_3", $"{outer}.b", outer],
+            order.OrderedLayerNames);
+    }
+
+    // Nor do the statement and the block in it, which would put b before a.
+    [Theory]
+    [InlineData("1x")]
+    [InlineData("a, b")]
+    [InlineData("\"x\"")]
+    [InlineData("a..b")]
+    [InlineData(",")]
+    public void Block_With_An_Invalid_Name_Declares_No_Layer(string name)
+    {
+        var sheet = Parse($$"""
+            @layer {{name}} {
+                @layer b;
+                @media all { @layer a { p { color: red; } } }
+            }
+            @layer a, b;
+            """);
+
+        var order = CssCascadeLayerOrder.Build(sheet.Rules);
+
+        Assert.Equal(["a", "b"], order.OrderedLayerNames);
+        Assert.Equal(-1, order.GetLayerIndex(Assert.IsType<CssAtRule>(sheet.Rules[0])));
+    }
+
+    // The layer(...) is then no layer, but a media query that nothing matches.
+    [Theory]
+    [InlineData("1x")]
+    [InlineData("a, b")]
+    [InlineData("\"x\"")]
+    [InlineData("a..b")]
+    [InlineData(",")]
+    [InlineData("")]
+    public void Import_With_An_Invalid_Layer_Name_Declares_No_Layer(string name)
+    {
+        var sheet = Parse($"@import url(a.css) layer({name}); @layer b;");
+
+        var order = CssCascadeLayerOrder.Build(sheet.Rules);
+
+        Assert.Equal(["b"], order.OrderedLayerNames);
+        Assert.Equal(-1, order.GetLayerIndex(Assert.IsType<CssAtRule>(sheet.Rules[0])));
+    }
+
     [Fact]
     public void Import_Layers_Are_Recognized_During_Scan()
     {
