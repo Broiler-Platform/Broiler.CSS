@@ -602,12 +602,16 @@ public sealed class CssCascadeLayerSortingTests
     [InlineData("@container (min-width: 99999px) { @layer b { #i { order: 1 } } }", "2")]
     [InlineData("@import url(x.css) layer(b) not all;", "3")]
     [InlineData("@import url(x.css) layer(b) all;", "2")]
+    [InlineData("@import url(x.css) layer(b) supports(unknown: 1);", "3")]
+    [InlineData("@import url(x.css) layer(b) supports(color: red);", "2")]
+    [InlineData("@import url(x.css) layer(b) supports(color: red) not all;", "3")]
     public void Layers_Have_Their_Place_From_What_Applies(string first, string expected)
     {
         var css = first + " @layer a { #i { order: 2 } } @layer b { #i { order: 3 } }";
 
-        // The import with its sheet, and as the engine finds it without a loader.
+        // An import with its sheet, with one that cannot be had, and as the engine finds it without a loader.
         AssertOrder(expected, css, new SingleSheetLoader("#i { order: 1 }"));
+        AssertOrder(expected, css, new SingleSheetLoader(null));
         AssertOrder(expected, css);
     }
 
@@ -656,7 +660,7 @@ public sealed class CssCascadeLayerSortingTests
         return (engine, element);
     }
 
-    private sealed class SingleSheetLoader(string css) : ICssStyleSheetLoader
+    private sealed class SingleSheetLoader(string? css) : ICssStyleSheetLoader
     {
         public string? LoadStyleSheet(string href, string? referrerUrl = null) => css;
     }
