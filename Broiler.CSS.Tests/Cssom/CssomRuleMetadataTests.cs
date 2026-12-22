@@ -61,6 +61,9 @@ public sealed class CssomRuleMetadataTests
     [InlineData("@import url(\"nested(1).css\");", "nested(1).css", CssImportLayer.None, null, null, "")]
     [InlineData("@import url(\"a\\\"b.css\");", "a\"b.css", CssImportLayer.None, null, null, "")]
     [InlineData("@import url(\\31 .css);", "1.css", CssImportLayer.None, null, null, "")]
+    [InlineData("@import url(http://x.test/a/*b.css) screen;", "http://x.test/a/*b.css", CssImportLayer.None, null, null, "screen")]
+    [InlineData("@import \"a/*b*/c.css\"/* c */ layer(/* c */base) screen;", "a/*b*/c.css", CssImportLayer.Named, "base", null, "screen")]
+    [InlineData("@import url(a.css) supports(cursor: url(a/*b), auto) screen;", "a.css", CssImportLayer.None, null, "cursor: url(a/*b), auto", "screen")]
     public void GetImport_Decomposes_Cascade5_Prelude(
         string css,
         string href,
@@ -205,6 +208,9 @@ public sealed class CssomRuleMetadataTests
 
         var withCommentsAndInvalid = CssLayerNameMetadata.ParseStatementLayerNames("reset, /* comment */ base, 1bad, theme;");
         Assert.Equal(["reset", "base", "theme"], withCommentsAndInvalid);
+
+        // An escaped quote is part of a name and does not keep the comment after it.
+        Assert.Equal(["a\\\"", "b"], CssLayerNameMetadata.ParseStatementLayerNames("a\\\"/* c */, b"));
 
         Assert.Empty(CssLayerNameMetadata.ParseStatementLayerNames(null));
         Assert.Empty(CssLayerNameMetadata.ParseStatementLayerNames("  ; "));

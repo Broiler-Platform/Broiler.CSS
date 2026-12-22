@@ -212,6 +212,42 @@ public sealed class CssSelectorMatcherTests
         Assert.True(matcher.Matches(closed, "dialog:not([open])"));
     }
 
+    /// <summary>
+    /// A <c>/*</c> in the value of an attribute is text. The parser removed it as a comment, and what was left
+    /// of <c>[title="a/*b"]</c>, <c>[title="a</c>, happened to match every <c>a</c>.
+    /// </summary>
+    [Theory]
+    [InlineData("[title=\"a/*b\"]", "a/*b", true)]
+    [InlineData("[title=\"a/*b\"]", "a", false)]
+    [InlineData("[title=\"a/*b*/c\"]", "a/*b*/c", true)]
+    [InlineData("[title=\"a/*b*/c\"]", "ac", false)]
+    [InlineData(":not([title=\"a/*b*/c\"])", "a/*b*/c", false)]
+    [InlineData(":not([title=\"a/*b*/c\"])", "ac", true)]
+    [InlineData("a/* c */[title=\"a/*b\"]/* ] */:first-child", "a/*b", true)]
+    public void A_Comment_Mark_In_An_Attribute_Value_Is_Text(string selector, string title, bool expected) =>
+        Assert.Equal(expected, IsStyledBy(selector, CreateLink(title)));
+
+    // The link of <section><a title="{title}"></a><p></p></section>.
+    private static DomElement CreateLink(string title)
+    {
+        var document = new DomDocument();
+        var section = document.CreateElement("section");
+        var link = document.CreateElement("a");
+        link.SetAttribute("title", title);
+        document.AppendChild(section);
+        section.AppendChild(link);
+        section.AppendChild(document.CreateElement("p"));
+        return link;
+    }
+
+    // By a property that is not inherited, as a :not() can match the parent too.
+    private static bool IsStyledBy(string selector, DomElement element)
+    {
+        var engine = new CssStyleEngine();
+        engine.AddStyleSheet(new CssParser().ParseStyleSheet(selector + " { opacity: 0; }"));
+        return engine.GetComputedStyle(element).GetPropertyValue("opacity") == "0";
+    }
+
     [Fact]
     public void Unknown_PseudoClass_Invalidates_Selector_But_Recognized_Ones_Stay_Lenient()
     {
