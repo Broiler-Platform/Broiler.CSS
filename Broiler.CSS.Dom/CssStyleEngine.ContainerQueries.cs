@@ -86,12 +86,20 @@ public sealed partial class CssStyleEngine
     /// </summary>
     private bool EvaluateSingleContainerQuery(string member, DomElement element, string? pseudoElement)
     {
-        var (name, condition) = SplitContainerName(member.Trim());
+        var (name, condition) = SplitContainerName(member);
+        if (name is not null)
+        {
+            if (!IsContainerName(name))
+                return false;
+
+            // From here on this is the name itself, and not the way it is written.
+            name = RendererStyleQueries.UnescapeIdentifier(name);
+        }
 
         // A name alone asks nothing of its container, so any element with the name will do, whatever its
         // container-type.
         if (condition.Length == 0)
-            return IsContainerName(name) && FindStyleQueryContainer(element, pseudoElement, name) is not null;
+            return name is not null && FindStyleQueryContainer(element, pseudoElement, name) is not null;
 
         // A size container needs container-type: size/inline-size; a STYLE container does not —
         // css-contain-3 makes every element a style query container. So the two are resolved
@@ -160,20 +168,17 @@ public sealed partial class CssStyleEngine
 
     /// <summary>Splits an optional leading <c>&lt;container-name&gt;</c> off a container condition. A
     /// leading identifier that is not <c>not</c>/<c>and</c>/<c>or</c> and not the start of a
-    /// parenthesised query is the name; the remainder is the condition, which is empty if there is only a
-    /// name.</summary>
-    private static (string? Name, string Condition) SplitContainerName(string text)
+    /// parenthesised query is the name, as it is written; the remainder is the condition, which is empty if
+    /// there is only a name.</summary>
+    private static (string? Name, string Condition) SplitContainerName(string member)
     {
+        var text = CssSyntax.TrimPreservingEscapes(RestoreEscapedSpace(member));
         if (text.Length == 0 || text[0] == '(')
             return (null, text);
 
-        var i = 0;
-        while (i < text.Length && !char.IsWhiteSpace(text[i]) && text[i] != '(')
-            i++;
+        var i = EndOfWord(text, 0);
         var first = text[..i];
-        if (first.Equals("not", StringComparison.OrdinalIgnoreCase) ||
-            first.Equals("and", StringComparison.OrdinalIgnoreCase) ||
-            first.Equals("or", StringComparison.OrdinalIgnoreCase))
+        if (IsCombinator(first))
             return (null, text);
 
         // An identifier immediately followed by '(' is a FUNCTION, not a container name —
@@ -186,13 +191,41 @@ public sealed partial class CssStyleEngine
         return (first, text[i..].TrimStart());
     }
 
+    /// <summary>The parser trims preludes and values without regard to an escape at their end, and leaves
+    /// <c>main\</c> of <c>main\ </c>. This puts the space back that the escape needs.</summary>
+    private static string RestoreEscapedSpace(string text) => text.EndsWith('\\') ? text + " " : text;
+
+    /// <summary>The index behind the word at <paramref name="start"/>, which ends before white space or a
+    /// parenthesis, but not before one that is part of an escape.</summary>
+    private static int EndOfWord(string text, int start)
+    {
+        var i = start;
+        while (i < text.Length && !char.IsWhiteSpace(text[i]) && text[i] != '(')
+            i = SkipCharacter(text, i);
+        return i;
+    }
+
+    /// <summary>The index behind the character at <paramref name="index"/>, or behind the escape that
+    /// starts there.</summary>
+    private static int SkipCharacter(string text, int index) =>
+        CssSyntax.IsValidEscape(text, index) ? CssSyntax.ConsumeEscape(text, index) : index + 1;
+
     /// <summary>
-    /// Whether <paramref name="name"/> is a <c>&lt;container-name&gt;</c>, in a query or in a declaration: an
-    /// identifier other than <c>none</c>, <c>and</c>, <c>or</c>, <c>not</c>, <c>default</c> and the CSS-wide
-    /// keywords. The segments of a layer's name are identifiers that exclude the last two as well.
+    /// Whether a word is a <c>&lt;container-name&gt;</c>, in a query or in a declaration: an identifier
+    /// other than <c>none</c>, <c>and</c>, <c>or</c>, <c>not</c>, <c>default</c> and the CSS-wide keywords,
+    /// also if one of them is written with an escape. The segments of a layer's name are identifiers that
+    /// exclude the last two as well, but for <c>revert-rule</c>, a CSS-wide keyword that the engine does not
+    /// support.
     /// </summary>
-    private static bool IsContainerName(string? name) =>
-        name is not null && CssLayerNameMetadata.IsValidSegment(name) && !IsKeyword(name, "none") && !IsCombinator(name);
+    private static bool IsContainerName(string word)
+    {
+        if (!CssLayerNameMetadata.IsValidSegment(word) || IsCombinator(word))
+            return false;
+
+        var name = RendererStyleQueries.UnescapeIdentifier(word);
+        return !name.Equals("none", StringComparison.OrdinalIgnoreCase) &&
+            !name.Equals("revert-rule", StringComparison.OrdinalIgnoreCase);
+    }
 
     /// <summary>
     /// The axes that the size features of a query need a container to have. The inline axis is not among
@@ -395,14 +428,47 @@ public sealed partial class CssStyleEngine
             : ContainerAxes.None;
     }
 
+    /// <summary>
+    /// Whether a declared <c>container-name</c> includes <paramref name="queryName"/>, in which the escapes
+    /// are resolved. CSS compares names as identifiers: with regard to case, and by the characters that an
+    /// escape stands for.
+    /// </summary>
     private static bool ContainerNameMatches(string? declaredNames, string queryName)
     {
-        if (string.IsNullOrWhiteSpace(declaredNames))
+        if (declaredNames is null)
             return false;
-        foreach (var token in declaredNames.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries))
-            if (token.Equals(queryName, StringComparison.OrdinalIgnoreCase))
+
+        // This is asked of one ancestor after the other, and most of them have other names. Only an escape
+        // can keep a name from being found in the text.
+        if (!declaredNames.Contains('\\') && !declaredNames.Contains(queryName, StringComparison.Ordinal))
+            return false;
+
+        foreach (var word in SplitContainerNames(RestoreEscapedSpace(declaredNames)))
+        {
+            // The declared word has to be a name as well: `5main` is none, and `\35 main` does not find it.
+            if (RendererStyleQueries.UnescapeIdentifier(word) == queryName && IsContainerName(word))
                 return true;
+        }
+
         return false;
+    }
+
+    /// <summary>The words of a <c>container-name</c>, as they are written. White space ends a word, unless it
+    /// is part of an escape.</summary>
+    private static List<string> SplitContainerNames(string value)
+    {
+        var words = new List<string>();
+        for (var i = 0; i < value.Length; i++)
+        {
+            var start = i;
+            while (i < value.Length && !char.IsWhiteSpace(value[i]))
+                i = SkipCharacter(value, i);
+
+            if (i > start)
+                words.Add(value[start..i]);
+        }
+
+        return words;
     }
 
     /// <summary>Resolves a container's declared <c>width</c>/<c>height</c> to a content-box pixel
@@ -462,7 +528,7 @@ public sealed partial class CssStyleEngine
     /// </summary>
     private static bool IsInGrammar(string member)
     {
-        var (name, condition) = SplitContainerName(member.Trim());
+        var (name, condition) = SplitContainerName(member);
         if (name is not null && !IsContainerName(name))
             return false;
 
@@ -499,15 +565,12 @@ public sealed partial class CssStyleEngine
     /// the name of a feature: a condition with one, such as that of
     /// <c>(width > 5px and height > 5px)</c>, is outside the grammar.
     /// </summary>
-    private static bool IsQueryInParens(string token)
-    {
-        var open = token.IndexOf('(');
-        return open == 0 || (open > 0 && IsMediaIdent(token[..open]));
-    }
+    private static bool IsQueryInParens(string token) => token.StartsWith('(') || IsFunctionToken(token);
 
     /// <summary>Splits a condition into top-level tokens: parenthesised groups (nesting respected),
-    /// function tokens, and the <c>and</c>/<c>or</c>/<c>not</c> keywords between them. A token with a
-    /// parenthesis ends where that is closed; there are no tokens at all if one never is.</summary>
+    /// function tokens, and the <c>and</c>/<c>or</c>/<c>not</c> keywords between them, in which an escape
+    /// is resolved. A token with a parenthesis ends where that is closed; there are no tokens at all if one
+    /// never is.</summary>
     private static List<string> TokenizeContainerCondition(string s)
     {
         var tokens = new List<string>();
@@ -521,8 +584,7 @@ public sealed partial class CssStyleEngine
             }
 
             var start = i;
-            while (i < s.Length && !char.IsWhiteSpace(s[i]) && s[i] != '(')
-                i++;
+            i = EndOfWord(s, i);
 
             // Parentheses are a group of their own, or right behind a word the argument list of a
             // function token. Splitting `style` from its `(...)` would leave the argument looking like
@@ -534,7 +596,8 @@ public sealed partial class CssStyleEngine
                     return [];
             }
 
-            tokens.Add(s[start..i]);
+            var token = s[start..i];
+            tokens.Add(IsCombinator(token) ? RendererStyleQueries.UnescapeIdentifier(token) : token);
         }
 
         return tokens;
@@ -600,10 +663,13 @@ public sealed partial class CssStyleEngine
         return false;
     }
 
+    /// <summary>Whether a word is an operator, which can be written with an escape. Escaped white space is
+    /// part of the word, so that <c>not\ </c> is none.</summary>
     private static bool IsCombinator(string token) =>
-        token.Equals("and", StringComparison.OrdinalIgnoreCase) ||
-        token.Equals("or", StringComparison.OrdinalIgnoreCase) ||
-        token.Equals("not", StringComparison.OrdinalIgnoreCase);
+        ReadIdentifier(token) is { } word &&
+        (word.Equals("and", StringComparison.OrdinalIgnoreCase) ||
+         word.Equals("or", StringComparison.OrdinalIgnoreCase) ||
+         word.Equals("not", StringComparison.OrdinalIgnoreCase));
 
     /// <summary>Strips the parentheses of a <c>( … )</c> group, or reports false when
     /// <paramref name="text"/> is not one — including when a leading <c>(</c> is closed before the
@@ -623,21 +689,40 @@ public sealed partial class CssStyleEngine
     /// followed by a parenthesised argument list that closes at the end of the string.</summary>
     private static bool IsFunctionToken(string text) => TryReadFunction(text, out _, out _);
 
-    /// <summary>Reads a whole-string <c>name(args)</c> function token. The parenthesis comes right behind
-    /// the name: <c>not (width)</c> and <c>style (--flag: on)</c> are a word and a group, and
-    /// <c>not(width)</c> is a function that happens to be named like the operator.</summary>
+    /// <summary>Reads a whole-string <c>name(args)</c> function token, and resolves the escapes in the
+    /// name. The parenthesis comes right behind the name: <c>not (width)</c> and <c>style (--flag: on)</c>
+    /// are a word and a group, and <c>not(width)</c> is a function that happens to be named like the
+    /// operator.</summary>
     private static bool TryReadFunction(string text, out string name, out string arguments)
     {
         name = string.Empty;
         arguments = string.Empty;
 
-        var open = text.IndexOf('(');
-        if (open < 0 || !IsMediaIdent(text[..open]) || MatchParen(text, open) != text.Length)
+        var open = EndOfWord(text, 0);
+        if (open == text.Length || text[open] != '(' || ReadIdentifier(text[..open]) is not { } identifier ||
+            MatchParen(text, open) != text.Length)
             return false;
 
-        name = text[..open];
+        name = identifier;
         arguments = text[(open + 1)..^1].Trim();
         return true;
+    }
+
+    /// <summary>
+    /// Reads a word as an identifier: what it stands for, with its escapes resolved, or null if it is no
+    /// identifier.
+    /// </summary>
+    private static string? ReadIdentifier(string word)
+    {
+        if (!word.Contains('\\'))
+            return IsMediaIdent(word) ? word : null;
+
+        // An escape counts as a letter, whatever it stands for: `\35 main` is an identifier, `5main` is not.
+        var letters = new StringBuilder(word.Length);
+        for (var i = 0; i < word.Length; i = SkipCharacter(word, i))
+            letters.Append(CssSyntax.IsValidEscape(word, i) ? 'x' : word[i]);
+
+        return IsMediaIdent(letters.ToString()) ? RendererStyleQueries.UnescapeIdentifier(word) : null;
     }
 
     /// <summary>Returns the index just past the <c>)</c> closing the <c>(</c> at
