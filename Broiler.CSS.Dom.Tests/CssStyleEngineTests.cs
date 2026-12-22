@@ -2624,6 +2624,12 @@ public sealed class CssStyleEngineTests
     [InlineData("not ()", true)]
     [InlineData("() or (color: green)", true)]
     [InlineData("(--custom: whatever)", true)]
+    // An escaped bracket or quote is part of a name.
+    [InlineData(@"selector(.a\[)", true)]
+    [InlineData(@"selector(.\))", true)]
+    [InlineData(@"selector(.a\""b)", true)]
+    [InlineData(@"selector(.w-\[10px\])", true)]
+    [InlineData(@"(--custom: \})", true)]
     // Malformed conditions (invalid → rules must not apply).
     [InlineData("color: green", false)]      // declaration missing its parentheses
     [InlineData("", false)]
@@ -2637,6 +2643,10 @@ public sealed class CssStyleEngineTests
     [InlineData("[margin: 0]", false)]                     // brackets are not a supports-in-parens
     [InlineData("(color: green", false)]                   // unclosed group
     [InlineData("(a [b)", false)]                          // unmatched bracket inside general-enclosed
+    [InlineData(@"selector(.a\)", false)]                  // the only closing parenthesis is escaped
+    [InlineData(@"selector(.a\\[)", false)]                // the backslash is escaped, and not the bracket
+    [InlineData("selector(.a\\\n[)", false)]               // nor is it here, after a newline
+    [InlineData(@"selector(.a) \", false)]
     public void IsValidSupportsCondition_Matches_Grammar(string condition, bool expected)
     {
         Assert.Equal(expected, CssStyleEngine.IsValidSupportsCondition(condition));
@@ -2711,6 +2721,14 @@ public sealed class CssStyleEngineTests
     [InlineData("not ()", true)]                                           // 040 not(empty)
     [InlineData("(container: main / inline-size)", true)]                  // a shorthand with a grammar
     [InlineData("(container: main / foo)", false)]
+    [InlineData(@"selector(.a\[)", true)]                                  // escapes, as Chromium answers
+    [InlineData(@"selector(.\))", true)]
+    [InlineData(@"selector(.a\""b)", true)]
+    [InlineData(@"selector(.a\[) and (color: green)", true)]
+    [InlineData(@"not selector(.a\[)", false)]
+    [InlineData(@"(selector(.a\[))", true)]
+    [InlineData(@"selector(.a\\[)", false)]
+    [InlineData(@"selector(.a\)", false)]
     [InlineData("(content: \"/*\")", true)]
     public void Supports_Rule_Applies_Only_When_Condition_Evaluates_True(string condition, bool shouldApply)
     {
