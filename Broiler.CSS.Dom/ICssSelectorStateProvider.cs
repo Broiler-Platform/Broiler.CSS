@@ -39,8 +39,8 @@ public interface ICssSelectorStateProvider
 
     /// <summary>
     /// The states of <paramref name="element"/> that are neither in its markup nor a user action: whether
-    /// it is its document's target, whether the user has interacted with it or edited its value, and
-    /// whether it is a link to a page the user has visited.
+    /// it is its document's target, whether the user has interacted with it or edited its value, whether it
+    /// is a link to a page the user has visited, and what a script has put it in.
     /// </summary>
     /// <remarks>
     /// <see cref="CssElementState.Visited"/> is for a renderer's provider alone. <c>:visited</c> is how a
@@ -88,7 +88,7 @@ public enum CssUserActionState
 /// <summary>
 /// The states of an element in a page someone is using that are neither in its markup nor a user
 /// action, which <c>:target</c>, <c>:user-valid</c>, <c>:user-invalid</c>, <c>:visited</c>,
-/// <c>:popover-open</c> and <c>:modal</c> match.
+/// <c>:popover-open</c>, <c>:modal</c>, <c>:indeterminate</c> and <c>:fullscreen</c> match.
 /// </summary>
 [Flags]
 public enum CssElementState
@@ -131,4 +131,14 @@ public enum CssElementState
     /// <c>open</c> attribute alone does not do -- or the document's fullscreen element.
     /// </summary>
     Modal = 32,
+
+    /// <summary>
+    /// The element's <c>indeterminate</c> property is set, which only a script does. A checkbox in this state
+    /// matches <c>:indeterminate</c> and not <c>:checked</c>. Radio buttons and progress bars need no word
+    /// from the host: their markup says when they are <c>:indeterminate</c>.
+    /// </summary>
+    Indeterminate = 64,
+
+    /// <summary><c>:fullscreen</c>: the element is its document's fullscreen element, which is <see cref="Modal"/> as well.</summary>
+    Fullscreen = 128,
 }

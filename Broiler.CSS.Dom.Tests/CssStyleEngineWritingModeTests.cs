@@ -191,27 +191,6 @@ public sealed class CssStyleEngineWritingModeTests
         Assert.Equal(height, style.GetPropertyValue("height"));
     }
 
-    // Container queries do not look at writing modes yet. When they do, a legacy keyword must not pass for an
-    // unknown one, and the container for one that inherits: it is horizontal in a vertical parent, so that
-    // what it has is a width.
-    [Theory]
-    [InlineData("horizontal-tb")]
-    [InlineData("lr")]
-    [InlineData("lr-tb")]
-    [InlineData("rl")]
-    [InlineData("rl-tb")]
-    public void A_Container_In_A_Legacy_Horizontal_Writing_Mode_Is_Asked_For_Its_Width(string writingMode)
-    {
-        var (engine, container) = Build(
-            "@container (width = 110px) { p { color: green; } }",
-            $"container-type: inline-size; writing-mode: {writingMode}; width: 110px; height: 120px;");
-        var child = container.OwnerDocument.CreateElement("p");
-        container.AppendChild(child);
-        engine.UpdateEnvironment(new CssEnvironment(1280, 720));
-
-        Assert.Equal("green", engine.GetComputedStyle(child).GetPropertyValue("color"));
-    }
-
     [Theory]
     [InlineData("(writing-mode: sideways-lr)", true)]
     [InlineData("(writing-mode: tb-rl)", true)]

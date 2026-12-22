@@ -240,6 +240,12 @@ public sealed partial class CssStyleEngine
             case "container":
                 return IsContainerShorthand(v);
 
+            case "container-name":
+                return IsContainerNameList(RestoreEscapedSpace(v));
+
+            case "container-type":
+                return IsContainerTypeValue(v);
+
             case "color":
             case "background-color":
             case "border-color":
@@ -331,7 +337,7 @@ public sealed partial class CssStyleEngine
         {
             int bareTokens = 0;
 
-            foreach (var token in SplitCssValues(layers[layerIndex]))
+            foreach (var token in SplitCssValues(layers[layerIndex], slash: true))
             {
                 var lower = token.ToLowerInvariant();
                 if (lower.Contains('(', StringComparison.Ordinal)
@@ -358,8 +364,7 @@ public sealed partial class CssStyleEngine
 
     /// <summary>
     /// CSS Conditional 5 §container-shorthand:
-    /// <c>&lt;'container-name'&gt; [ / &lt;'container-type'&gt; ]?</c>. Only the shorthand is checked: of the
-    /// two longhands, any value is still accepted.
+    /// <c>&lt;'container-name'&gt; [ / &lt;'container-type'&gt; ]?</c>.
     /// </summary>
     private static bool IsContainerShorthand(string value)
     {
@@ -659,7 +664,7 @@ public sealed partial class CssStyleEngine
                     break;
 
                 var openParen = open + name.Length;
-                var closeParen = FindMatchingClosingParen(value, openParen);
+                var closeParen = CssSyntax.FindMatching(value, openParen, '(', ')');
                 if (closeParen < 0)
                     break;
 

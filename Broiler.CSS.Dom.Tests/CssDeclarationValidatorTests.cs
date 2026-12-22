@@ -69,6 +69,12 @@ public sealed class CssDeclarationValidatorTests
     [InlineData("vertical-align", "1vw", true)]
     [InlineData("vertical-align", "calc(50% - 2px)", true)]
     [InlineData("vertical-align", "calc(2 * 3)", false)]
+    // Only one word of a background can be its color. A position and a size are none, also where no
+    // space parts them from the slash.
+    [InlineData("background", "red url(a.png) 0 0/10px 10px", true)]
+    [InlineData("background", "url(a.png) no-repeat center/contain, red", true)]
+    [InlineData("background", "red pink", false)]
+    [InlineData("background", "red url(a.png) 0 0/10px 10px pink", false)]
     // CSS Values 4 calc-type-checking: a bare <number> (unitless, incl. 0) is a
     // type error as a top-level min()/max()/clamp() argument in a length context,
     // so the declaration is dropped (WPT css-values/max-unitless-zero-invalid).
@@ -140,6 +146,41 @@ public sealed class CssDeclarationValidatorTests
     [InlineData("container", "\"main\" / size", false)]
     [InlineData("container", "main, side / size", false)]
     [InlineData("container", "main(side) / size", false)]
+    // Each of its longhands is checked by itself too.
+    [InlineData("container-name", "main", true)]
+    [InlineData("container-name", "Side --main", true)]
+    [InlineData("container-name", "None", true)]
+    [InlineData("container-name", "size", true)]                          // a name like any other
+    [InlineData("container-name", "a\\ b", true)]
+    [InlineData("container-name", "main\\ ", true)]                       // the name `main `
+    [InlineData("container-name", "n\\6fne", true)]
+    [InlineData("container-name", "revert-layer", true)]
+    [InlineData("container-name", "var(--name) none", true)]              // checked once it has its value
+    [InlineData("container-name", "main none", false)]
+    [InlineData("container-name", "none none", false)]
+    [InlineData("container-name", "main n\\6fne", false)]
+    [InlineData("container-name", "main inherit", false)]
+    [InlineData("container-name", "Default", false)]
+    [InlineData("container-name", "main and", false)]
+    [InlineData("container-name", "5", false)]
+    [InlineData("container-name", "\"main\"", false)]
+    [InlineData("container-name", "main, side", false)]
+    [InlineData("container-name", "main / size", false)]
+    [InlineData("container-type", "normal", true)]
+    [InlineData("container-type", "Inline-Size", true)]
+    [InlineData("container-type", "scroll-state", true)]
+    [InlineData("container-type", "inline-size scroll-state", true)]
+    [InlineData("container-type", "anchored scroll-state size", true)]
+    [InlineData("container-type", "unset", true)]
+    [InlineData("container-type", "size var(--type)", true)]
+    [InlineData("container-type", "foo", false)]
+    [InlineData("container-type", "none", false)]
+    [InlineData("container-type", "block-size", false)]
+    [InlineData("container-type", "size inline-size", false)]
+    [InlineData("container-type", "size size", false)]
+    [InlineData("container-type", "normal scroll-state", false)]
+    [InlineData("container-type", "size, scroll-state", false)]
+    [InlineData("container-type", "size inherit", false)]
     // writing-mode has the legacy keywords of SVG 1.1 too, and -webkit-writing-mode neither those nor the
     // sideways ones. Chromium ignores the other prefixes, so nothing is valid for them.
     [InlineData("writing-mode", "sideways-lr", true)]

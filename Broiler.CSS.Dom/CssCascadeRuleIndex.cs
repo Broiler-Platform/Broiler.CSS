@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using Broiler.Dom;
 
 namespace Broiler.CSS.Dom;
@@ -87,6 +88,7 @@ internal sealed class CssCascadeRuleIndex
     private readonly List<int> _universal;
     // Layers belong to their tree: the "base" of a component is not that of the page.
     private readonly Dictionary<(CssOrigin Origin, DomShadowRoot? Tree), CssCascadeLayerOrder> _layerOrders;
+    private readonly Lazy<bool> _declaresWritingMode;
 
     private CssCascadeRuleIndex(
         Entry[] entries,
@@ -103,6 +105,9 @@ internal sealed class CssCascadeRuleIndex
         _byType = byType;
         _universal = universal;
         _layerOrders = layerOrders;
+        _declaresWritingMode = new Lazy<bool>(() => Array.Exists(entries, static entry =>
+            entry.Rule.Declarations.Declarations.Any(static declaration =>
+                declaration.Name.EndsWith("writing-mode", StringComparison.OrdinalIgnoreCase))));
     }
 
     /// <summary>Total style rules in the index, after conditional-group filtering.</summary>
@@ -111,14 +116,21 @@ internal sealed class CssCascadeRuleIndex
     /// <summary>Rules no key could narrow, which every element has to test.</summary>
     internal int UniversalRuleCount => _universal.Count;
 
+    /// <summary>
+    /// Whether any rule declares a writing mode, by the property's own name or a prefixed one. Where none
+    /// does, an element can only have it from an inline style, its own or an ancestor's. Asked by container
+    /// queries, and only then looked up.
+    /// </summary>
+    internal bool DeclaresWritingMode => _declaresWritingMode.Value;
+
     /// <summary>The layer order registry for the given origin, of the sheets that belong to no shadow tree.</summary>
     internal CssCascadeLayerOrder GetLayerOrder(CssOrigin origin = CssOrigin.Author) =>
         _layerOrders.TryGetValue((origin, null), out var order) ? order : EmptyLayerOrder;
 
     /// <summary>
     /// Builds an index over the sheets in cascade order. <paramref name="mediaApplies"/> and
-    /// <paramref name="supportsApplies"/> decide the environment-fixed conditional groups now;
-    /// <c>@container</c> groups are kept for per-element evaluation.
+    /// <paramref name="supportsApplies"/> decide the environment-fixed conditional groups now, for the
+    /// layer order as well as for the rules; <c>@container</c> groups are kept for per-element evaluation.
     /// </summary>
     internal static CssCascadeRuleIndex Build(
         IReadOnlyList<CssStyleEngine.StyleSheetEntry> sheets,
@@ -146,7 +158,7 @@ internal sealed class CssCascadeRuleIndex
                     order = new CssCascadeLayerOrder();
                     layerOrders[(origin, tree)] = order;
                 }
-                order.Scan(sheet.Rules);
+                order.Scan(sheet.Rules, mediaApplies, supportsApplies);
             }
 
             foreach (var order in layerOrders.Values)
