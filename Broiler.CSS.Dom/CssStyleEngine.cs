@@ -1459,30 +1459,74 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
 
     // ---- Pseudo-element targeting -----------------------------------------
 
-    /// <summary>
-    /// Whether the rule of <paramref name="selector"/> is for <paramref name="element"/> or, with a
-    /// <paramref name="pseudoElement"/>, for that one of it.
-    /// </summary>
-    /// <remarks>
-    /// It is for the first pseudo-element the selector names, as long as that ends it. With more behind it,
-    /// the rule is for something the cascade does not style, and reaches nothing: <c>::part(label)::before</c>
-    /// is for the box of an element in a shadow tree, <c>li::before::marker</c> for the marker of a box.
-    /// Judged by how the selector ends, the first gave every element a box, and
-    /// <c>x-button::part(label)::before</c> the host.
-    /// </remarks>
     private bool SelectorMatchesComputedStyleTarget(DomElement element, string selector, string? pseudoElement)
     {
-        // Asked first, because it is quick and says no to almost every rule.
-        if (pseudoElement is not null && !selector.AsSpan().EndsWith(pseudoElement.AsSpan(1), StringComparison.OrdinalIgnoreCase))
+        if (pseudoElement is null)
+        {
+            return !ContainsPseudoElementSelector(selector)
+                && _matcher.Matches(element, selector)
+                // One colon with more after it, as in `a:before:hover`, takes reading the selector to see, so
+                // that is left for the few that match.
+                && CssSelectorMatcher.PseudoElementStart(selector) < 0;
+        }
+
+        if (!TryStripPseudoElementSelector(selector, pseudoElement, out var baseSelector))
             return false;
 
-        var start = CssSelectorMatcher.PseudoElementStart(selector);
-        if (pseudoElement is null)
-            return start < 0 && _matcher.Matches(element, selector);
+        return _matcher.Matches(element, baseSelector);
+    }
 
-        return start >= 0
-            && NormalizePseudoElement(selector[start..]) == pseudoElement
-            && _matcher.Matches(element, OriginatingSelector(selector[..start]));
+    /// <summary>
+    /// Whether <paramref name="selector"/> is for a pseudo-element, which it ends in or spells with two
+    /// colons, so that its rule does not style the element itself.
+    /// </summary>
+    /// <remarks>
+    /// A <c>::</c> in an argument or a value does not make it one. It used to, which lost the rules of
+    /// <c>a[title="::x"]</c> and of everything nested in a list that names a pseudo-element:
+    /// <c>.btn, .btn::before { &amp;.x { … } }</c> is desugared to <c>:is(.btn, .btn::before).x</c>.
+    /// </remarks>
+    private static bool ContainsPseudoElementSelector(string selector)
+    {
+        return EndsWithPseudoElement(selector, ":before")
+            || EndsWithPseudoElement(selector, ":after")
+            || EndsWithPseudoElement(selector, ":first-line")
+            || EndsWithPseudoElement(selector, ":first-letter")
+            // Asked last: it has to read the selector, and most that have a `::` end in one of these.
+            || CssSelectorMatcher.PseudoElementStart(selector, oneColon: false) >= 0;
+    }
+
+    /// <summary>
+    /// Whether <paramref name="selector"/> ends with <paramref name="suffix"/>, a pseudo-element spelled with
+    /// two colons or with one. An escaped colon is part of a name and starts none: the class
+    /// <c>.x\:before</c> ends with neither, and <c>#\:r1\::before</c>, the id <c>:r1:</c>, with a one-colon
+    /// <c>:before</c>.
+    /// </summary>
+    private static bool EndsWithPseudoElement(string selector, string suffix) =>
+        selector.EndsWith(suffix, StringComparison.OrdinalIgnoreCase)
+        && !IsEscaped(selector, selector.Length - suffix.Length);
+
+    private static bool TryStripPseudoElementSelector(string selector, string pseudoElement, out string baseSelector)
+    {
+        baseSelector = selector;
+        // Both spellings end like this, and hardly any selector does.
+        if (!EndsWithPseudoElement(selector, pseudoElement[1..]))
+            return false;
+
+        // It has to be the first pseudo-element the selector names. A second one is not of the element:
+        // `x-button::part(label)::before` is for the box of an element in the button's shadow tree, and gave
+        // the button one, and `li::before::marker` is for the marker of a box. One in an argument or a value
+        // does not count, so `a[title="::x"]:before` is for ::before. Nor does `:marker`, which has only the
+        // two-colon spelling.
+        var start = CssSelectorMatcher.PseudoElementStart(selector);
+        if (start < 0 || NormalizePseudoElement(selector[start..]) != pseudoElement)
+            return false;
+
+        // A bare pseudo-element selector (e.g. `::backdrop`) has an empty base
+        // and is equivalent to `*::backdrop`: it targets the pseudo-element of
+        // any originating element. Match it as the universal selector rather
+        // than rejecting it (which dropped author `::backdrop { … }` rules).
+        baseSelector = OriginatingSelector(selector[..start]);
+        return true;
     }
 
     /// <summary>

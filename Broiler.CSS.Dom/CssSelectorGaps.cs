@@ -76,9 +76,9 @@ public sealed partial class CssSelectorMatcher
     /// that is not in an argument or an attribute's value, which must be one
     /// <see cref="CssStyleEngine.NormalizePseudoElement"/> knows. The legacy single-colon
     /// <c>:before</c>, <c>:after</c>, <c>:first-line</c> and <c>:first-letter</c> are pseudo-elements
-    /// the cascade styles. None is valid in an argument, in either spelling, and every one there is
-    /// reported. Parts the compound scanner skips without a pseudo-class (a namespace prefix, the column
-    /// combinator) are not.
+    /// the cascade styles where nothing follows them. None is valid in an argument, in either spelling,
+    /// and every one there is reported. Parts the compound scanner skips without a pseudo-class (a
+    /// namespace prefix, the column combinator) are not.
     /// </para>
     /// </remarks>
     public static IReadOnlyList<CssSelectorGap> DescribeGaps(string? selectorList)
@@ -120,13 +120,18 @@ public sealed partial class CssSelectorMatcher
             }
         }
 
-        if (pseudoElement < 0)
-            return;
-
-        // None is valid inside a selector argument (`:is(::before)`), and nothing matches it there.
-        var written = selector[pseudoElement..].Trim();
-        if (depth > 0 || CssStyleEngine.NormalizePseudoElement(written) is null)
-            gaps.Add(new CssSelectorGap(written, CssSelectorGapKind.UnstyledPseudoElement));
+        if (pseudoElement >= 0 && depth == 0)
+        {
+            var text = selector[pseudoElement..].Trim();
+            if (CssStyleEngine.NormalizePseudoElement(text) is null)
+                gaps.Add(new CssSelectorGap(text, CssSelectorGapKind.UnstyledPseudoElement));
+        }
+        else if (pseudoElement >= 0)
+        {
+            // A pseudo-element is not valid inside a selector argument (`:is(::before)`), and nothing
+            // matches it there.
+            gaps.Add(new CssSelectorGap(selector[pseudoElement..].Trim(), CssSelectorGapKind.UnstyledPseudoElement));
+        }
     }
 
     /// <summary>The selectors a modeled functional pseudo-class matches its argument against.</summary>

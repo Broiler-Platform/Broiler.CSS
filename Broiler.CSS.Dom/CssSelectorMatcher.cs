@@ -1343,30 +1343,28 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
     
     private static string StripPseudoElement(string source)
     {
-        var index = PseudoElementStart(source, withOneColon: false);
+        // The one-colon spelling stays: `div:before` reaches the div through the pseudo-class switch, which
+        // answers leniently for it.
+        var index = PseudoElementStart(source, oneColon: false);
         return index >= 0 ? source[..index] : source;
     }
 
     /// <summary>
-    /// The offset of the first pseudo-element of <paramref name="source"/> outside parentheses, brackets
-    /// and strings, or <c>-1</c> when there is none.
+    /// The offset of the first pseudo-element of <paramref name="source"/> outside parentheses, brackets and
+    /// strings, or <c>-1</c> when there is none.
     /// </summary>
-    /// <param name="withOneColon">
-    /// Whether <c>:before</c>, <c>:after</c>, <c>:first-line</c> and <c>:first-letter</c> count too, as in
-    /// Selectors 4. A compound is not cut there: left in, they match every element as a pseudo-class would,
-    /// and what follows them still counts.
+    /// <param name="oneColon">
+    /// Whether to find the four that may be written with one colon as well: <c>:before</c>, <c>:after</c>,
+    /// <c>:first-line</c> and <c>:first-letter</c>. Selectors 4 never reads one as a pseudo-class.
     /// </param>
     /// <remarks>
     /// One inside them belongs to an argument or a value. Cut at it, <c>a:not(::after)</c> was the unclosed
     /// <c>a:not(</c>, <c>a:not(b::after)</c> was <c>a:not(b</c>, and <c>[title="::"]</c> was half a selector.
     /// </remarks>
-    internal static int PseudoElementStart(string source, bool withOneColon = true)
+    internal static int PseudoElementStart(string source, bool oneColon = true)
     {
-        // The cascade asks this for every element, and hardly any selector has one.
-        var colon = source.IndexOf(':');
-        while (colon >= 0 && !StartsPseudoElement(source, colon, withOneColon))
-            colon = source.IndexOf(':', colon + 1);
-        if (colon < 0)
+        // The cascade asks for two colons for every element, and hardly any selector has them.
+        if (!source.Contains(oneColon ? ":" : "::", StringComparison.Ordinal))
             return -1;
 
         var parentheses = 0;
@@ -1387,32 +1385,31 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
             else if (character == ')') parentheses--;
             else if (character == '[') brackets++;
             else if (character == ']') brackets--;
-            else if (character == ':' && parentheses <= 0 && brackets <= 0 && StartsPseudoElement(source, index, withOneColon))
+            else if (character == ':' && parentheses <= 0 && brackets <= 0 && StartsPseudoElement(source, index, oneColon))
                 return index;
         }
         return -1;
     }
 
-    /// <summary>Whether the colon at <paramref name="colon"/> starts a pseudo-element, be it in an argument or a value.</summary>
-    private static bool StartsPseudoElement(string source, int colon, bool withOneColon)
+    /// <summary>
+    /// Whether the colon at <paramref name="colon"/> starts a pseudo-element: another one follows it or, with
+    /// <paramref name="oneColon"/>, the name of one of the four that may be written with a single colon.
+    /// </summary>
+    private static bool StartsPseudoElement(string source, int colon, bool oneColon)
     {
-        var first = colon + 1 < source.Length ? source[colon + 1] : '\0';
-        if (first == ':')
+        if (colon + 1 < source.Length && source[colon + 1] == ':')
             return true;
-        // Most pseudo-classes start with another letter, and need not be read any further.
-        if (!withOneColon || char.ToLowerInvariant(first) is not ('b' or 'a' or 'f' or '\\'))
+        if (!oneColon)
             return false;
 
         var name = source.AsSpan(colon + 1, ScanPseudoName(source, colon + 1) - colon - 1);
-        return MayHaveOneColon(name.Contains('\\') ? Unescape(name.ToString()) : name);
+        if (name.Contains('\\'))
+            name = Unescape(name.ToString());
+        return name.Equals("before", StringComparison.OrdinalIgnoreCase)
+            || name.Equals("after", StringComparison.OrdinalIgnoreCase)
+            || name.Equals("first-line", StringComparison.OrdinalIgnoreCase)
+            || name.Equals("first-letter", StringComparison.OrdinalIgnoreCase);
     }
-
-    /// <summary>Whether <paramref name="name"/> is one of the four pseudo-elements that one colon may start.</summary>
-    private static bool MayHaveOneColon(ReadOnlySpan<char> name) =>
-        name.Equals("before", StringComparison.OrdinalIgnoreCase) ||
-        name.Equals("after", StringComparison.OrdinalIgnoreCase) ||
-        name.Equals("first-line", StringComparison.OrdinalIgnoreCase) ||
-        name.Equals("first-letter", StringComparison.OrdinalIgnoreCase);
     
     private static string NormalizeImpliedDescendantStar(string selector)
     {
