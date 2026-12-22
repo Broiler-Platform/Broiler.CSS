@@ -185,8 +185,7 @@ public static class RendererStyleQueries
                 destination[family] = typeMap;
             }
 
-            // The end of the sheet closes the last block, which is found by its brace here.
-            var body = CssSyntax.CloseAtEnd(atRule.BlockText!);
+            var body = atRule.BlockText!;
             for (var index = 0; index < body.Length;)
             {
                 var at = body.IndexOf('@', index);
@@ -195,9 +194,10 @@ public static class RendererStyleQueries
                 var open = body.IndexOf('{', at);
                 if (open < 0)
                     break;
-                var close = FindMatchingBrace(body, open);
+                // The end of the sheet closes a block that is still open.
+                var close = CssSyntax.FindMatching(body, open, '{', '}');
                 if (close < 0)
-                    break;
+                    close = body.Length;
 
                 var type = body.Substring(at + 1, open - at - 1).Trim().ToLowerInvariant();
                 if (!typeMap.TryGetValue(type, out var nameMap))
@@ -222,19 +222,6 @@ public static class RendererStyleQueries
                 index = close + 1;
             }
         }
-    }
-
-    private static int FindMatchingBrace(string value, int openIndex)
-    {
-        var depth = 0;
-        for (var index = openIndex; index < value.Length; index++)
-        {
-            if (value[index] == '{')
-                depth++;
-            else if (value[index] == '}' && --depth == 0)
-                return index;
-        }
-        return -1;
     }
 
     private static string ExtractFirstUrl(string? value)

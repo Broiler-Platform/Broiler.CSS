@@ -64,6 +64,13 @@ public sealed class CssomRuleMetadataTests
     [InlineData("@import url(http://x.test/a/*b.css) screen;", "http://x.test/a/*b.css", CssImportLayer.None, null, null, "screen")]
     [InlineData("@import \"a/*b*/c.css\"/* c */ layer(/* c */base) screen;", "a/*b*/c.css", CssImportLayer.Named, "base", null, "screen")]
     [InlineData("@import url(a.css) supports(cursor: url(a/*b), auto) screen;", "a.css", CssImportLayer.None, null, "cursor: url(a/*b), auto", "screen")]
+    // The end of the sheet closes what is open. A `;` before it is in the parentheses, and in no layer name.
+    [InlineData("@import url(a.css", "a.css", CssImportLayer.None, null, null, "")]
+    [InlineData("@import 'a.css", "a.css", CssImportLayer.None, null, null, "")]
+    [InlineData("@import url(a.css) layer(base", "a.css", CssImportLayer.Named, "base", null, "")]
+    [InlineData("@import url(a.css) layer(base;", "a.css", CssImportLayer.None, null, null, "layer(base;)")]
+    [InlineData("@import url(a.css) supports(display: grid", "a.css", CssImportLayer.None, null, "display: grid", "")]
+    [InlineData("@import url(a.css) screen and (min-width: 600px", "a.css", CssImportLayer.None, null, null, "screen and (min-width: 600px)")]
     public void GetImport_Decomposes_Cascade5_Prelude(
         string css,
         string href,
@@ -107,20 +114,21 @@ public sealed class CssomRuleMetadataTests
     /// <summary>
     /// The prelude's parenthesis scan is <see cref="CssSyntax.FindMatching"/> now that the two
     /// agree on <c>-1</c> for no match. A <c>layer(</c> or <c>supports(</c> that never closes is
-    /// still not a layer or a feature query, and what follows stays in the media list.
+    /// still not a layer or a feature query, and what follows stays in the media list. The parser
+    /// closes them where the sheet ends, so only a prelude from elsewhere can have one.
     /// </summary>
     [Theory]
-    [InlineData("@import url(a.css) layer(base", CssImportLayer.None, null, null, "layer(base")]
-    [InlineData("@import url(a.css) layer(base.reset screen", CssImportLayer.None, null, null, "layer(base.reset screen")]
-    [InlineData("@import url(a.css) supports(display: grid", CssImportLayer.None, null, null, "supports(display: grid")]
-    public void GetImport_Ignores_An_Unterminated_Layer_Or_Supports(
-        string css,
+    [InlineData("url(a.css) layer(base", CssImportLayer.None, null, null, "layer(base")]
+    [InlineData("url(a.css) layer(base.reset screen", CssImportLayer.None, null, null, "layer(base.reset screen")]
+    [InlineData("url(a.css) supports(display: grid", CssImportLayer.None, null, null, "supports(display: grid")]
+    public void ParseImportPrelude_Ignores_An_Unterminated_Layer_Or_Supports(
+        string prelude,
         CssImportLayer layer,
         string? layerName,
         string? supports,
         string media)
     {
-        var import = CssomRuleMetadata.GetImport((CssAtRule)ParseSingleRule(css + ";"));
+        var import = CssomRuleMetadata.ParseImportPrelude(prelude + ";");
         Assert.Equal("a.css", import.Href);
         Assert.Equal(layer, import.Layer);
         Assert.Equal(layerName, import.LayerName);

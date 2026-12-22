@@ -34,47 +34,19 @@ public sealed class RendererStyleQueriesTests
     }
 
     /// <summary>
-    /// The end of the sheet closes every block that is open: a parse error, but the content counts. An
-    /// inner block without its brace was left out.
+    /// The end of the sheet closes the last block of <c>@font-feature-values</c>, which was left out. So was
+    /// one with a brace in a comment, and all behind it.
     /// </summary>
     [Theory]
-    [InlineData("@font-feature-values X { @styleset { a: 12")]
-    [InlineData("@font-feature-values X { @styleset { a: 12;")]
-    [InlineData("@font-feature-values X { @styleset { a: 12 }")]
-    [InlineData("@font-feature-values X { @styleset { a: 12 } }")]
-    [InlineData("@font-feature-values X { @styleset { a: 12 /* bold")]
-    [InlineData("@font-feature-values X { @styleset { a: 12 /* bold }")]
-    [InlineData("@font-feature-values X { @styleset { a: 12 } /* @swash { b: 3 }")]
-    [InlineData("@media all { @font-feature-values X { @styleset { a: 12")]
-    public void Unclosed_Font_Feature_Values_End_With_The_Sheet(string css)
+    [InlineData("@font-feature-values A { @styleset { x: 1; y: 2 3", "styleset x 1", "styleset y 2 3")]
+    [InlineData("@font-feature-values A { @styleset { x: 1 } @swash { y: 2", "styleset x 1", "swash y 2")]
+    [InlineData("@font-feature-values A { @styleset { x: 1 /* c", "styleset x 1")]
+    [InlineData("@font-feature-values A { @styleset { /* { */ x: 1 } @swash { y: 2 } }", "styleset x 1", "swash y 2")]
+    public void Font_Feature_Values_Include_The_Last_Block(string css, params string[] expected)
     {
-        var sheet = new CssParser().ParseStyleSheet(css);
+        var types = RendererStyleQueries.GetFontFeatureValues(new CssParser().ParseStyleSheet(css))["A"];
 
-        var types = Assert.Single(RendererStyleQueries.GetFontFeatureValues(sheet)).Value;
-        var names = Assert.Single(types);
-        Assert.Equal("styleset", names.Key);
-        var value = Assert.Single(names.Value);
-        Assert.Equal("a", value.Key);
-        Assert.Equal([12], value.Value);
-    }
-
-    [Fact]
-    public void Unclosed_Font_Feature_Values_Keep_The_Blocks_Before()
-    {
-        var sheet = new CssParser().ParseStyleSheet("@font-feature-values X { @styleset { a: 1 2 } @swash { b: 3");
-
-        var types = RendererStyleQueries.GetFontFeatureValues(sheet)["X"];
-        Assert.Equal([1, 2], types["styleset"]["a"]);
-        Assert.Equal([3], types["swash"]["b"]);
-    }
-
-    [Fact]
-    public void Unclosed_Font_Face_Source_Is_Found()
-    {
-        var sheet = new CssParser().ParseStyleSheet("@font-face { font-family: \"Brand\"; src: url(\"brand.woff2");
-
-        Assert.Equal(
-            new RendererStyleQueries.FontFace("Brand", "brand.woff2", string.Empty),
-            Assert.Single(RendererStyleQueries.GetFontFaces(sheet)));
+        Assert.Equal(expected, types.SelectMany(static type =>
+            type.Value.Select(name => $"{type.Key} {name.Key} {string.Join(' ', name.Value)}")));
     }
 }

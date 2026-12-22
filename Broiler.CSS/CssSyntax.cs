@@ -234,93 +234,6 @@ public static class CssSyntax
     }
 
     /// <summary>
-    /// Closes what is still open where <paramref name="text"/> ends, as the end of a style sheet does: a
-    /// parse error, but the content counts (CSS Syntax 3 §4.3 and §5.4). <c>calc(1px + 2px</c> becomes
-    /// <c>calc(1px + 2px)</c>, and <c>url("a.png</c> becomes <c>url("a.png")</c>. A comment that is open is
-    /// left out.
-    /// </summary>
-    /// <remarks>
-    /// With nothing open, the answer is <paramref name="text"/> itself. So it is where closing does not
-    /// help, because what is open is invalid: a function with another kind of bracket closed in it, as in
-    /// <c>calc(1px }</c>, a string with a newline in it, or a <c>url()</c> without quotes with a space in it.
-    /// </remarks>
-    public static string CloseAtEnd(string text)
-    {
-        var closers = new Stack<char>();
-        var end = 0; // Of what is neither white space nor a comment.
-        var url = -1; // Where a url() without quotes opens, which is one token up to its parenthesis.
-        for (var index = 0; index < text.Length; index++)
-        {
-            var character = text[index];
-            var isOpen = closers.TryPeek(out var closer);
-            if (character == '\\')
-            {
-                // A carriage return and a line feed are one newline.
-                index += text.AsSpan(index + 1).StartsWith("\r\n") ? 2 : 1;
-            }
-            else if (isOpen && character == closer)
-            {
-                closers.Pop();
-                url = -1;
-            }
-            else if (closer is '"' or '\'')
-            {
-                if (character is '\n' or '\r' or '\f')
-                    return text;
-            }
-            else if (IsWhitespace(character))
-            {
-                continue;
-            }
-            else if (url >= 0)
-            {
-                // There is no comment in url(//x/*.png). A quote, a parenthesis or a space inside is invalid.
-                if (character is '"' or '\'' or '(' || (end > url + 1 && end < index))
-                    return text;
-            }
-            else if (character == '/' && index + 1 < text.Length && text[index + 1] == '*')
-            {
-                var commentEnd = text.IndexOf("*/", index + 2, StringComparison.Ordinal);
-                if (commentEnd < 0)
-                    return text[..end] + string.Concat(closers);
-                index = commentEnd + 1;
-                continue;
-            }
-            else if (character is '(' or '[' or '{')
-            {
-                closers.Push(character switch { '(' => ')', '[' => ']', _ => '}' });
-                if (OpensUrl(text, index) && text.AsSpan(index + 1).TrimStart(" \t\n\r\f") is not ['"' or '\'', ..])
-                    url = index;
-            }
-            else if (character is '"' or '\'')
-            {
-                closers.Push(character);
-            }
-            else if (closer is ')' or ']' && character is ')' or ']' or '}')
-            {
-                return text;
-            }
-
-            end = index + 1;
-        }
-
-        if (closers.Count == 0 && end <= text.Length)
-            return text;
-
-        // A backslash at the end is nothing in a string, and stands for U+FFFD elsewhere.
-        var content = end <= text.Length ? text[..end]
-            : closers.TryPeek(out var last) && last is '"' or '\'' ? text[..^1]
-            : text + '\uFFFD';
-        return content + string.Concat(closers);
-    }
-
-    /// <summary>Whether the <c>(</c> at <paramref name="open"/> is that of a <c>url(…)</c>.</summary>
-    private static bool OpensUrl(string text, int open) =>
-        open >= 3 && string.Compare(text, open - 3, "url", 0, 3, StringComparison.OrdinalIgnoreCase) == 0 &&
-        // Not the end of a longer name: `-url(`, or `\:url(`, where a backslash makes the colon part of it.
-        (open == 3 || !(IsNameCharacter(text[open - 4]) || IsValidEscape(text, open - 5)));
-
-    /// <summary>
     /// Lets a scanner that looks for comments step over the address of an unquoted <c>url(…)</c>: given a
     /// <c>(</c>, answers the index of the last character of that address if there is a <c>/*</c> in it, and
     /// <paramref name="open"/> itself in any other case.
@@ -339,22 +252,39 @@ public static class CssSyntax
     /// </remarks>
     internal static int SkipUrlWithCommentMark(string text, int open)
     {
-        if (!OpensUrl(text, open))
-            return open;
+        // A url left open ends where the text does.
+        var isUrl = TryReadUrl(text, open, out var start, out var end, out var close)
+            && (close == text.Length || text[close] == ')');
+        return isUrl && text.IndexOf("/*", start, end - start, StringComparison.Ordinal) >= 0 ? end - 1 : open;
+    }
 
-        var start = open + 1;
+    /// <summary>
+    /// Whether the <c>(</c> at <paramref name="open"/> is that of an unquoted <c>url(…)</c>. If so, its address
+    /// goes from <paramref name="start"/> to <paramref name="end"/>, and the white space behind it to
+    /// <paramref name="close"/>. The url is invalid if anything but a <c>)</c> is there.
+    /// </summary>
+    private static bool TryReadUrl(string text, int open, out int start, out int end, out int close)
+    {
+        start = end = close = open;
+        if (open < 3 || string.Compare(text, open - 3, "url", 0, 3, StringComparison.OrdinalIgnoreCase) != 0)
+            return false;
+        // The end of a longer name: `-url(`, or `\:url(`, where a backslash makes the colon part of it.
+        if (open > 3 && (IsNameCharacter(text[open - 4]) || IsValidEscape(text, open - 5)))
+            return false;
+
+        start = open + 1;
         while (start < text.Length && IsWhitespace(text[start]))
             start++;
-        var end = start;
+        if (start < text.Length && text[start] is '"' or '\'')
+            return false;
+
+        end = start;
         while (end < text.Length && !IsWhitespace(text[end]) && text[end] is not ('(' or ')' or '"' or '\''))
             end = IsValidEscape(text, end) ? ConsumeEscape(text, end) : end + 1;
-        var close = end;
+        close = end;
         while (close < text.Length && IsWhitespace(text[close]))
             close++;
-
-        // A url left open ends where the text does.
-        var isUrl = close == text.Length || text[close] == ')';
-        return isUrl && text.IndexOf("/*", start, end - start, StringComparison.Ordinal) >= 0 ? end - 1 : open;
+        return true;
     }
 
     /// <summary>
@@ -418,5 +348,96 @@ public static class CssSyntax
             }
         }
         return builder.Append(text, position, text.Length - position).ToString();
+    }
+
+    /// <summary>
+    /// Returns <paramref name="text"/> with everything closed that is still open at its end: functions,
+    /// brackets, urls, strings and comments. The end of a style sheet closes them, and so does that of a
+    /// <c>style</c> attribute (CSS Syntax §2.2).
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// What is invalid has to stay so, and is returned as it is: a closer that closes nothing, as in
+    /// <c>calc(1px }</c>, a newline in a string, and a space or a quote in an unquoted url. A text that lacks
+    /// its closer further up, and so goes on with the rest of the sheet, mostly has one of these.
+    /// </para>
+    /// <para>
+    /// A backslash with nothing behind it stands for U+FFFD (§4.3.7), and for nothing in a string (§4.3.5).
+    /// Left where it is, it would escape what closes the text.
+    /// </para>
+    /// </remarks>
+    public static string CloseOpenConstructs(string text)
+    {
+        if (text.AsSpan().IndexOfAny("([{\"'\\/") < 0)
+            return text;
+
+        var closers = new Stack<char>();
+        var quote = '\0';
+        var isInComment = false;
+        for (var index = 0; index < text.Length; index++)
+        {
+            var character = text[index];
+            if (character == '\\')
+            {
+                index = ConsumeEscape(text, index) - 1;
+                if (text[index] == '\r' && index + 1 < text.Length && text[index + 1] == '\n')
+                    index++;
+            }
+            else if (quote != '\0')
+            {
+                if (character is '\n' or '\r' or '\f')
+                    return text;
+                if (character == quote)
+                    quote = '\0';
+            }
+            else if (character is '"' or '\'')
+            {
+                quote = character;
+            }
+            else if (character == '/' && index + 1 < text.Length && text[index + 1] == '*')
+            {
+                var end = text.IndexOf("*/", index + 2, StringComparison.Ordinal);
+                if (end < 0)
+                {
+                    isInComment = true;
+                    break;
+                }
+                index = end + 1;
+            }
+            else if (character == '(' && TryReadUrl(text, index, out _, out _, out var close))
+            {
+                if (close == text.Length)
+                    closers.Push(')');
+                else if (text[close] != ')')
+                    return text;
+                index = close;
+            }
+            else if (character is '(' or '[' or '{')
+            {
+                closers.Push(character switch { '(' => ')', '[' => ']', _ => '}' });
+            }
+            else if (character is ')' or ']' or '}' && (!closers.TryPop(out var closer) || closer != character))
+            {
+                return text;
+            }
+        }
+
+        // An even number of backslashes at the end are escaped ones.
+        var isInEscape = !isInComment && (text.Length - text.AsSpan().TrimEnd('\\').Length) % 2 == 1;
+        if (quote == '\0' && closers.Count == 0 && !isInComment && !isInEscape)
+            return text;
+
+        var builder = new StringBuilder(text);
+        if (isInEscape)
+            builder.Length--;
+        if (quote != '\0')
+            builder.Append(quote);
+        else if (isInEscape)
+            builder.Append('\uFFFD');
+        else if (isInComment)
+            builder.Append("*/");
+        foreach (var closer in closers)
+            builder.Append(closer);
+        return builder.ToString();
     }
 }

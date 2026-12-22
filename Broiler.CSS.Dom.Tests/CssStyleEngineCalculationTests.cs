@@ -15,7 +15,7 @@ namespace Broiler.CSS.Dom.Tests;
 /// <remarks>The expected values are the ones Chromium computes.</remarks>
 public sealed class CssStyleEngineCalculationTests
 {
-    private static (CssStyleEngine Engine, DomElement Element) Build(string declarations, string end = " }")
+    private static (CssStyleEngine Engine, DomElement Element) Build(string declarations)
     {
         var document = new DomDocument();
         var html = document.CreateElement("html");
@@ -24,14 +24,14 @@ public sealed class CssStyleEngineCalculationTests
         html.AppendChild(element);
 
         var engine = new CssStyleEngine();
-        engine.AddStyleSheet(new CssParser().ParseStyleSheet($"div {{ {declarations}{end}"));
+        engine.AddStyleSheet(new CssParser().ParseStyleSheet($"div {{ {declarations} }}"));
         return (engine, element);
     }
 
     /// <summary>What <paramref name="property"/> is to the renderer, and has to be to a script too.</summary>
-    private static string? ValueOf(string property, string declarations, string end = " }")
+    private static string? ValueOf(string property, string declarations)
     {
-        var (engine, element) = Build(declarations, end);
+        var (engine, element) = Build(declarations);
         var cascaded = engine.GetCascadedStyle(element).GetValueOrDefault(property);
         Assert.Equal(cascaded, engine.GetComputedStyle(element).GetPropertyValue(property));
         return cascaded;
@@ -126,24 +126,6 @@ public sealed class CssStyleEngineCalculationTests
     [Fact]
     public void So_Does_A_Function_That_Is_Not_Closed() =>
         Assert.Equal("calc(1 / 2 }", ValueOf("opacity", "opacity: calc(1 / 2"));
-
-    /// <summary>
-    /// Without that brace, the end of the sheet closes the function. A custom property keeps its text as it
-    /// is written, and the end of the value that it is filled into closes it.
-    /// </summary>
-    [Theory]
-    [InlineData("opacity", "opacity: calc(1 / 2", "0.5")]
-    [InlineData("background-color", "background-color: rgb(calc(100 * 2) 0 0 / calc(1 / 2", "rgb(200 0 0 / 0.5)")]
-    [InlineData("opacity", "opacity: var(--half, calc(1 / 2", "0.5")]
-    [InlineData("opacity", "opacity: var(--half); --half: calc(1 / 2", "0.5")]
-    [InlineData("width", "width: calc(var(--wide) + 1%); --wide: calc(100% - 20px", "calc(calc(100% - 20px + 1%))")]
-    [InlineData("font-family", "font-family: var(--brand), serif; --brand: \"Foo", "\"Foo, serif\"")]
-    [InlineData("border-top-color", "border: 1px solid var(--brand); --brand: rgb(1, 2, 3", "rgb(1, 2, 3)")]
-    [InlineData("opacity", "opacity: var(--half) } @property --half { inherits: false; initial-value: calc(1 / 2", "0.5")]
-    [InlineData("--half", "opacity: var(--half); --half: calc(1 / 2", "calc(1 / 2")]
-    [InlineData("--copy", "--copy: var(--half); --half: calc(1 / 2", "calc(1 / 2")]
-    public void A_Function_That_Ends_With_The_Sheet_Is_Closed(string property, string declarations, string expected) =>
-        Assert.Equal(expected, ValueOf(property, declarations, end: string.Empty));
 
     [Fact]
     public void A_Font_Shorthand_Takes_Calculated_Numbers_Apart()

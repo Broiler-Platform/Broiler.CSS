@@ -13,6 +13,9 @@ public sealed class CssParser
     private HashSet<string>? _names;
     private Dictionary<string, CssValue>? _values;
 
+    // Where the source being parsed ends. The end closes whatever is still open there.
+    private int _sourceEnd;
+
     // What an @scope puts in the place of the parent selector. `&` and declarations in its body are
     // for the scoping root, with no specificity, and not for the style rule that the @scope is nested
     // in (CSS Cascade 6 §"scope-effects" and §"scoped-declarations").
@@ -24,6 +27,7 @@ public sealed class CssParser
         _names = new HashSet<string>(StringComparer.Ordinal);
         _values = new Dictionary<string, CssValue>(StringComparer.Ordinal);
         var text = source ?? string.Empty;
+        _sourceEnd = text.Length;
         var rules = ParseRules(text, 0, parentSelector: null, isTopLevel: true);
         _names = null;
         _values = null;
@@ -33,7 +37,9 @@ public sealed class CssParser
     public CssDeclarationBlock ParseDeclarations(string? source)
     {
         _diagnostics.Clear();
-        return ParseDeclarationBlock(source ?? string.Empty, 0);
+        var text = source ?? string.Empty;
+        _sourceEnd = text.Length;
+        return ParseDeclarationBlock(text, 0);
     }
 
     // Parses a list of rules: a sheet, a conditional group (@media/@supports/...) outside any style
@@ -156,7 +162,8 @@ public sealed class CssParser
                 new CssSourceRange(sourceOffset + ruleStart, ruleEnd - ruleStart)));
             // CSS Nesting §: nested rules desugar to independent flattened rules placed
             // immediately after their parent, so the cascade's document-order tie-break keeps
-            // a nested declaration winning over an equally-specific one in the parent block.
+            // a nested declaration winning over an equally-specific one in front of it in the
+            // parent block.
             rules.AddRange(nestedRules);
             position = ruleEnd;
         }
@@ -175,7 +182,7 @@ public sealed class CssParser
         var delimiter = FindTopLevelDelimiter(text, position, '{', ';');
         if (delimiter.Index < 0)
         {
-            var prelude = CssSyntax.RemoveComments(text[position..]).Trim();
+            var prelude = CssSyntax.RemoveComments(CssSyntax.CloseOpenConstructs(text[position..])).Trim();
             AddDiagnostic(
                 "CSS1003",
                 $"Unterminated @{name} rule.",
@@ -251,8 +258,7 @@ public sealed class CssParser
         var declarationStart = 0;
         foreach (var part in CssSyntax.SplitTopLevel(text, ';'))
         {
-            var isLast = declarationStart + part.Length == text.Length;
-            AddDeclarationFromSegment(part, sourceOffset + declarationStart, declarations, isLast);
+            AddDeclarationFromSegment(part, sourceOffset + declarationStart, declarations);
             declarationStart += part.Length + 1;
         }
         return new CssDeclarationBlock(declarations);
@@ -261,11 +267,11 @@ public sealed class CssParser
     // Parses one `name: value` segment (as produced by splitting a declaration block on
     // top-level `;`), appending a valid declaration or recording a diagnostic. Shared by the
     // flat declaration-block path and the nesting-aware style-rule-block path below.
-    // <paramref name="isLast"/> says that the block ends behind the segment, without a `;`.
-    private void AddDeclarationFromSegment(string raw, int segmentOffset, List<CssDeclaration> declarations, bool isLast)
+    private void AddDeclarationFromSegment(string raw, int segmentOffset, List<CssDeclaration> declarations)
     {
         var leading = raw.Length - raw.TrimStart().Length;
-        var trimmed = CssSyntax.RemoveComments(raw).Trim();
+        var text = CssSyntax.RemoveComments(raw);
+        var trimmed = text.Trim();
         if (trimmed.Length == 0)
             return;
 
@@ -282,14 +288,20 @@ public sealed class CssParser
         }
 
         var name = trimmed[..colon].Trim();
-        var written = trimmed[(colon + 1)..].Trim();
-        var valueText = written;
-        var important = TryRemoveImportant(ref valueText);
+        var isCustom = name.StartsWith("--", StringComparison.Ordinal);
+        // The end of the source closes what is open there, and an `!important` in that is no priority.
+        // A custom property keeps its text as it is written, as in Chromium. What it leaves open is
+        // closed where a var() puts it.
+        var closed = segmentOffset + raw.Length == _sourceEnd
+            ? CssSyntax.RemoveComments(CssSyntax.CloseOpenConstructs(raw))
+            : text;
+        var isOpen = closed != text;
+        var valueText = (isOpen && !isCustom ? closed.TrimStart() : trimmed)[(colon + 1)..].Trim();
+        var important = !isOpen && TryRemoveImportant(ref valueText);
         // CSS2.1 §4.1.9: `!` may only introduce `important` in a declaration. Anything else
         // (`border: 5em solid red ! error`, one of Acid2's parser tests) makes the whole
         // declaration malformed, so it is dropped and the previously cascaded value stands.
         // CSS Variables 1 §2: a custom property may be empty, and no other property may.
-        var isCustom = name.StartsWith("--", StringComparison.Ordinal);
         if (!IsValidPropertyName(name) || (valueText.Length == 0 && !isCustom) || HasStrayBang(valueText))
         {
             AddDiagnostic(
@@ -299,18 +311,6 @@ public sealed class CssParser
                 segmentOffset + leading,
                 trimmed.Length);
             return;
-        }
-
-        // The end of the sheet closes what is open in its last value: a parse error, but the content counts.
-        // An !important in there is part of it. The value of a custom property is its text as it is written,
-        // and so is the initial value that an @property gives it.
-        var closed = isLast ? CssSyntax.CloseAtEnd(raw) : raw;
-        if (!ReferenceEquals(closed, raw))
-        {
-            valueText = CssSyntax.RemoveComments(closed).TrimStart()[(colon + 1)..].Trim();
-            important = TryRemoveImportant(ref valueText);
-            if (!important && (isCustom || name.Equals("initial-value", StringComparison.OrdinalIgnoreCase)))
-                valueText = written;
         }
 
         if (!isCustom)
@@ -417,8 +417,7 @@ public sealed class CssParser
                 if (run.Count == 0)
                     runStart = position;
                 runEnd = delimiterIndex < 0 ? text.Length : delimiterIndex;
-                AddDeclarationFromSegment(text[position..runEnd], sourceOffset + position, isOwn ? declarations : run,
-                    isLast: runEnd == text.Length);
+                AddDeclarationFromSegment(text[position..runEnd], sourceOffset + position, isOwn ? declarations : run);
                 position = runEnd + 1;
                 continue;
             }

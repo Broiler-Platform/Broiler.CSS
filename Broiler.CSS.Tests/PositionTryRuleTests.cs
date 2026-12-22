@@ -85,39 +85,22 @@ public sealed class PositionTryRuleTests
     }
 
     /// <summary>
-    /// The end of the sheet closes the rule, and what else is open in it: a parse error, but the content
-    /// counts. The pattern needed a brace, and did not find the rule.
+    /// The end of the sheet closes the last rule, and a comment or a function that is open in it. A rule
+    /// without its brace was not found at all.
     /// </summary>
     [Theory]
-    [InlineData("@position-try --p { left: 12px", "12px")]
-    [InlineData("@position-try --p { left: 12px;", "12px")]
-    [InlineData("@media all { @position-try --p { left: 12px", "12px")]
-    [InlineData("@position-try --p { left: 12px }", "12px")]
-    [InlineData("@position-try --p { left: calc(10px + 2px", "calc(10px + 2px)")]
-    [InlineData("@position-try --p { left: 12px /* wide", "12px")]
-    [InlineData("@position-try --p { left: 12px /* wide }", "12px")]
-    [InlineData("@position-try --p { left: calc(10px + 2px /* wide }", "calc(10px + 2px)")]
-    [InlineData("@position-try --p { left: calc(10px + 2px }", "calc(10px + 2px")] // The brace is in the function.
-    public void Parse_UnclosedRule_EndsWithTheSheet(string css, string expected)
+    [InlineData("@position-try --a { left: 12px", "12px")]
+    [InlineData("@position-try --b { top: 1px } @position-try --a { top: 1px; left: 12px", "12px")]
+    [InlineData("@position-try --a { left: anchor(--c right", "anchor(--c right)")]
+    [InlineData("@position-try --a { left: 12px /* c", "12px")]
+    [InlineData("@position-try --a { left: anchor(right/* } */, 3px/* c }", "anchor(right , 3px)")]
+    // The brace is in the function here, which makes the value invalid.
+    [InlineData("@position-try --a { left: anchor(right }", "anchor(right")]
+    // No comment is open in these.
+    [InlineData("x { content: \"/*\" } y { cursor: url(z/*) } @position-try --a { left: 12px }", "12px")]
+    public void Parse_EndOfTheSheetClosesWhatIsOpen(string css, string left)
     {
-        var rules = PositionTryRule.Parse(".x { top: 0 } @position-try --a { top: 1px } " + css);
-        Assert.Equal(["--a", "--p"], rules.Keys);
-        Assert.Equal("1px", rules["--a"]["top"]);
-        Assert.Equal(["left"], rules["--p"].Keys);
-        Assert.Equal(expected, rules["--p"]["left"]);
-    }
-
-    [Fact]
-    public void Parse_UnclosedRule_InAnUnclosedComment_IsNoRule()
-    {
-        Assert.Empty(PositionTryRule.Parse("/* @position-try --p { left: 12px"));
-    }
-
-    [Fact]
-    public void Parse_CommentStartInAString_HidesNoRule()
-    {
-        var rules = PositionTryRule.Parse(".x::before { content: \"/*\" } @position-try --p { left: 12px }");
-        Assert.Equal("12px", rules["--p"]["left"]);
+        Assert.Equal(left, PositionTryRule.Parse(css)["--a"]["left"]);
     }
 
     [Theory]

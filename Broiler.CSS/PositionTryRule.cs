@@ -25,8 +25,7 @@ namespace Broiler.CSS;
 /// verbatim: CSS comments are stripped first (a comment inside a rule body may
 /// contain <c>:</c>/<c>;</c> that would corrupt declaration parsing), duplicate
 /// rule names and duplicate declarations are last-wins, and declaration names are
-/// matched case-insensitively. One thing is added to it: the end of the sheet closes
-/// a rule that is still open.
+/// matched case-insensitively.
 /// </remarks>
 public static partial class PositionTryRule
 {
@@ -37,7 +36,8 @@ public static partial class PositionTryRule
     /// Parses every <c>@position-try --name { … }</c> at-rule in one stylesheet's
     /// text into a map from rule name to its declaration block. Rule names are
     /// case-sensitive (ordinal); declaration property names are case-insensitive.
-    /// Later duplicates win.
+    /// Later duplicates win. The end of the sheet closes a rule that is still open,
+    /// and what is open in it.
     /// </summary>
     /// <remarks>
     /// Read-only to its caller at both levels. Handing back a <see cref="Dictionary{TKey,
@@ -60,22 +60,15 @@ public static partial class PositionTryRule
 
         // Strip CSS comments first: a comment inside a @position-try body
         // (common in WPT, e.g. "/* 2: position right */") contains ':' and ';'
-        // that would otherwise corrupt declaration parsing.
-        var styleText = CommentPattern.Replace(cssText, " ");
+        // that would otherwise corrupt declaration parsing. One that is left after
+        // that is still open, and runs to the end of the sheet.
+        var styleText = CssSyntax.RemoveComments(CommentPattern.Replace(cssText, " "));
         foreach (Match m in RulePattern.Matches(styleText))
         {
             var name = m.Groups["name"].Value;
             var body = m.Groups["body"].Value;
-            // Without a brace, or with it in a comment that is still open, the rule goes on to the
-            // end of the sheet. That closes it and what is open in it: a parse error, but the content
-            // counts. Behind an open comment there is no rule.
-            if (!m.Value.EndsWith('}') || body.Contains("/*", StringComparison.Ordinal))
-            {
-                if (styleText.IndexOf("/*", 0, m.Index, StringComparison.Ordinal) >= 0)
-                    break;
-                body = CssSyntax.CloseAtEnd(body);
-            }
-
+            if (!m.Groups["close"].Success)
+                body = CssSyntax.CloseOpenConstructs(body);
             var props = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             foreach (var decl in body.Split(';'))
             {
@@ -104,7 +97,7 @@ public static partial class PositionTryRule
         return [.. value.Split(',').Select(n => n.Trim())];
     }
 
-    [GeneratedRegex(@"@position-try\s+(?<name>--[a-zA-Z0-9_-]+)\s*\{(?<body>[^}]*)\}?", RegexOptions.IgnoreCase | RegexOptions.Compiled)]
+    [GeneratedRegex(@"@position-try\s+(?<name>--[a-zA-Z0-9_-]+)\s*\{(?<body>[^}]*)(?<close>\})?", RegexOptions.IgnoreCase | RegexOptions.Compiled)]
     private static partial Regex PositionTryRuleRegex();
 
     [GeneratedRegex(@"/\*.*?\*/", RegexOptions.Compiled | RegexOptions.Singleline)]
