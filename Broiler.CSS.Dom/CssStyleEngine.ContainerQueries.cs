@@ -159,8 +159,12 @@ public sealed partial class CssStyleEngine
         for (var ancestor = start; ancestor is not null; ancestor = ancestor.ParentElement)
         {
             var cascade = GetCascadedDeclarationMap(ancestor, null, includeInlineStyle: true);
-            if (ContainerNameMatches(SubstitutedValueOf(ancestor, cascade, "container-name"), name))
+            var names = ResolveContainerProperty(ancestor, cascade, "container-name", out var source);
+            if (ContainerNameMatches(names, name))
                 return ancestor;
+
+            // The elements in between inherit the same names.
+            ancestor = source;
         }
 
         return null;
@@ -273,11 +277,11 @@ public sealed partial class CssStyleEngine
     /// <summary>
     /// Finds the query container for (<paramref name="element"/>, <paramref name="pseudoElement"/>):
     /// the nearest ancestor establishing a size container (<c>container-type: size</c> or
-    /// <c>inline-size</c>) whose <c>container-name</c> includes <paramref name="name"/> when one is
-    /// given. For a pseudo-element the search includes the originating element itself (the pseudo is
-    /// its child); for a real element it starts at the parent. Returns the container's resolved
-    /// content-box sizes, or <c>null</c> when none is found. A container that lacks one of the
-    /// <paramref name="needed"/> axes does not do.
+    /// <c>inline-size</c>, alone or with <c>scroll-state</c> and <c>anchored</c>) whose
+    /// <c>container-name</c> includes <paramref name="name"/> when one is given. For a pseudo-element the
+    /// search includes the originating element itself (the pseudo is its child); for a real element it
+    /// starts at the parent. Returns the container's resolved content-box sizes, or <c>null</c> when none
+    /// is found. A container that lacks one of the <paramref name="needed"/> axes does not do.
     /// </summary>
     private ContainerBox? FindQueryContainer(
         DomElement element, string? pseudoElement, string? name, ContainerAxes needed = ContainerAxes.None)
@@ -286,27 +290,101 @@ public sealed partial class CssStyleEngine
         for (var ancestor = start; ancestor is not null; ancestor = ancestor.ParentElement)
         {
             var cascade = GetCascadedDeclarationMap(ancestor, null, includeInlineStyle: true);
-            var type = (SubstitutedValueOf(ancestor, cascade, "container-type") ?? "normal").Trim().ToLowerInvariant();
-            var hasBlockAxis = type == "size";
-            if (!hasBlockAxis && type != "inline-size")
-                continue;
-
-            if (name is not null && !ContainerNameMatches(SubstitutedValueOf(ancestor, cascade, "container-name"), name))
-                continue;
-
-            var container = cascade.Container ??= new ContainerBox(
-                ancestor,
-                ResolveContainerLength(SubstitutedValueOf(ancestor, cascade, "width")),
-                ResolveContainerLength(SubstitutedValueOf(ancestor, cascade, "height")),
-                hasBlockAxis)
-            {
-                InlineAxis = DeclaredInlineAxis(ancestor, cascade),
-            };
-            if (!LacksAxis(container, needed))
+            if (AsQueryContainer(ancestor, cascade, name, needed, out var source) is { } container)
                 return container;
+
+            // The elements in between inherit what does not fit.
+            ancestor = source;
         }
 
         return null;
+    }
+
+    /// <summary>
+    /// <paramref name="element"/>, whose cascade is <paramref name="cascade"/>, as a container that
+    /// <see cref="FindQueryContainer"/> looks for, or null if it is none. What does not fit then comes from
+    /// <paramref name="source"/>. Not inlined: that search goes up the tree recursively, and would take more
+    /// room on the stack at every level.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private ContainerBox? AsQueryContainer(
+        DomElement element, CascadedDeclarations cascade, string? name, ContainerAxes needed, out DomElement source)
+    {
+        source = element;
+        var container = cascade.Container ??= CreateContainer(element, cascade, out source);
+        if (container is null)
+            return null;
+
+        // Another element can have an axis that this one lacks, even if it has the type from the same source:
+        // that is up to the writing mode.
+        source = element;
+        if (LacksAxis(container, needed))
+            return null;
+
+        return name is null ||
+            ContainerNameMatches(ResolveContainerProperty(element, cascade, "container-name", out source), name)
+            ? container
+            : null;
+    }
+
+    /// <summary>
+    /// The size container that <paramref name="element"/> is by its cascade, <paramref name="cascade"/>, or
+    /// null if its type, which comes from <paramref name="source"/>, makes it none.
+    /// </summary>
+    private ContainerBox? CreateContainer(DomElement element, CascadedDeclarations cascade, out DomElement source)
+    {
+        var type = ResolveContainerProperty(element, cascade, "container-type", out source);
+        var hasBlockAxis = HasKeyword(type, "size");
+        if (!hasBlockAxis && !HasKeyword(type, "inline-size"))
+            return null;
+
+        return new ContainerBox(
+            element,
+            ResolveContainerLength(SubstitutedValueOf(element, cascade, "width")),
+            ResolveContainerLength(SubstitutedValueOf(element, cascade, "height")),
+            hasBlockAxis)
+        {
+            InlineAxis = DeclaredInlineAxis(element, cascade),
+        };
+    }
+
+    /// <summary>
+    /// The <c>container-name</c> or <c>container-type</c> that a query finds on <paramref name="element"/>,
+    /// whose cascade is <paramref name="cascade"/>: as <see cref="SubstitutedValueOf"/> has it, but the
+    /// parent's for <c>inherit</c>. Another CSS-wide keyword is returned as it is, which is neither a name
+    /// nor a size.
+    /// </summary>
+    /// <param name="source">
+    /// The element it comes from. A search that it does not fit goes on from there, as the elements in between
+    /// have the same: to follow <c>inherit</c> from each of them would make a deep tree slow.
+    /// </param>
+    private string? ResolveContainerProperty(
+        DomElement element, CascadedDeclarations cascade, string property, out DomElement source)
+    {
+        source = element;
+        while (true)
+        {
+            var value = SubstitutedValueOf(source, cascade, property);
+            if (!IsKeyword(value, "inherit") || source.ParentElement is not { } parent)
+                return value;
+
+            source = parent;
+            cascade = GetCascadedDeclarationMap(parent, null, includeInlineStyle: true);
+        }
+    }
+
+    /// <summary>Whether <paramref name="keyword"/> is one of those in <paramref name="type"/>, the value of a
+    /// <c>container-type</c>.</summary>
+    private static bool HasKeyword(ReadOnlySpan<char> type, string keyword)
+    {
+        // Without separators it is split at white space.
+        foreach (var range in type.SplitAny([]))
+        {
+            if (type[range].Equals(keyword, StringComparison.OrdinalIgnoreCase))
+                return true;
+        }
+
+        return false;
     }
 
     /// <summary>
