@@ -66,21 +66,20 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
     public bool Matches(DomElement element, string selector, DomElement? scope = null)
     {
         ArgumentNullException.ThrowIfNull(element);
-        if (string.IsNullOrWhiteSpace(selector))
-            return false;
-
-        var parts = SplitParts(CssSyntax.TrimPreservingEscapes(selector));
-        if (parts.Count == 0 || !MatchesCompound(element, parts[^1].Compound, scope))
-            return false;
-        return parts.Count == 1 || MatchBackwards(parts, parts.Count - 2, element, scope);
+        return !string.IsNullOrWhiteSpace(selector) &&
+            MatchesParts(element, SplitParts(CssSyntax.TrimPreservingEscapes(selector)), scope);
     }
 
-    private bool MatchBackwards(IReadOnlyList<SelectorPart> parts, int index, DomElement current, DomElement? scope)
+    private bool MatchesParts(DomElement element, SelectorPart[] parts, DomElement? scope) =>
+        parts.Length > 0 && MatchesCompound(element, parts[^1], scope) &&
+        (parts.Length == 1 || MatchBackwards(parts, parts.Length - 2, element, scope));
+
+    private bool MatchBackwards(SelectorPart[] parts, int index, DomElement current, DomElement? scope)
     {
         if (index < 0)
             return true;
 
-        var compound = parts[index].Compound;
+        var compound = parts[index];
         switch (parts[index + 1].Combinator)
         {
             case ' ':
@@ -114,12 +113,9 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
         }
     }
 
-    private bool MatchesCompound(DomElement element, string source, DomElement? scope)
+    private bool MatchesCompound(DomElement element, SelectorPart part, DomElement? scope)
     {
-        if (source.Length == 0)
-            return false;
-
-        var compound = ParseCompound(source);
+        var compound = part.Parsed;
         // An invalid selector matches nothing, which is the specs' answer and not a lenient one.
         if (compound.IsInvalid)
             return false;
@@ -648,7 +644,7 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
         foreach (var selector in SplitList(selectorList))
         {
             var parts = SplitParts(selector);
-            if (parts.Count == 0)
+            if (parts.Length == 0)
                 continue;
             foreach (var candidate in RelativeCandidates(element, parts[0]))
             {
@@ -659,9 +655,9 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
         return false;
     }
 
-    private bool MatchRelative(IReadOnlyList<SelectorPart> parts, int index, DomElement current, DomElement scope)
+    private bool MatchRelative(SelectorPart[] parts, int index, DomElement current, DomElement scope)
     {
-        if (index >= parts.Count)
+        if (index >= parts.Length)
             return true;
         foreach (var candidate in RelativeCandidates(current, parts[index], scope))
         {
@@ -685,7 +681,7 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
             '~' => SiblingsBefore(element, fromEnd: true),
             _ => [],
         };
-        return candidates.Where(candidate => MatchesCompound(candidate, part.Compound, scope ?? element));
+        return candidates.Where(candidate => MatchesCompound(candidate, part, scope ?? element));
     }
 
     private bool MatchesNth(DomElement element, NthArgument? nth, bool fromEnd, bool ofType)
@@ -978,13 +974,14 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
     private static bool IsRoot(DomElement element) =>
         element.ParentNode is DomDocument || element.ParentNode is DomElement parent && parent.LocalName.StartsWith('#');
 
-    // The split of a selector is a function of its text alone, and the cascade asks for the same few
-    // hundred selectors once per element it styles: splitting each one again was a fifth of every
-    // restyle on html5test.com. Bounded so that a page generating selectors cannot grow it for ever.
+    // The split of a selector is a function of its text alone, and the same few hundred are asked for once
+    // per element: splitting each one again was a fifth of every restyle on html5test.com. The cascade
+    // keeps those of its rules (ParsedSelector), so this is for the arguments in them and for everyone who
+    // asks by text. Bounded so that a page generating selectors cannot grow it for ever.
     private static readonly ConcurrentDictionary<string, SelectorPart[]> SplitCache = new(StringComparer.Ordinal);
     private const int SplitCacheLimit = 8192;
 
-    private static IReadOnlyList<SelectorPart> SplitParts(string selector)
+    private static SelectorPart[] SplitParts(string selector)
     {
         if (SplitCache.TryGetValue(selector, out var cached))
             return cached;
@@ -1379,7 +1376,7 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
     /// </remarks>
     internal static int PseudoElementStart(string source, bool oneColon = true)
     {
-        // The cascade asks for two colons for every element, and hardly any selector has them.
+        // Hardly any selector has one.
         if (!source.Contains(oneColon ? ":" : "::", StringComparison.Ordinal))
             return -1;
 
@@ -1547,7 +1544,34 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
         "single-button", "double-button", "no-button", "corner-present", "window-inactive",
     };
 
-    private readonly record struct SelectorPart(char Combinator, string Compound);
+    /// <summary>A compound of a selector, and the combinator before it.</summary>
+    private sealed class SelectorPart(char combinator, string compound)
+    {
+        private ParsedCompound? _parsed;
+
+        public char Combinator { get; } = combinator;
+
+        public string Compound { get; } = compound;
+
+        /// <summary>
+        /// What <see cref="Compound"/> says, read when an element is first tested against it. Reading it with
+        /// the split would follow the arguments of a hostile selector down past the end of the stack.
+        /// </summary>
+        public ParsedCompound Parsed => _parsed ??= ParseCompound(Compound);
+    }
+
+    /// <summary>
+    /// A selector for a caller that asks about it for one element after another. It is read for the first of
+    /// them, where <see cref="Matches(DomElement, string, DomElement?)"/> looks it up by its text for each.
+    /// </summary>
+    internal sealed class ParsedSelector(string selector)
+    {
+        private SelectorPart[]? _parts;
+
+        internal bool Matches(CssSelectorMatcher matcher, DomElement element) => matcher.MatchesParts(
+            element, _parts ??= SplitParts(CssSyntax.TrimPreservingEscapes(selector)), scope: null);
+    }
+
     /// <param name="CaseInsensitive">The selector's <c>i</c> (true) or <c>s</c> (false) flag
     /// (Selectors 4 §6.3), or null for the document language's default.</param>
     /// <param name="InNoNamespace">Whether the name was written with an escape. <c>[xlink\:href]</c> is the
