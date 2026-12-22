@@ -158,6 +158,42 @@ public sealed class CssCascadeLayerOrderTests
         Assert.Equal("base", order.OrderedLayerNames[2]);
     }
 
+    [Theory]
+    [InlineData("@layer { @layer b { } }", "$anon_1.b", "$anon_1")]
+    [InlineData("@layer { @layer { } }", "$anon_1.$anon_2", "$anon_1")]
+    [InlineData("@layer { @layer x, y; }", "$anon_1.x", "$anon_1.y", "$anon_1")]
+    [InlineData("@layer z { @layer { @layer b { } } }", "z.$anon_1.b", "z.$anon_1", "z")]
+    // The same name in two anonymous layers is that of two layers.
+    [InlineData("@layer { @layer b; } @layer { @layer b; } @layer b;", "$anon_1.b", "$anon_1", "$anon_2.b", "$anon_2", "b")]
+    public void Layers_Inside_An_Anonymous_Layer_Sort_As_Its_Sublayers(string css, params string[] expected)
+    {
+        var order = CssCascadeLayerOrder.Build(Parse(css).Rules);
+
+        Assert.Equal(expected, order.OrderedLayerNames);
+    }
+
+    [Fact]
+    public void Identifier_Of_An_Anonymous_Layer_Finds_It()
+    {
+        var order = new CssCascadeLayerOrder();
+        var anonymous = order.DeclareAnonymousLayer();
+        var sublayer = order.DeclareLayer("b", anonymous);
+
+        Assert.Equal([sublayer, anonymous], order.OrderedLayerNames);
+        Assert.Equal(0, order.GetLayerIndex(sublayer));
+        Assert.Equal(1, order.GetLayerIndex(anonymous));
+    }
+
+    [Fact]
+    public void Name_With_An_Escape_Finds_The_Layer()
+    {
+        var order = CssCascadeLayerOrder.Build(Parse("@layer base;").Rules);
+        order.DeclareLayer("sub", @"\62 ase");
+
+        Assert.Equal(["base.sub", "base"], order.OrderedLayerNames);
+        Assert.Equal(1, order.GetLayerIndex(@"\62 ase"));
+    }
+
     [Fact]
     public void Import_Layers_Are_Recognized_During_Scan()
     {
@@ -190,6 +226,42 @@ public sealed class CssCascadeLayerOrderTests
         var order = CssCascadeLayerOrder.Build(sheet.Rules);
 
         Assert.Equal(["wide", "grid"], order.OrderedLayerNames);
+    }
+
+    // Above, without an environment, every group counts. The engine has one.
+    [Theory]
+    [InlineData("@media not all { @layer b; }")]
+    [InlineData("@media not all { @layer b { p { color: red; } } }")]
+    [InlineData("@supports (unknown: 1) { @layer b; }")]
+    [InlineData("@media all { @supports (unknown: 1) { @layer b; } }")]
+    [InlineData("@supports (color: red) { @media not all { @layer b; } }")]
+    [InlineData("@import url(x.css) layer(b) not all;")]
+    [InlineData("@import url(x.css) layer(b) supports(unknown: 1);")]
+    public void Layers_Are_Not_Declared_By_What_Does_Not_Apply(string css) =>
+        Assert.Equal(["a", "b"], OrderInEngine(css + " @layer a, b;"));
+
+    [Fact]
+    public void Sublayers_Are_Not_Declared_By_What_Does_Not_Apply() =>
+        Assert.Equal(["z.a", "z.b", "z"], OrderInEngine("@layer z { @media not all { @layer b; } @layer a, b; }"));
+
+    [Theory]
+    [InlineData("@media all { @layer b; }")]
+    [InlineData("@supports (color: red) { @layer b; }")]
+    [InlineData("@import url(x.css) layer(b) all;")]
+    [InlineData("@import url(x.css) layer(b) supports(color: red);")]
+    [InlineData("@import url(x.css) layer(b) supports(not (unknown: 1)) all;")]
+    // Whether these apply depends on the element, and there is one order for all elements.
+    [InlineData("@container (min-width: 99999px) { @layer b; }")]
+    [InlineData("@scope (.none) { @layer b; }")]
+    [InlineData("@starting-style { @layer b; }")]
+    public void Layers_Are_Declared_By_What_Applies_Or_May(string css) =>
+        Assert.Equal(["b", "a"], OrderInEngine(css + " @layer a, b;"));
+
+    private static IReadOnlyList<string> OrderInEngine(string css)
+    {
+        var engine = new CssStyleEngine();
+        engine.AddStyleSheet(Parse(css));
+        return engine.GetLayerOrder().OrderedLayerNames;
     }
 
     [Fact]

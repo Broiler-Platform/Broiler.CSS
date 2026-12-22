@@ -969,7 +969,7 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
                     layerOrder = new CssCascadeLayerOrder();
                     layerOrders[entry.Origin] = layerOrder;
                 }
-                layerOrder.Scan(entry.Sheet.Rules);
+                layerOrder.Scan(entry.Sheet.Rules, parentLayer: null, MediaApplies, SupportsApplies);
             }
             foreach (var layerOrder in layerOrders.Values)
                 layerOrder.Freeze();
@@ -1063,12 +1063,15 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
         var index = CssCascadeRuleIndex.Build(
             sheets,
             prelude => EvaluateMediaQuery(prelude, viewportWidth, viewportHeight, customMedia),
-            prelude => SupportsConditionSyntax.EvaluatesTrue(prelude, IsFeatureQuerySupported));
+            SupportsApplies);
         _ruleIndexes[mode] = index;
         return index;
     }
 
-    /// <summary>Returns the cascade layer order registry for the given origin.</summary>
+    /// <summary>
+    /// Returns the cascade layer order registry for the given origin in the current environment. A layer
+    /// that is only in @media and @supports groups that do not apply there is not in it.
+    /// </summary>
     public CssCascadeLayerOrder GetLayerOrder(CssOrigin origin = CssOrigin.Author)
     {
         lock (_sync)
@@ -1150,6 +1153,24 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
         return true;
     }
 
+    /// <summary>
+    /// Whether an @media rule applies its contents, for the linear scan. The rule index is built with the
+    /// environment that <see cref="GetOrBuildRuleIndex"/> reads once, under the lock.
+    /// </summary>
+    private bool MediaApplies(string prelude) =>
+        EvaluateMediaQuery(prelude, _environment.ViewportWidth, _environment.ViewportHeight, CurrentCustomMedia());
+
+    /// <summary>
+    /// Whether an @supports rule applies its contents: only when its condition both parses as a
+    /// &lt;supports-condition&gt; AND evaluates to true. A malformed condition (a declaration missing its
+    /// parentheses, "and"/"or" mixed without grouping, …) is false; so is a well-formed but unsupported
+    /// feature query — an unknown property ("unknown: green"), an invalid value ("color: rainbow"), or a
+    /// &lt;general-enclosed&gt; block — resolved here through the feature-support oracle
+    /// (<see cref="IsFeatureQuerySupported"/>).
+    /// </summary>
+    private static bool SupportsApplies(string prelude) =>
+        SupportsConditionSyntax.EvaluatesTrue(prelude, IsFeatureQuerySupported);
+
     private void CollectFromRules(
         IReadOnlyList<CssRule> rules,
         CssOrigin origin,
@@ -1169,25 +1190,12 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
                     break;
 
                 case CssAtRule atRule when atRule.Name.Equals("media", StringComparison.OrdinalIgnoreCase):
-                    if (EvaluateMediaQuery(
-                            atRule.Prelude,
-                            _environment.ViewportWidth,
-                            _environment.ViewportHeight,
-                            CurrentCustomMedia()))
-                    {
+                    if (MediaApplies(atRule.Prelude))
                         CollectFromRules(atRule.Rules, origin, layerOrder, layerIndex, element, pseudoElement, winners, ref order);
-                    }
                     break;
 
                 case CssAtRule atRule when atRule.Name.Equals("supports", StringComparison.OrdinalIgnoreCase):
-                    // An @supports rule applies its contents only when its condition both
-                    // parses as a <supports-condition> AND evaluates to true. A malformed
-                    // condition (a declaration missing its parentheses, "and"/"or" mixed
-                    // without grouping, …) is false; so is a well-formed but unsupported
-                    // feature query — an unknown property ("unknown: green"), an invalid value
-                    // ("color: rainbow"), or a <general-enclosed> block — resolved here through
-                    // the feature-support oracle (IsFeatureQuerySupported).
-                    if (SupportsConditionSyntax.EvaluatesTrue(atRule.Prelude, IsFeatureQuerySupported))
+                    if (SupportsApplies(atRule.Prelude))
                         CollectFromRules(atRule.Rules, origin, layerOrder, layerIndex, element, pseudoElement, winners, ref order);
                     break;
 
