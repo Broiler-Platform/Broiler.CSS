@@ -232,7 +232,7 @@ public sealed partial class CssStyleEngine
 
             if (ResolveCssWideKeywordCustomProperties(resolved, parentResolved, registrations))
                 changed = true;
-            if (ApplyRegisteredCustomPropertyDefaults(resolved, parentResolved, registrations))
+            if (ApplyRegisteredCustomPropertyDefaults(resolved, registrations))
                 changed = true;
 
             if (!changed)
@@ -240,27 +240,19 @@ public sealed partial class CssStyleEngine
         }
     }
 
+    // The inherited values are in `resolved` from the start. One that is missing was set to `initial`, and
+    // must not come back.
     private static bool ApplyRegisteredCustomPropertyDefaults(Dictionary<string, string> resolved,
-        IReadOnlyDictionary<string, string>? parentResolved, Dictionary<string, CustomPropertyRegistration> registrations)
+        Dictionary<string, CustomPropertyRegistration> registrations)
     {
         var changed = false;
         foreach (var (propertyName, registration) in registrations)
         {
-            if (resolved.ContainsKey(propertyName))
+            if (resolved.ContainsKey(propertyName) || string.IsNullOrWhiteSpace(registration.InitialValue))
                 continue;
 
-            if (registration.Inherits &&
-                parentResolved != null &&
-                parentResolved.TryGetValue(propertyName, out var inheritedValue))
-            {
-                resolved[propertyName] = inheritedValue;
-                changed = true;
-            }
-            else if (!string.IsNullOrWhiteSpace(registration.InitialValue))
-            {
-                resolved[propertyName] = registration.InitialValue!;
-                changed = true;
-            }
+            resolved[propertyName] = registration.InitialValue;
+            changed = true;
         }
 
         return changed;

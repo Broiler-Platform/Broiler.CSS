@@ -1381,6 +1381,30 @@ public sealed class CssStyleEngineTests
         Assert.Equal(expected, engine.GetComputedStyle(div).GetPropertyValue("--a"));
     }
 
+    // A registered property that inherits and has no initial value: `initial` leaves it without one, for a
+    // child too. It took the parent's value back, which is what `inherit` does. The colors are Chromium's.
+    [Theory]
+    [InlineData("div { --c: initial; }", "lime")]
+    [InlineData("div { --c: initial; } p { --c: inherit; }", "lime")]
+    [InlineData("div { --c: initial; } p { --c: blue; }", "blue")]
+    [InlineData("div { --c: inherit; }", "red")]
+    [InlineData("div { --c: unset; }", "red")]
+    public void Initial_Takes_The_Value_Of_A_Registered_Property_Away(string css, string expected)
+    {
+        var (_, _, body) = NewDocument();
+        var div = body.OwnerDocument.CreateElement("div");
+        body.AppendChild(div);
+        var paragraph = body.OwnerDocument.CreateElement("p");
+        div.AppendChild(paragraph);
+
+        var engine = EngineWith(
+            "@property --c { syntax: \"*\"; inherits: true; } body { --c: red; } p { color: var(--c, lime); } " + css);
+
+        Assert.Equal(expected, engine.GetComputedStyle(paragraph).GetPropertyValue("color"));
+        Assert.Equal(expected, engine.GetCascadedStyle(paragraph)["color"]);
+        Assert.Equal(expected == "lime" ? "" : expected, engine.GetComputedStyle(paragraph).GetPropertyValue("--c"));
+    }
+
     [Fact]
     public void GetCascadedDeclaredValues_Returns_A_Copy_Of_The_Memo()
     {
