@@ -27,7 +27,7 @@ namespace Broiler.CSS.Dom;
 /// </para>
 /// <para>
 /// A layer has its place from a conditional group only if the group applies. The style engine knows which
-/// ones do; without it, as in <see cref="Build(IReadOnlyList{CssRule})"/>, every group counts.
+/// ones do; without it, as in <see cref="Build(IReadOnlyList{CssRule})"/>, every condition counts as true.
 /// </para>
 /// </remarks>
 public sealed class CssCascadeLayerOrder
@@ -168,13 +168,13 @@ public sealed class CssCascadeLayerOrder
     /// <summary>
     /// Scans a sequence of rules, registering all @layer statement rules, @layer blocks,
     /// and @import layers in their source declaration order. An @layer block with an invalid name is
-    /// left out, and so are the layers declared in it. The layers in a conditional group count whether or
-    /// not it applies.
+    /// left out, and so are the layers declared in it or in another group with an invalid prelude. The layers
+    /// in an @media or @supports group count whatever its condition is.
     /// </summary>
     public void Scan(IEnumerable<CssRule> rules, string? parentLayer = null)
     {
         ArgumentNullException.ThrowIfNull(rules);
-        Scan(rules, ResolveParentNode(parentLayer), static _ => true, static _ => true);
+        Scan(rules, ResolveParentNode(parentLayer), inScope: false, static _ => true, static _ => true);
     }
 
     /// <summary>
@@ -184,11 +184,12 @@ public sealed class CssCascadeLayerOrder
     /// ones by which the cascade selects its rules.
     /// </summary>
     internal void Scan(IEnumerable<CssRule> rules, Func<string, bool> mediaApplies, Func<string, bool> supportsApplies) =>
-        Scan(rules, _root, mediaApplies, supportsApplies);
+        Scan(rules, _root, inScope: false, mediaApplies, supportsApplies);
 
     private void Scan(
         IEnumerable<CssRule> rules,
         LayerNode parent,
+        bool inScope,
         Func<string, bool> mediaApplies,
         Func<string, bool> supportsApplies)
     {
@@ -213,7 +214,7 @@ public sealed class CssCascadeLayerOrder
 
                     _ruleToNode[atRule] = layerNode;
                     if (atRule.Rules.Count > 0)
-                        Scan(atRule.Rules, layerNode, mediaApplies, supportsApplies);
+                        Scan(atRule.Rules, layerNode, inScope, mediaApplies, supportsApplies);
                 }
                 else
                 {
@@ -237,11 +238,11 @@ public sealed class CssCascadeLayerOrder
                 }
             }
             else if (atRule.HasBlock && atRule.Rules.Count > 0 &&
-                     CssStyleEngine.GroupMayApply(atRule, mediaApplies, supportsApplies))
+                     CssStyleEngine.GroupMayApply(atRule, inScope, mediaApplies, supportsApplies))
             {
                 // Conditional group rules (@media, @supports, @container) do not form layers,
                 // but any @layer rules declared inside them participate in the global layer order.
-                Scan(atRule.Rules, parent, mediaApplies, supportsApplies);
+                Scan(atRule.Rules, parent, inScope || atRule.Name.Equals("scope", StringComparison.OrdinalIgnoreCase), mediaApplies, supportsApplies);
             }
         }
 

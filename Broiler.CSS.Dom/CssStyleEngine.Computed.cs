@@ -59,7 +59,7 @@ public sealed partial class CssStyleEngine
             {
                 // An @property in a shadow tree registers nothing, as in browsers.
                 if (entry.Tree is not DomShadowRoot)
-                    CollectPropertyRules(entry.Sheet.Rules, registrations);
+                    CollectPropertyRules(entry.Sheet.Rules, inScope: false, registrations);
             }
 
             _registrations[mode] = registrations;
@@ -67,7 +67,7 @@ public sealed partial class CssStyleEngine
         }
     }
 
-    private void CollectPropertyRules(IReadOnlyList<CssRule> rules, Dictionary<string, CustomPropertyRegistration> registrations)
+    private void CollectPropertyRules(IReadOnlyList<CssRule> rules, bool inScope, Dictionary<string, CustomPropertyRegistration> registrations)
     {
         foreach (var rule in rules)
         {
@@ -93,8 +93,8 @@ public sealed partial class CssStyleEngine
                 }
             }
 
-            if (atRule.Rules.Count > 0 && GroupMayApply(atRule, MediaApplies, SupportsApplies))
-                CollectPropertyRules(atRule.Rules, registrations);
+            if (atRule.Rules.Count > 0 && GroupMayApply(atRule, inScope, MediaApplies, SupportsApplies))
+                CollectPropertyRules(atRule.Rules, inScope || atRule.Name.Equals("scope", StringComparison.OrdinalIgnoreCase), registrations);
         }
     }
 

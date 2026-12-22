@@ -948,13 +948,18 @@ public sealed class CssCascadeLayerSortingTests
         var div = body.OwnerDocument.CreateElement("div");
         body.AppendChild(div);
 
-        var rules = new CssParser().ParseStyleSheet("div { order: 1 } @layer c { div { order: 2 } }").Rules;
+        var rules = new CssParser().ParseStyleSheet("""
+            div { order: 1 }
+            @layer c { div { order: 2 } }
+            @property --x { syntax: "*"; inherits: false; initial-value: 3 }
+            """).Rules;
         var block = new CssAtRule("layer", "a, b", blockText: string.Empty, declarations: null, rules, default);
         var engine = new CssStyleEngine { UseRuleIndex = useRuleIndex };
         engine.AddStyleSheet(new CssStyleSheet([block], []), CssOrigin.Author);
 
         Assert.Empty(engine.GetCascadedStyle(div));
         Assert.Equal(0, engine.GetLayerOrder().LayerCount);
+        Assert.Equal("", engine.GetComputedStyle(div).GetPropertyValue("--x"));
     }
 
     // ---- 14. Statements, and the Order as in Chromium 159 ------------------
