@@ -313,6 +313,9 @@ public sealed class CssomRuleMetadataTests
     [InlineData("reset, framework.")]
     [InlineData("reset, framework. grid")]
     [InlineData("reset, \"theme\"")]
+    [InlineData("reset), theme")]
+    [InlineData("reset, base], theme;")]
+    [InlineData("reset}, theme")]
     public void CssLayerNameMetadata_Finds_No_Names_In_A_Malformed_Statement(string prelude)
     {
         Assert.Empty(CssLayerNameMetadata.ParseStatementLayerNames(prelude));
