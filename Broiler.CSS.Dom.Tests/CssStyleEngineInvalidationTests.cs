@@ -55,6 +55,9 @@ public sealed class CssStyleEngineInvalidationTests
     [InlineData("div { --f: attr; width: var(--f)(data-w type(<length>), 1px); }", "div", "", "data-w=5px")]
     // The direction, which says where a line starts.
     [InlineData("div { margin-inline-start: 1px; }", "div", "", "dir=rtl")]
+    // The colors that the renderer has from an attribute, and not from the cascade.
+    [InlineData("html { color: red; } div { border: 1px solid; }", "div", "", "color=blue")]
+    [InlineData("div { color: red; border-style: solid; }", "div", "", "bordercolor=blue")]
     // What a form control is sized by.
     [InlineData("", "input", "type=text", "type=checkbox")]
     [InlineData("", "input", "type=submit", "value=a\nb")]
