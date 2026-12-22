@@ -550,10 +550,15 @@ public sealed class CssKernelTests
     [InlineData(
         ".btn { color: blue; & { color: red } color: green; margin: 0; .y { .z { width: 1px } height: 1px } height: 2px }",
         ".btn { color: blue; } .btn { color: red; } .btn { color: green; margin: 0; } .btn .y { } .btn .y .z { width: 1px; } .btn .y { height: 1px; } .btn { height: 2px; }")]
-    // Only a style rule or a group comes between declarations. Other at-rules are not valid here.
+    [InlineData(".btn { .y { } color: red }", ".btn { } .btn .y { } .btn { color: red; }")]
+    [InlineData(".btn { @media all { } color: red }", ".btn { } @media all { } .btn { color: red; }")]
+    // Only a style rule or a group comes between declarations. Other at-rules are not valid here, nor is a
+    // block without a selector.
     [InlineData(".btn { .y { width: 1px } color: red; @layer base; margin: 0 }", ".btn { } .btn .y { width: 1px; } @layer base; .btn { color: red; margin: 0; }")]
     [InlineData(".btn { color: blue; @font-face { src: url(x) } color: red }", ".btn { color: blue; color: red; } @font-face { src: url(x); }")]
     [InlineData(".btn { @layer base; color: red }", ".btn { color: red; } @layer base;")]
+    [InlineData(".btn { color: blue; { top: 0 } color: red }", ".btn { color: blue; color: red; }")]
+    [InlineData(".btn { .y { } color: blue; { top: 0 } color: red }", ".btn { } .btn .y { } .btn { color: blue; color: red; }")]
     // Nor does a custom property that holds a block.
     [InlineData(
         ".btn { margin: 0; --x: { a: b }; color: red; .y { width: 1px } --x:hover { a: b }; color: green }",

@@ -156,7 +156,8 @@ public sealed class CssParser
                 new CssSourceRange(sourceOffset + ruleStart, ruleEnd - ruleStart)));
             // CSS Nesting §: nested rules desugar to independent flattened rules placed
             // immediately after their parent, so the cascade's document-order tie-break keeps
-            // a nested declaration winning over an equally-specific one in the parent block.
+            // a nested declaration winning over an equally-specific one in front of it in the
+            // parent block.
             rules.AddRange(nestedRules);
             position = ruleEnd;
         }

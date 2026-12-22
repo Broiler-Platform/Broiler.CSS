@@ -69,6 +69,12 @@ public sealed class CssDeclarationValidatorTests
     [InlineData("vertical-align", "1vw", true)]
     [InlineData("vertical-align", "calc(50% - 2px)", true)]
     [InlineData("vertical-align", "calc(2 * 3)", false)]
+    // Only one word of a background can be its color. A position and a size are none, also where no
+    // space parts them from the slash.
+    [InlineData("background", "red url(a.png) 0 0/10px 10px", true)]
+    [InlineData("background", "url(a.png) no-repeat center/contain, red", true)]
+    [InlineData("background", "red pink", false)]
+    [InlineData("background", "red url(a.png) 0 0/10px 10px pink", false)]
     // CSS Values 4 calc-type-checking: a bare <number> (unitless, incl. 0) is a
     // type error as a top-level min()/max()/clamp() argument in a length context,
     // so the declaration is dropped (WPT css-values/max-unitless-zero-invalid).
