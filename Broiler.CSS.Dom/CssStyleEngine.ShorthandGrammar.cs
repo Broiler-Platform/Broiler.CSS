@@ -98,7 +98,7 @@ public sealed partial class CssStyleEngine
             "outline" => IsLine(parts, isOutline: true),
             "font" => IsFont(NormalizeFontSlashTokens(parts)),
             "background" => IsBackground(value),
-            _ => true, // border-style, also that of an axis, and container have been checked in full
+            _ => true, // border-style, also that of an axis, list-style and container have been checked in full
         };
 
         static bool IsMargin(string part) => part == "auto" || IsLengthPart(part);
@@ -173,6 +173,10 @@ public sealed partial class CssStyleEngine
     private static bool IsColorPart(string part) =>
         (KindOf(part) is PartKind.Color or PartKind.Unknown && !HasInvalidLegacyColorFunction(part)) ||
         part.StartsWith("-webkit-", StringComparison.Ordinal);
+
+    /// <summary>Whether <paramref name="part"/> is an image, or a function that the engine does not know.</summary>
+    private static bool IsImagePart(string part) =>
+        part[0] is not ('"' or '\'') && part.Contains('(') && KindOf(part.ToLowerInvariant()) is PartKind.Image or PartKind.Unknown;
 
     /// <summary>Whether <paramref name="parts"/> are a width, a style and a color, each once at most and in any order.</summary>
     private static bool IsLine(string[] parts, bool isOutline)
