@@ -36,6 +36,8 @@ public sealed class CssDeclarationValidatorTests
     // Empty / whitespace is acceptable for a custom property alone.
     [InlineData("color", "", false)]
     [InlineData("color", "   ", false)]
+    // The parser keeps this one, for an @property.
+    [InlineData("initial-value", "", false)]
     [InlineData("--custom", "", true)]
     [InlineData("--custom", "   ", true)]
     // Unknown vendor-prefixed color values are rejected; standard prefixes pass.

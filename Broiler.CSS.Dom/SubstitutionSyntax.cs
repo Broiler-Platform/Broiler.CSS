@@ -38,9 +38,31 @@ internal enum Substitutions
 /// The text of a function in a string is none, and nor is the end of a longer name, as in <c>myvar(--x)</c>. A name
 /// is what its escapes stand for, so that <c>v\61r(--x)</c> is a <c>var()</c>.
 /// </para>
+/// <para>
+/// Browsers substitute more functions (CSS Values 5, CSS Mixins 1). They are only looked for in the initial value of
+/// an <c>@property</c>, which can have none of them.
+/// <code>
+/// attr( &lt;ident&gt; [ &lt;ident&gt; | % | type( &lt;syntax&gt; ) ]? [ , &lt;declaration-value&gt;? ]? )
+/// if( [ &lt;condition&gt; : &lt;declaration-value&gt;? ; ]* &lt;condition&gt; : &lt;declaration-value&gt;? ;? )
+/// --name( &lt;declaration-value&gt;#? )
+/// </code>
+/// </para>
 /// </remarks>
 internal static class SubstitutionSyntax
 {
+    private enum FunctionKind
+    {
+        /// <summary>Any that is not substituted, and a bracket without a name.</summary>
+        Other,
+        Var,
+        Env,
+        Attr,
+        If,
+
+        /// <summary>A custom function, such as <c>--f()</c>.</summary>
+        Custom,
+    }
+
     /// <summary>A <c>var()</c> or an <c>env()</c>: where its name starts, and where its parenthesis opens.</summary>
     public readonly record struct Function(int Start, int Open, bool IsEnv);
 
@@ -80,33 +102,41 @@ internal static class SubstitutionSyntax
     /// This goes through the text once. It does not recurse, because a page can nest more brackets than the call
     /// stack has room for.
     /// </remarks>
-    public static Substitutions Check(string value)
-    {
-        if (!MayHaveFunction(value))
-            return Substitutions.None;
+    public static Substitutions Check(string value) =>
+        MayHaveFunction(value) ? CheckFunctions(value, isInitialValue: false) : Substitutions.None;
 
+    /// <summary>
+    /// Checks the initial value that an <c>@property</c> declares, which may be anything that a fallback may. An
+    /// <c>attr()</c>, an <c>if()</c> and a custom function count in it as well. If the answer is
+    /// <see cref="Substitutions.Valid"/>, the value depends on the element, and a property cannot start with it.
+    /// </summary>
+    public static Substitutions CheckInitialValue(string value) => CheckFunctions(value, isInitialValue: true);
+
+    private static Substitutions CheckFunctions(string value, bool isInitialValue)
+    {
         var result = Substitutions.None;
 
-        // The brackets that are open, the innermost on top, and how many of them have a fallback in them. Most values
+        // The brackets that are open, the innermost on top, and how many <declaration-value>s this is in. Most values
         // are a `var(--x)` with nothing in brackets, and need no stack.
-        Stack<(char Closer, bool IsFallback)>? open = null;
-        var fallbacks = 0;
+        Stack<(char Closer, FunctionKind Kind)>? open = null;
+        var declarationValues = isInitialValue ? 1 : 0;
         for (var index = 0; index < value.Length;)
         {
             if (IsInName(value, index))
             {
                 var name = index;
                 index = ConsumeName(value, index);
-                if (IsFunction(value, name, index, out var isEnv))
+                var kind = KindOf(value, name, index, isInitialValue);
+                if (kind != FunctionKind.Other)
                 {
-                    if (!TryReadArguments(value, ref index, isEnv))
+                    if (!TryReadArguments(value, ref index, kind))
                         return Substitutions.Malformed;
 
                     result = Substitutions.Valid;
-                    if (index < value.Length && value[index] == ',')
+                    if (index < value.Length && value[index] != ')')
                     {
-                        (open ??= new()).Push((')', true));
-                        fallbacks++;
+                        (open ??= new()).Push((')', kind));
+                        declarationValues++;
                     }
 
                     index++;
@@ -118,7 +148,7 @@ internal static class SubstitutionSyntax
                     var end = ConsumeUrlAddress(value, index + 1);
                     if (end == value.Length || value[end] == ')')
                         index = end + 1;
-                    else if (fallbacks > 0)
+                    else if (declarationValues > 0)
                         return Substitutions.Malformed;
                 }
 
@@ -131,7 +161,7 @@ internal static class SubstitutionSyntax
             {
                 case '"' or '\'':
                     index = ConsumeString(value, index, out var isBroken);
-                    if (isBroken && fallbacks > 0)
+                    if (isBroken && declarationValues > 0)
                         return Substitutions.Malformed;
                     continue;
 
@@ -139,31 +169,68 @@ internal static class SubstitutionSyntax
                     index = ConsumeComment(value, index);
                     continue;
 
+                // The name behind it is that of a hash or an at-keyword, and of no function.
+                case '#' or '@' when isInitialValue:
+                    index = ConsumeName(value, index + 1);
+                    continue;
+
+                // An argument of a custom function may be a {} block as a whole. Beside something else it is invalid.
+                case '{' when innermost is (')', FunctionKind.Custom):
+                    var before = value.AsSpan(0, index).TrimEnd(" \t\n\r\f");
+                    index = SkipTrivia(value, index + 1);
+                    if (before[^1] is not ('(' or ',') || (index < value.Length && value[index] == '}'))
+                        return Substitutions.Malformed;
+
+                    open!.Push(('}', FunctionKind.Custom));
+                    declarationValues++;
+                    continue;
+
                 case '(':
-                    (open ??= new()).Push((')', false));
+                    (open ??= new()).Push((')', FunctionKind.Other));
                     break;
 
                 case '[':
-                    (open ??= new()).Push((']', false));
+                    (open ??= new()).Push((']', FunctionKind.Other));
                     break;
 
                 case '{':
-                    (open ??= new()).Push(('}', false));
+                    (open ??= new()).Push(('}', FunctionKind.Other));
                     break;
 
                 case ')' or ']' or '}':
                     if (character == innermost.Closer)
                     {
                         open!.Pop();
-                        fallbacks -= innermost.IsFallback ? 1 : 0;
+                        declarationValues -= innermost.Kind != FunctionKind.Other ? 1 : 0;
+                        if (innermost is ('}', FunctionKind.Custom) &&
+                            index + 1 < value.Length && value[index + 1] is not (',' or ')'))
+                        {
+                            return Substitutions.Malformed;
+                        }
                     }
-                    else if (fallbacks > 0)
+                    else if (declarationValues > 0)
                     {
                         return Substitutions.Malformed;
                     }
                     break;
 
-                case ';' or '!' when innermost.IsFallback:
+                // This ends a branch, and another one may follow.
+                case ';' when innermost.Kind == FunctionKind.If:
+                    index = SkipTrivia(value, index + 1);
+                    if (index == value.Length || value[index] == ')')
+                        continue;
+                    if (!TryReadCondition(value, ref index))
+                        return Substitutions.Malformed;
+                    break;
+
+                // An argument may be empty only if it is the first one.
+                case ',' when innermost is (')', FunctionKind.Custom):
+                    index = SkipTrivia(value, index + 1);
+                    if (index == value.Length || value[index] is ',' or ')')
+                        return Substitutions.Malformed;
+                    continue;
+
+                case ';' or '!' when innermost.Kind != FunctionKind.Other:
                     return Substitutions.Malformed;
             }
 
@@ -216,6 +283,23 @@ internal static class SubstitutionSyntax
     }
 
     /// <summary>
+    /// Which function has its name between <paramref name="start"/> and <paramref name="end"/>, where
+    /// <see cref="ConsumeName"/> has found it.
+    /// </summary>
+    private static FunctionKind KindOf(string value, int start, int end, bool isInitialValue)
+    {
+        if (IsFunction(value, start, end, out var isEnv))
+            return isEnv ? FunctionKind.Env : FunctionKind.Var;
+        if (!isInitialValue || end == value.Length || value[end] != '(')
+            return FunctionKind.Other;
+
+        return IsFunctionNamed("attr", value, start, end) ? FunctionKind.Attr
+            : IsFunctionNamed("if", value, start, end) ? FunctionKind.If
+            : IsCustomPropertyName(value.AsSpan(start, end - start)) ? FunctionKind.Custom
+            : FunctionKind.Other;
+    }
+
+    /// <summary>
     /// Whether what is between <paramref name="start"/> and <paramref name="end"/>, which <see cref="ConsumeName"/>
     /// has found, is <paramref name="name"/>, and has a parenthesis right behind it.
     /// </summary>
@@ -232,25 +316,97 @@ internal static class SubstitutionSyntax
     }
 
     /// <summary>
-    /// Goes from the <c>(</c> of a function at <paramref name="index"/> to the comma before its fallback, to its
-    /// <c>)</c>, or to the end of the text. False if anything is in between that does not belong there.
+    /// Goes from the <c>(</c> of a function at <paramref name="index"/> to what is in front of the first
+    /// <c>&lt;declaration-value&gt;</c> in it: the comma before a fallback, the colon behind the condition of an
+    /// <c>if()</c>, or that <c>(</c> itself for a custom function. If there is none, it goes to the <c>)</c>, or to the
+    /// end of the text. False if anything is in between that does not belong there.
     /// </summary>
-    private static bool TryReadArguments(string value, ref int index, bool isEnv)
+    private static bool TryReadArguments(string value, ref int index, FunctionKind kind)
     {
+        if (kind == FunctionKind.Custom)
+            return true;
+
         var start = SkipTrivia(value, index + 1);
+        if (kind == FunctionKind.If)
+        {
+            index = start;
+            return TryReadCondition(value, ref index);
+        }
+
         index = ConsumeName(value, start);
         var name = value.AsSpan(start, index - start);
-        if (isEnv ? !IsIdentifier(name) : !IsCustomPropertyName(name))
+        if (kind == FunctionKind.Var ? !IsCustomPropertyName(name) : !IsIdentifier(name))
             return false;
 
         index = SkipTrivia(value, index);
-        if (isEnv)
+        if (kind == FunctionKind.Env)
         {
             for (var end = ConsumeInteger(value, index); end > index; end = ConsumeInteger(value, index))
                 index = SkipTrivia(value, end);
         }
+        else if (kind == FunctionKind.Attr && !TryReadAttributeType(value, ref index))
+        {
+            return false;
+        }
 
         return index == value.Length || value[index] is ',' or ')';
+    }
+
+    /// <summary>
+    /// Goes past what an <c>attr()</c> has behind the name of the attribute, if there is anything: a unit, a <c>%</c>,
+    /// or a <c>type()</c>. As in Chromium, any identifier is a unit, and a <c>&lt;url&gt;</c> is no type here.
+    /// </summary>
+    private static bool TryReadAttributeType(string value, ref int index)
+    {
+        var start = index;
+        index = ConsumeName(value, start);
+        if (index == start && index < value.Length && value[index] == '%')
+            index++;
+
+        // Chromium 159 takes no white space behind one of these.
+        if (value.AsSpan(start, index - start) is "" or "%" or "number" or "raw-string")
+            return true;
+
+        if (IsFunctionNamed("type", value, start, index))
+        {
+            var close = CssSyntax.FindMatching(value, index, '(', ')');
+            var end = close < 0 ? value.Length : close;
+            var syntax = value[(index + 1)..end];
+            if (!PropertySyntax.IsValid(syntax) || syntax.Contains("<url>", StringComparison.Ordinal))
+                return false;
+
+            index = Math.Min(end + 1, value.Length);
+        }
+        else if (!IsIdentifier(value.AsSpan(start, index - start)))
+        {
+            return false;
+        }
+
+        index = SkipTrivia(value, index);
+        return true;
+    }
+
+    /// <summary>
+    /// Goes past the condition at <paramref name="index"/>, that of a branch of an <c>if()</c>, to the colon behind it.
+    /// False if there is no colon, or if the condition does not fit the grammar.
+    /// </summary>
+    private static bool TryReadCondition(string value, ref int index)
+    {
+        var start = index;
+        while (index < value.Length && value[index] != ':')
+        {
+            if (value[index] == '(')
+            {
+                var close = CssSyntax.FindMatching(value, index, '(', ')');
+                index = close < 0 ? value.Length : close + 1;
+            }
+            else
+            {
+                index = IsInName(value, index) ? ConsumeName(value, index) : index + 1;
+            }
+        }
+
+        return index < value.Length && CssStyleEngine.IsBranchCondition(value[start..index]);
     }
 
     // Something has to follow the two hyphens (CSS Variables 1 §2).
@@ -296,8 +452,11 @@ internal static class SubstitutionSyntax
         return text[index - 1] == '\r' && index < text.Length && text[index] == '\n' ? index + 1 : index;
     }
 
-    // All that is written together. If that starts with a digit, it is a number with its unit.
-    private static int ConsumeName(string text, int index)
+    /// <summary>
+    /// The index past the name at <paramref name="index"/>: all that is written together. If that starts with a digit,
+    /// it is a number with its unit.
+    /// </summary>
+    public static int ConsumeName(string text, int index)
     {
         while (index < text.Length)
         {
@@ -312,7 +471,11 @@ internal static class SubstitutionSyntax
         return index;
     }
 
-    private static int ConsumeString(string text, int index, out bool isBroken)
+    /// <summary>
+    /// The index past the string at <paramref name="index"/>, which the end of the text can close too. It
+    /// <paramref name="isBroken"/> if there is a newline in it that is not escaped.
+    /// </summary>
+    public static int ConsumeString(string text, int index, out bool isBroken)
     {
         isBroken = false;
         var quote = text[index++];
@@ -348,7 +511,7 @@ internal static class SubstitutionSyntax
         return SkipWhitespace(text, index);
     }
 
-    private static int SkipWhitespace(string text, int index)
+    public static int SkipWhitespace(string text, int index)
     {
         while (index < text.Length && CssSyntax.IsWhitespace(text[index]))
             index++;

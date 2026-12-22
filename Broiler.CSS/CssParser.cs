@@ -425,12 +425,12 @@ public sealed class CssParser
             : text;
         var isOpen = closed != text;
         var valueText = (isOpen && !keepsText ? closed.TrimStart() : trimmed)[(colon + 1)..].Trim();
-        var important = !isOpen && TryRemoveImportant(ref valueText, isCustom);
+        var important = !isOpen && TryRemoveImportant(ref valueText, keepsText);
         // CSS2.1 §4.1.9: `!` may only introduce `important` in a declaration. Anything else
         // (`border: 5em solid red ! error`, one of Acid2's parser tests) makes the whole
         // declaration malformed, so it is dropped and the previously cascaded value stands.
-        // CSS Variables 1 §2: a custom property may be empty, and no other property may.
-        if (!IsValidPropertyName(name) || (valueText.Length == 0 && !isCustom) || HasStrayBang(valueText) ||
+        // CSS Variables 1 §2: a custom property may be empty, and so may its initial value. No other property may.
+        if (!IsValidPropertyName(name) || (valueText.Length == 0 && !keepsText) || HasStrayBang(valueText) ||
             (!keepsText && HasStrayBlock(valueText)))
         {
             AddDiagnostic(
@@ -1014,7 +1014,7 @@ public sealed class CssParser
         return index;
     }
 
-    private static bool TryRemoveImportant(ref string value, bool isCustom)
+    private static bool TryRemoveImportant(ref string value, bool keepsText)
     {
         var bang = value.LastIndexOf('!');
         if (bang < 0)
@@ -1022,7 +1022,7 @@ public sealed class CssParser
         if (!value[(bang + 1)..].Trim().Equals("important", StringComparison.OrdinalIgnoreCase))
             return false;
         // An escaped `!` introduces nothing, and one in a block that is left open is the block's.
-        if (isCustom && FindOutsideBlocks(value, 0, '!') != bang)
+        if (keepsText && FindOutsideBlocks(value, 0, '!') != bang)
             return false;
         value = value[..bang].TrimEnd();
         return true;

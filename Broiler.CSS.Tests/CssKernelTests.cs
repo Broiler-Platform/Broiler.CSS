@@ -1034,6 +1034,33 @@ public sealed class CssKernelTests
     }
 
     /// <summary>
+    /// It may also be empty, which is not the same as none, and an escaped <c>!</c> is a part of it. The other
+    /// descriptors may not be empty.
+    /// </summary>
+    [Theory]
+    [InlineData("", "")]
+    [InlineData(" /* c */ ", "")]
+    [InlineData("a\\!important", "a\\!important")]
+    [InlineData("a !important", "a", true)]
+    [InlineData("a\\! !important", "a\\!", true)]
+    [InlineData("!important", "", true)]
+    public void An_Initial_Value_Is_Read_Like_That_Of_A_Custom_Property(string value, string expected, bool important = false)
+    {
+        var sheet = new CssParser().ParseStyleSheet(
+            $"@property --x {{ syntax:; initial-value: 1px; initial-value:{value}; --x:{value}; inherits: /* c */ }}");
+
+        var declarations = Assert.IsType<CssAtRule>(Assert.Single(sheet.Rules)).Declarations!;
+        Assert.Equal(["initial-value", "initial-value", "--x"], declarations.Declarations.Select(static declaration => declaration.Name));
+        foreach (var declaration in declarations.Declarations.Skip(1))
+        {
+            Assert.Equal(expected, declaration.Value.Text);
+            Assert.Equal(important, declaration.Important);
+        }
+
+        Assert.Equal(["CSS2002", "CSS2002"], sheet.Diagnostics.Select(static diagnostic => diagnostic.Code));
+    }
+
+    /// <summary>
     /// What reads like a declaration in front of a block is no selector: there is a space, or something else that is
     /// no name, behind a colon. The rule is dropped with all that is in it, and in a style rule the declarations
     /// around it stay together. It was kept for one that matches nothing. But in a list, the selectors behind the
