@@ -146,6 +146,26 @@ public sealed class CssDeclarationValidatorTests
     [InlineData("container", "\"main\" / size", false)]
     [InlineData("container", "main, side / size", false)]
     [InlineData("container", "main(side) / size", false)]
+    // So are its longhands on their own.
+    [InlineData("container-name", "Side main", true)]
+    [InlineData("container-name", "None", true)]
+    [InlineData("container-name", "unset", true)]
+    [InlineData("container-name", "main var(--name)", true)]
+    [InlineData("container-name", "main\\", true)]                         // main\ with its space trimmed
+    [InlineData("container-name", "main none", false)]
+    [InlineData("container-name", "main, side", false)]
+    [InlineData("container-name", "main / size", false)]
+    [InlineData("container-name", "5", false)]
+    [InlineData("container-name", "\"main\"", false)]
+    [InlineData("container-type", "Normal", true)]
+    [InlineData("container-type", "inline-size", true)]
+    [InlineData("container-type", "scroll-state size", true)]
+    [InlineData("container-type", "var(--type) scroll-state", true)]
+    [InlineData("container-type", "foo", false)]
+    [InlineData("container-type", "none", false)]
+    [InlineData("container-type", "size inline-size", false)]
+    [InlineData("container-type", "normal size", false)]
+    [InlineData("container-type", "main / size", false)]
     public void IsAcceptableDeclarationValue_Matches_The_Cascade_Table(
         string property, string value, bool expected)
     {

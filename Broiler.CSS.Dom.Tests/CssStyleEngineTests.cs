@@ -2815,6 +2815,8 @@ public sealed class CssStyleEngineTests
     [InlineData("not ()", true)]                                           // 040 not(empty)
     [InlineData("(container: main / inline-size)", true)]                  // a shorthand with a grammar
     [InlineData("(container: main / foo)", false)]
+    [InlineData("(container-type: scroll-state size) and (container-name: main)", true)]
+    [InlineData("(container-type: foo) or (container-name: main, side)", false)]
     [InlineData(@"selector(.a\[)", true)]                                  // escapes, as Chromium answers
     [InlineData(@"selector(.\))", true)]
     [InlineData(@"selector(.a\""b)", true)]

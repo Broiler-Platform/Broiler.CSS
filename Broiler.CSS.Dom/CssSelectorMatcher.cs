@@ -464,7 +464,7 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
     }
 
     /// <summary>Whether <paramref name="wanted"/> is one of the whitespace-separated tokens of <paramref name="text"/>.</summary>
-    private static bool HasToken(string text, string wanted, StringComparison comparison)
+    internal static bool HasToken(string text, string wanted, StringComparison comparison)
     {
         var rest = text.AsSpan();
         while (true)

@@ -905,7 +905,7 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
                 if (shorthand != substituted)
                 {
                     substituted = shorthand;
-                    shorthandValue = SubstituteShorthand(shorthand, customProperties);
+                    shorthandValue = SubstituteDeclaration(shorthand.Property, shorthand.Value, customProperties);
                     longhands = shorthandValue is null ? [] : ShorthandLonghands(shorthand.Property, shorthandValue);
                 }
 
@@ -945,17 +945,18 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
     }
 
     /// <summary>
-    /// The value of <paramref name="shorthand"/> with its functions substituted and calculated, or null if
-    /// it is invalid then, as it is with a <c>var()</c> that finds nothing.
+    /// The declared <paramref name="value"/> of <paramref name="property"/> with its functions substituted
+    /// and calculated, or null if it is invalid then, as it is with a <c>var()</c> that finds nothing.
     /// </summary>
-    private static string? SubstituteShorthand(
-        PendingShorthand shorthand,
+    private static string? SubstituteDeclaration(
+        string property,
+        string value,
         IReadOnlyDictionary<string, string> customProperties)
     {
-        var value = ResolveKnownCustomProperties(shorthand.Value,
+        value = ResolveKnownCustomProperties(value,
             name => customProperties.GetValueOrDefault(name, CustomPropertyInvalidMarker)).Trim();
-        return value != CustomPropertyInvalidMarker && IsAcceptableDeclarationValue(shorthand.Property, value)
-            ? Calculate(shorthand.Property, value)
+        return value != CustomPropertyInvalidMarker && IsAcceptableDeclarationValue(property, value)
+            ? Calculate(property, value)
             : null;
     }
 

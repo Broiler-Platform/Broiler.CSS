@@ -158,8 +158,8 @@ public sealed partial class CssStyleEngine
 
         for (var ancestor = start; ancestor is not null; ancestor = ancestor.ParentElement)
         {
-            var declared = GetCascadedDeclarationMap(ancestor, null, includeInlineStyle: true).Values;
-            if (ContainerNameMatches(declared.GetValueOrDefault("container-name"), name))
+            var cascade = GetCascadedDeclarationMap(ancestor, null, includeInlineStyle: true);
+            if (ContainerNameMatches(ContainerValue(ancestor, cascade, "container-name"), name))
                 return ancestor;
         }
 
@@ -286,25 +286,79 @@ public sealed partial class CssStyleEngine
         for (var ancestor = start; ancestor is not null; ancestor = ancestor.ParentElement)
         {
             var cascade = GetCascadedDeclarationMap(ancestor, null, includeInlineStyle: true);
-            var declared = cascade.Values;
-            var type = (declared.GetValueOrDefault("container-type") ?? "normal").Trim().ToLowerInvariant();
-            var hasBlockAxis = type == "size";
-            if (!hasBlockAxis && type != "inline-size")
+            if (ContainerValue(ancestor, cascade, "container-type") is not { } type)
                 continue;
 
-            if (name is not null && !ContainerNameMatches(declared.GetValueOrDefault("container-name"), name))
+            var hasBlockAxis = HasKeyword(type, "size");
+            if (!hasBlockAxis && !HasKeyword(type, "inline-size"))
+                continue;
+
+            if (name is not null && !ContainerNameMatches(ContainerValue(ancestor, cascade, "container-name"), name))
                 continue;
 
             var container = cascade.Container ??= new ContainerBox(
                 ancestor,
-                ResolveContainerLength(declared.GetValueOrDefault("width")),
-                ResolveContainerLength(declared.GetValueOrDefault("height")),
+                ResolveContainerLength(ContainerValue(ancestor, cascade, "width")),
+                ResolveContainerLength(ContainerValue(ancestor, cascade, "height")),
                 hasBlockAxis)
             {
-                InlineAxis = DeclaredInlineAxis(ancestor, declared),
+                InlineAxis = DeclaredInlineAxis(ancestor, cascade.Values),
             };
             if (!LacksAxis(container, needed))
                 return container;
+        }
+
+        return null;
+
+        static bool HasKeyword(string type, string keyword) =>
+            CssSelectorMatcher.HasToken(type, keyword, StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>
+    /// The value of <paramref name="property"/> on <paramref name="element"/>, a possible container whose
+    /// cascade is <paramref name="declared"/>, or null if it has none: that of the parent for
+    /// <c>inherit</c>, and with its <c>var()</c> and <c>env()</c> substituted. The other CSS-wide keywords
+    /// are left. They are no name, no type and no length, and so make no container, like the initial values.
+    /// </summary>
+    /// <remarks>
+    /// Not inlined, as <see cref="AskContainers"/>: the searches that ask for it go up the tree recursively,
+    /// and would take the room for it on the stack at every level.
+    /// </remarks>
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private string? ContainerValue(DomElement element, CascadedDeclarations declared, string property)
+    {
+        var value = declared.Values.GetValueOrDefault(property);
+        return ContainsSubstitutionFunction(value) || IsKeyword(value, "inherit") ||
+            declared.Pending?.ContainsKey(property) == true
+                ? ComputeContainerValue(element, property)
+                : value;
+    }
+
+    /// <summary><see cref="ContainerValue"/> where it is not the text of the declaration.</summary>
+    /// <remarks>
+    /// Like the custom properties of a style query (<see cref="ResolveStyleQueryProperty"/>), this takes
+    /// nothing but the cascades of the element and its ancestors, as the query is part of a cascade itself.
+    /// </remarks>
+    private string? ComputeContainerValue(DomElement element, string property)
+    {
+        for (var current = element; current is not null; current = current.ParentElement)
+        {
+            var (declared, pending) = GetCascadedDeclarationMap(current, null, includeInlineStyle: true);
+            var value = declared.GetValueOrDefault(property);
+            var shorthand = pending?.GetValueOrDefault(property);
+            if (shorthand is not null || ContainsSubstitutionFunction(value))
+            {
+                var customProperties = GetResolvedCustomProperties(current, CollectCustomPropertyRegistrations());
+                value = SubstituteDeclaration(shorthand?.Property ?? property, shorthand?.Value ?? value!, customProperties);
+                if (value is not null && shorthand is not null)
+                {
+                    value = ShorthandLonghands(shorthand.Property, value)
+                        .FirstOrDefault(longhand => longhand.Name == property).Value;
+                }
+            }
+
+            if (!IsKeyword(value, "inherit"))
+                return value;
         }
 
         return null;
@@ -446,8 +500,7 @@ public sealed partial class CssStyleEngine
 
         foreach (var word in SplitContainerNames(RestoreEscapedSpace(declaredNames)))
         {
-            // The declared word has to be a name as well: `5main` is none, and `\35 main` does not find it.
-            if (RendererStyleQueries.UnescapeIdentifier(word) == queryName && IsContainerName(word))
+            if (RendererStyleQueries.UnescapeIdentifier(word) == queryName)
                 return true;
         }
 

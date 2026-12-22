@@ -774,7 +774,10 @@ public sealed class CssStyleEngineContainerQueryTests
     [InlineData(@"container: main / inline-size; container: \6fr / size", true, true, true)]
     [InlineData(@"container: main / inline-size; container: other n\6fne", true, true, true)]
     [InlineData("container-name: main; container-type: inline-size; container: / size", true, true, true)]
-    public void Shorthand_Declares_A_Name_And_A_Type(string container, bool byName, bool byNameAndSize, bool bySize)
+    public void Shorthand_Declares_A_Name_And_A_Type(string container, bool byName, bool byNameAndSize, bool bySize) =>
+        AssertFound(container, byName, byNameAndSize, bySize);
+
+    private static void AssertFound(string container, bool byName, bool byNameAndSize, bool bySize)
     {
         container += "; width: 100px;";
         Assert.Equal(byName, Applies("main", container));
@@ -996,6 +999,103 @@ public sealed class CssStyleEngineContainerQueryTests
     [InlineData(@"no\74 (min-width: 500px)", false)]
     public void Operator_Or_Function_Is_Read_Without_Its_Escapes(string prelude, bool applies) =>
         Assert.Equal(applies, Applies(prelude, NamedContainer));
+
+    // ──────── the value a container has ────────
+    // The longhands were read as they are written, valid or not. The outcomes are Chromium's, here and below.
+
+    [Theory]
+    // An invalid value is no declaration, so that an earlier one stands.
+    [InlineData("container-name: main; container-type: inline-size; container-type: foo", true, true, true)]
+    [InlineData("container-name: main; container-name: 5; container-type: size; container-type: size inline-size", true, true, true)]
+    [InlineData("container-name: main 5main; container-type: inline-size", false, false, true)]
+    [InlineData("container-name: side, main; container-type: inline-size", false, false, true)]
+    // A var() or an env() is substituted, in the shorthand as well.
+    [InlineData("--name: side main; container-name: var(--name); container-type: inline-size", true, true, true)]
+    [InlineData("--type: inline-size; container-name: main; container-type: var(--type)", true, true, true)]
+    [InlineData("--name: main; container: side var(--name) / inline-size", true, true, true)]
+    [InlineData("--type: inline-size; container: main / var(--type)", true, true, true)]
+    [InlineData("container-name: var(--none, main); container-type: env(none, inline-size)", true, true, true)]
+    [InlineData("--name: ; container-name: main var(--name); container-type: inline-size", true, true, true)]
+    [InlineData("--container: main / inline-size; container: var(--container)", true, true, true)]
+    [InlineData("--container: main / inline-size; container: var(--container); container-type: normal", true, false, false)]
+    [InlineData("--container: size / normal; container: main / size; container: var(--container)", false, false, false)]
+    // If that makes it invalid, it is too late for an earlier declaration. A shorthand is invalid as a whole.
+    [InlineData("--name: 5; container-name: main; container-name: var(--name); container-type: inline-size", false, false, true)]
+    [InlineData("--name: main 5; container-name: var(--name); container-type: inline-size", false, false, true)]
+    [InlineData("--type: foo; container-name: main; container-type: inline-size; container-type: var(--type)", true, false, false)]
+    [InlineData("--type: ; container-name: main; container-type: inline-size; container-type: var(--type)", true, false, false)]
+    [InlineData("container-name: main var(--none); container-type: inline-size var(--none)", false, false, false)]
+    [InlineData("container: main / var(--none)", false, false, false)]
+    [InlineData("container: 5 / var(--none, inline-size)", false, false, false)]
+    [InlineData("container-name: main; container-type: inline-size; container: var(--none)", false, false, false)]
+    // It can make a CSS-wide keyword of it.
+    [InlineData("container-name: var(--none, initial); container-type: var(--none, unset)", false, false, false)]
+    public void Name_And_Type_Are_Read_As_They_Compute(string container, bool byName, bool byNameAndSize, bool bySize) =>
+        AssertFound(container, byName, byNameAndSize, bySize);
+
+    // A type can have a size among other keywords.
+    [Theory]
+    [InlineData("inline-size scroll-state", true, false)]
+    [InlineData("anchored Inline-Size", true, false)]
+    [InlineData("Size scroll-state", true, true)]
+    [InlineData("scroll-state anchored size", true, true)]
+    [InlineData("scroll-state", false, false)]
+    [InlineData("anchored scroll-state", false, false)]
+    public void Size_Is_Found_Among_The_Keywords_Of_A_Type(string type, bool hasWidth, bool hasHeight)
+    {
+        var container = $"container-type: {type}; width: 100px; height: 100px;";
+        Assert.Equal(hasWidth, Applies("(min-width: 50px)", container));
+        Assert.Equal(hasHeight, Applies("(min-height: 50px)", container));
+    }
+
+    // The outer container is 800px wide and the inner one 100px, which has what the outer one has where it
+    // inherits.
+    [Theory]
+    [InlineData("container-name: inherit; container-type: inherit;", "main (max-width: 500px)", true)]
+    [InlineData("container: Inherit;", "main (max-width: 500px)", true)]
+    [InlineData("container-type: inherit;", "(max-width: 500px)", true)]
+    [InlineData("container-type: inherit;", "main (max-width: 500px)", false)]
+    [InlineData("container-name: inherit;", "main (max-width: 500px)", false)]
+    [InlineData("container-name: inherit; --flag: off;", "main style(--flag: off)", true)]
+    [InlineData("container-type: var(--none, inherit);", "(max-width: 500px)", true)]
+    [InlineData("container: var(--none, inherit);", "main (max-width: 500px)", true)]
+    [InlineData("--name: other; container: inherit;", "main (max-width: 500px)", true)]
+    [InlineData("container-type: unset;", "(max-width: 500px)", false)]
+    [InlineData("container-type: inline-size; width: inherit;", "(min-width: 500px)", true)]
+    public void Inherited_Value_Is_That_Of_The_Parent(string inner, string prelude, bool applies)
+    {
+        const string outer = "--name: main; container: var(--name) / inline-size; width: 800px; --flag: on;";
+        Assert.Equal(applies, AppliesInNestedContainers(prelude, outer, "width: 100px;" + inner));
+
+        // Also by way of an element between them that inherits it too.
+        Assert.Equal(applies, AppliesInNestedContainers(prelude, outer, "container: inherit; width: inherit;", "width: 100px;" + inner));
+    }
+
+    // The sizes of a container are read like its name and its type.
+    [Theory]
+    [InlineData("--width: 100px; width: var(--width);", "(min-width: 50px)", true)]
+    [InlineData("--width: 100px; width: var(--width);", "(min-width: 500px)", false)]
+    [InlineData("height: var(--none, calc(50px * 2)); width: 100px;", "(50px < height < 150px)", true)]
+    // Invalid with its value, a size is `auto`. That needs layout, which a browser has and the engine has not.
+    [InlineData("--width: 5; width: 100px; width: var(--width);", "(min-width: 1px)", false)]
+    [InlineData("width: var(--none);", "(min-width: 1px)", false)]
+    public void Size_With_A_Var_Is_Read(string size, string query, bool answer) =>
+        AssertAnswer(query, answer, "container-type: size;" + size);
+
+    // The engine remembers what it has read of a container, which can come from further up.
+    [Theory]
+    [InlineData("--width: 100px;", "--width: 800px;", "width: var(--width);")]
+    [InlineData("width: 100px;", "width: 800px;", "width: inherit;")]
+    public void Size_Follows_The_Element_It_Comes_From(string before, string after, string size)
+    {
+        var (engine, target) = BuildStyleScoped(
+            "div { color: rgb(9, 9, 9); } @container (min-width: 500px) { div { color: rgb(1, 2, 3); } }",
+            before, "container-type: inline-size;" + size);
+        Assert.Equal("rgb(9, 9, 9)", ColorOf(engine, target));
+
+        target.ParentElement!.ParentElement!.SetAttribute("style", after);
+        Assert.Equal("rgb(1, 2, 3)", ColorOf(engine, target));
+    }
 
     // Nesting past the engine's limit is a condition it gives up on.
     [Theory]

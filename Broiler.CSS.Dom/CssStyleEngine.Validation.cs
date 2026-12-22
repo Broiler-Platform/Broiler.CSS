@@ -222,6 +222,12 @@ public sealed partial class CssStyleEngine
             case "container":
                 return IsContainerShorthand(v);
 
+            case "container-name":
+                return IsContainerNameList(RestoreEscapedSpace(v));
+
+            case "container-type":
+                return IsContainerTypeValue(v);
+
             case "color":
             case "background-color":
             case "border-color":
@@ -338,11 +344,7 @@ public sealed partial class CssStyleEngine
         return true;
     }
 
-    /// <summary>
-    /// CSS Conditional 5 §container-shorthand:
-    /// <c>&lt;'container-name'&gt; [ / &lt;'container-type'&gt; ]?</c>. Only the shorthand is checked: of the
-    /// two longhands, any value is still accepted.
-    /// </summary>
+    // CSS Conditional 5 §container-shorthand: <'container-name'> [ / <'container-type'> ]?
     private static bool IsContainerShorthand(string value)
     {
         var (name, type) = SplitContainerShorthand(value);
