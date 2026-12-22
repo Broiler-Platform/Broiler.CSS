@@ -43,6 +43,8 @@ public sealed class CssSelectorGapTests
     [InlineData("input::placeholder", "UnstyledPseudoElement ::placeholder")]
     [InlineData("::-webkit-scrollbar-thumb", "UnstyledPseudoElement ::-webkit-scrollbar-thumb")]
     [InlineData("p::before:hover", "UnstyledPseudoElement ::before:hover")]
+    [InlineData("p:before:hover", "UnstyledPseudoElement :before:hover")]
+    [InlineData("li:marker", "Invalid :marker")]
     [InlineData("p::before:not([title=\"::x\"])", "UnstyledPseudoElement ::before:not([title=\"::x\"])")]
     [InlineData(":is(.btn, .btn::before).x", "UnstyledPseudoElement ::before")]
     [InlineData(":is(.btn, .btn:Before).x", "UnstyledPseudoElement :Before")]
