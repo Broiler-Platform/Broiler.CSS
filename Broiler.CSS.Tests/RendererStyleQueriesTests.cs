@@ -32,4 +32,21 @@ public sealed class RendererStyleQueriesTests
         var face = Assert.Single(RendererStyleQueries.GetFontFaces(sheet));
         Assert.Contains("�", face.Family);
     }
+
+    /// <summary>
+    /// The end of the sheet closes the last block of <c>@font-feature-values</c>, which was left out. So was
+    /// one with a brace in a comment, and all behind it.
+    /// </summary>
+    [Theory]
+    [InlineData("@font-feature-values A { @styleset { x: 1; y: 2 3", "styleset x 1", "styleset y 2 3")]
+    [InlineData("@font-feature-values A { @styleset { x: 1 } @swash { y: 2", "styleset x 1", "swash y 2")]
+    [InlineData("@font-feature-values A { @styleset { x: 1 /* c", "styleset x 1")]
+    [InlineData("@font-feature-values A { @styleset { /* { */ x: 1 } @swash { y: 2 } }", "styleset x 1", "swash y 2")]
+    public void Font_Feature_Values_Include_The_Last_Block(string css, params string[] expected)
+    {
+        var types = RendererStyleQueries.GetFontFeatureValues(new CssParser().ParseStyleSheet(css))["A"];
+
+        Assert.Equal(expected, types.SelectMany(static type =>
+            type.Value.Select(name => $"{type.Key} {name.Key} {string.Join(' ', name.Value)}")));
+    }
 }

@@ -1436,6 +1436,37 @@ public sealed class CssStyleEngineTests
         Assert.Equal(expected == "lime" ? "" : expected, engine.GetComputedStyle(paragraph).GetPropertyValue("--c"));
     }
 
+    /// <summary>
+    /// The end of a sheet or of a <c>style</c> attribute closes a function that is open there. A custom
+    /// property only has the text of one, and where a <c>var()</c> puts that, it takes in what follows: Chromium
+    /// computes the same values, and 140px of <c>calc(100px + 20px * 2)</c>.
+    /// </summary>
+    [Theory]
+    [InlineData("div { width: calc(100px + 20px", "", "120px")]
+    [InlineData("", "width: calc(100px + 20px", "120px")]
+    [InlineData("div { width: var(--none, calc(100px + 20px", "", "120px")]
+    [InlineData("div { width: var(--p) } div { --p: calc(100px + 20px", "", "120px")]
+    [InlineData("div { width: calc(var(--p) * 2) } div { --p: calc(100px + 20px", "", "140px")]
+    [InlineData("div { width: calc(var(--p) * 2) }", "--p: calc(100px + 20px", "140px")]
+    // Not closed in between either, by a fallback or by another custom property.
+    [InlineData("div { width: calc(var(--none, var(--p)) * 2) } div { --p: calc(100px + 20px", "", "140px")]
+    [InlineData("div { width: calc(var(--q) * 2); --q: var(--p) } div { --p: calc(100px + 20px", "", "140px")]
+    // In a shorthand, which is substituted on its own.
+    [InlineData("div { margin: 1px calc(var(--p) * 2) } div { --p: calc(100px + 20px", "", "140px", "margin-left")]
+    public void A_Function_Open_At_The_End_Is_Closed_There(
+        string css, string inlineStyle, string expected, string property = "width")
+    {
+        var (_, _, body) = NewDocument();
+        var div = body.OwnerDocument.CreateElement("div");
+        div.SetAttribute("style", inlineStyle);
+        body.AppendChild(div);
+
+        var engine = EngineWith(css);
+
+        Assert.Equal(expected, engine.GetComputedStyle(div).GetPropertyValue(property));
+        Assert.Equal(expected, engine.GetCascadedStyle(div, includeInlineStyle: true)[property]);
+    }
+
     // An empty custom property has a value, and a reference to it is nothing. It was dropped, which left
     // the reference in the value as it was written. Tailwind CSS 3 has 34 of them on every element, and
     // builds its filters, shadows and gradients with them.
