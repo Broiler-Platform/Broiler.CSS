@@ -68,6 +68,15 @@ public sealed class CssLengthZoomTests
     }
 
     [Fact]
+    public void Clamp_Scales_Each_Argument_By_Its_Own_Factor()
+    {
+        // 30% of 200 = 60 × pctZoom 3 = 180, between 10px and 100px × absZoom 2 = 20 and 200.
+        Assert.Equal(180, Parse("clamp(10px, 30%, 100px)", 200, 16, 2.0, 3.0), 6);
+        // 50% of 200 = 100 × pctZoom 3 = 300, over the zoomed maximum.
+        Assert.Equal(200, Parse("clamp(10px, 50%, 100px)", 200, 16, 2.0, 3.0), 6);
+    }
+
+    [Fact]
     public void Bare_Absolute_Length_Also_Honours_AbsoluteZoom()
     {
         // A non-calc length routes through the same evaluator, so the hook is uniform: 25px × 2 = 50.

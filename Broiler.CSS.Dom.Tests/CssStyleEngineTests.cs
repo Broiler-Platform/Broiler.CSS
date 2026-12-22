@@ -1095,6 +1095,68 @@ public sealed class CssStyleEngineTests
         Assert.Equal(expected, state.Questions);
     }
 
+    // A pseudo-element inherits custom properties from its originating element, as it does every other
+    // property. They were resolved against that element's parent, so `inherit` on p::before took the
+    // div's value. The colors here and below are Chromium's.
+    [Theory]
+    [InlineData("p::before { color: var(--c); }", "red")]
+    [InlineData("p::before { --c: inherit; color: var(--c); }", "red")]
+    [InlineData("p::before { --c: unset; color: var(--c); }", "red")]
+    [InlineData("p::before { --c: revert; color: var(--c); }", "red")]
+    [InlineData("p::before { --c: initial; color: var(--c, lime); }", "lime")]
+    [InlineData("p::before { --c: lime; color: var(--c); }", "lime")]
+    // Registered as inheriting, which changes nothing but what `initial` is.
+    [InlineData("@property --c { syntax: \"*\"; inherits: true; initial-value: green; } p::before { --c: inherit; color: var(--c); }", "red")]
+    [InlineData("@property --c { syntax: \"*\"; inherits: true; initial-value: green; } p::before { --c: initial; color: var(--c); }", "green")]
+    public void A_Pseudo_Element_Inherits_Custom_Properties_From_Its_Originating_Element(string css, string expected)
+    {
+        var (_, _, body) = NewDocument();
+        var div = body.OwnerDocument.CreateElement("div");
+        body.AppendChild(div);
+        var paragraph = body.OwnerDocument.CreateElement("p");
+        div.AppendChild(paragraph);
+
+        var engine = EngineWith("div { --c: blue; } p { --c: red; } " + css);
+
+        Assert.Equal(expected, engine.GetComputedStyle(paragraph, pseudoElement: "::before").GetPropertyValue("color"));
+        Assert.Equal(expected, engine.GetCascadedStyle(paragraph, "::before")["color"]);
+    }
+
+    // A registered property that does not inherit stops at the originating element, as it does at a
+    // parent: the pseudo-element used to start from a copy of that element's whole map, whatever the
+    // registrations said. An explicit `inherit` still takes the element's value.
+    [Theory]
+    [InlineData("initial-value: green;", "p::before { color: var(--n); }", "green")]
+    [InlineData("initial-value: green;", "p::before { --n: unset; color: var(--n); }", "green")]
+    [InlineData("initial-value: green;", "p::before { --n: inherit; color: var(--n); }", "red")]
+    [InlineData("initial-value: green;", "p::before { --n: lime; color: var(--n); }", "lime")]
+    [InlineData("", "p::before { color: var(--n, lime); }", "lime")]
+    public void A_Property_Registered_Not_To_Inherit_Does_Not_Reach_A_Pseudo_Element(
+        string initialValue, string css, string expected)
+    {
+        var (_, _, body) = NewDocument();
+        var div = body.OwnerDocument.CreateElement("div");
+        body.AppendChild(div);
+        var paragraph = body.OwnerDocument.CreateElement("p");
+        div.AppendChild(paragraph);
+
+        var engine = EngineWith(
+            "@property --n { syntax: \"*\"; inherits: false; " + initialValue + " } div { --n: blue; } p { --n: red; } " + css);
+
+        Assert.Equal(expected, engine.GetComputedStyle(paragraph, pseudoElement: "::before").GetPropertyValue("color"));
+        Assert.Equal(expected, engine.GetCascadedStyle(paragraph, "::before")["color"]);
+    }
+
+    // The root has no parent element, but its pseudo-elements have the root to inherit from.
+    [Fact]
+    public void A_Pseudo_Element_Of_The_Root_Inherits_The_Roots_Custom_Properties()
+    {
+        var (_, html, _) = NewDocument();
+        var engine = EngineWith("html { --c: red; } html::before { --c: inherit; color: var(--c); }");
+
+        Assert.Equal("red", engine.GetComputedStyle(html, pseudoElement: "::before").GetPropertyValue("color"));
+    }
+
     [Fact]
     public void Media_Query_Applies_Only_When_Environment_Matches()
     {
@@ -2214,6 +2276,23 @@ public sealed class CssStyleEngineTests
 
         var expected = shouldApply ? "red" : "green";
         Assert.Equal(expected, engine.GetComputedStyle(html).GetPropertyValue("color"));
+    }
+
+    // A color name is supported when the kernel can resolve it: @supports used to answer from
+    // name lists of its own, which held 132 names the kernel did not know.
+    [Theory]
+    [InlineData("tomato", true)]
+    [InlineData("RebeccaPurple", true)]
+    [InlineData("lightslategrey", true)]
+    [InlineData("transparent", true)]
+    [InlineData("ButtonText", true)]
+    [InlineData("ThreeDLightShadow", true)]
+    [InlineData("tomatoes", false)]
+    [InlineData("rainbow", false)]
+    public void Supports_Knows_The_Color_Names_The_Kernel_Knows(string name, bool known)
+    {
+        Assert.Equal(known, CssValueParser.TryParseColor(name, out _));
+        Assert.Equal(known, CssStyleEngine.EvaluatesSupportsCondition($"(color: {name})"));
     }
 
     // CSS Text 4 §text-align / §text-align-last (issue #1276): the value validator

@@ -509,6 +509,60 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
     }
 
     /// <summary>
+    /// The attributes whose values decide whether an element matches the pseudo-class
+    /// <paramref name="name"/> (lower-case): every one the switch in <see cref="MatchesPseudoClasses"/>
+    /// reads to answer for it, on the element or on another it looks at from there. Empty when no
+    /// attribute has a part in the answer, and <see langword="null"/> when this does not know.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// For <see cref="CascadeInvalidationSet"/>, which has to see that <c>:disabled</c> tests an
+    /// attribute the selector never names. Where a state provider can answer instead of the markup, the
+    /// markup's attribute is listed all the same.
+    /// </para>
+    /// <para>
+    /// This mirrors that switch rather than driving it, as <see cref="ClassifyPseudoClass"/> does, so a
+    /// name given an arm there has to be listed here too. Until it is, it is no longer classified as a
+    /// guess and so is null, which costs a rebuild and not a stale page. <c>CascadeInvalidationSetTests</c>
+    /// pins the mirror against the matcher's own answers, by writing each attribute and looking for the
+    /// pseudo-classes whose answer that changes.
+    /// </para>
+    /// </remarks>
+    internal static string[]? AttributesReadBy(string name) => name switch
+    {
+        "open" => ["open"],
+        // On the element, a fieldset around it, or an option's optgroup.
+        "enabled" or "disabled" => ["disabled"],
+        "checked" => ["checked", "type"],
+        "required" or "optional" => ["required", "type"],
+        // What bars a control from validation, its constraints, and its value; for a form or a fieldset
+        // those of the controls in it, and for a select its options'.
+        "valid" or "invalid" or "user-valid" or "user-invalid" =>
+        [
+            "type", "disabled", "readonly", "required", "pattern", "min", "max", "minlength", "maxlength",
+            "value", "checked", "selected", CssElementStateMarkup.AttributeName,
+        ],
+        "placeholder-shown" => ["placeholder", "type", "value"],
+        "link" or "visited" => ["href", "xlink:href"],
+        "any-link" => ["href"],
+        "lang" => ["lang", "xml:lang"],
+        // A text field with dir="auto" takes its direction from its value.
+        "dir" => ["dir", "value"],
+        "hover" or "active" or "focus" or "focus-visible" or "focus-within" => [CssUserActionStateMarkup.AttributeName],
+        "target" or "popover-open" or "modal" => [CssElementStateMarkup.AttributeName],
+        // An element's place in the tree, or the selectors in the argument, which are read for themselves.
+        "first-child" or "last-child" or "only-child" or "first-of-type" or "last-of-type" or "only-of-type"
+            or "nth-child" or "nth-last-child" or "nth-of-type" or "nth-last-of-type"
+            or "empty" or "root" or "scope" or "not" or "is" or "where" or "-webkit-any" or "has" => [],
+        // Never matches, as nothing fills a form in; and the four that are pseudo-elements.
+        "autofill" or "before" or "after" or "first-line" or "first-letter" => [],
+        // A guess matches every element and an invalid or unmodeled name none, whatever their attributes.
+        _ when ClassifyPseudoClass(name)
+            is CssSelectorGapKind.Guessed or CssSelectorGapKind.Invalid or CssSelectorGapKind.NotModeled => [],
+        _ => null,
+    };
+
+    /// <summary>
     /// Whether <paramref name="element"/> is in <paramref name="state"/>: as the state provider reports
     /// it, or without one as the element's markup says (<see cref="CssUserActionStateMarkup"/>).
     /// </summary>
@@ -964,13 +1018,7 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
                 continue;
 
             var nameStart = index + 1;
-            var nameEnd = nameStart;
-            while (nameEnd < compound.Length)
-            {
-                if (CssSyntax.IsValidEscape(compound, nameEnd)) nameEnd = CssSyntax.ConsumeEscape(compound, nameEnd);
-                else if (char.IsLetter(compound[nameEnd]) || compound[nameEnd] == '-') nameEnd++;
-                else break;
-            }
+            var nameEnd = ScanPseudoName(compound, nameStart);
             if (nameEnd == nameStart)
                 continue;
 
@@ -993,6 +1041,19 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
             index = end - 1;
         }
         return result;
+    }
+
+    /// <summary>Index just past the pseudo-class name starting at <paramref name="start"/>: its letters, hyphens and escapes.</summary>
+    internal static int ScanPseudoName(string text, int start)
+    {
+        var end = start;
+        while (end < text.Length)
+        {
+            if (CssSyntax.IsValidEscape(text, end)) end = CssSyntax.ConsumeEscape(text, end);
+            else if (char.IsLetter(text[end]) || text[end] == '-') end++;
+            else break;
+        }
+        return end;
     }
 
     private static string RemovePseudos(string compound, IReadOnlyList<Pseudo> pseudos)

@@ -102,22 +102,12 @@ public sealed partial class CssStyleEngine
         // element's inline one.
         var registrations = CollectCustomPropertyRegistrations();
         var resolved = GetResolvedCustomProperties(element, registrations);
-        if (pseudoElement is null || !DeclaresCustomProperty(declared))
+        if (pseudoElement is null)
             return resolved;
 
-        // A pseudo-element's own custom properties go over its originating element's.
-        var parentResolved = element.ParentElement is { } parentElement
-            ? GetResolvedCustomProperties(parentElement, registrations)
-            : null;
-        var overlaid = new Dictionary<string, string>(resolved, StringComparer.OrdinalIgnoreCase);
-        foreach (var kv in declared)
-        {
-            if (IsCustomProperty(kv.Key))
-                overlaid[kv.Key] = kv.Value;
-        }
-
-        FinalizeResolvedCustomProperties(overlaid, parentResolved, registrations);
-        return overlaid;
+        // A pseudo-element's map is resolved from that of its originating element, which it inherits
+        // from (InheritanceParent), by the step that resolves a child's map from its parent's.
+        return ResolveCustomProperties(declared, resolved, registrations);
     }
 
     private static bool DeclaresCustomProperty(IReadOnlyDictionary<string, string> declarations)
@@ -173,7 +163,9 @@ public sealed partial class CssStyleEngine
         var resolved = inherited ?? EmptyReadOnlyMap;
         for (var index = chain.Count - 1; index >= 0; index--)
         {
-            resolved = ResolveCustomProperties(chain[index], resolved, registrations);
+            Interlocked.Increment(ref _customPropertyResolutionCount);
+            var declared = GetCascadedDeclarationMap(chain[index], pseudoElement: null, includeInlineStyle: true);
+            resolved = ResolveCustomProperties(declared, resolved, registrations);
             StoreIfCurrent(_customPropertyCache, (chain[index], mode), resolved, generation);
         }
 
@@ -192,12 +184,14 @@ public sealed partial class CssStyleEngine
     /// <summary>How many computed styles are memoized: a test's measure of which ones a query needed.</summary>
     internal int MemoizedComputedStyleCount => _cache.Count;
 
-    private IReadOnlyDictionary<string, string> ResolveCustomProperties(DomElement element,
+    /// <summary>
+    /// The resolved custom properties of an element or a pseudo-element: <paramref name="parentResolved"/>,
+    /// those of the element it inherits from, less the registered ones that do not inherit, with the
+    /// custom properties among <paramref name="declared"/>, its cascade, over them, finalized.
+    /// </summary>
+    private static IReadOnlyDictionary<string, string> ResolveCustomProperties(IReadOnlyDictionary<string, string> declared,
         IReadOnlyDictionary<string, string> parentResolved, Dictionary<string, CustomPropertyRegistration> registrations)
     {
-        Interlocked.Increment(ref _customPropertyResolutionCount);
-        var declared = GetCascadedDeclarationMap(element, pseudoElement: null, includeInlineStyle: true);
-
         // An element that declares none has its parent's, already finalized, unless an @property rule
         // stops one from inheriting. Most elements are like that: a page keeps its variables on :root.
         if (registrations.Count == 0 && !DeclaresCustomProperty(declared))

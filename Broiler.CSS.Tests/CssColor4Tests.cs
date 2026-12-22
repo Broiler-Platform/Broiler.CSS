@@ -224,6 +224,83 @@ public sealed class CssColor4Tests
         Assert.Equal((128, 0, 0, 1.0), Resolve("rgb(from rgb(255 0 0) calc(r / 2) g b)"));
     }
 
+    /// <summary>
+    /// A percentage is relative to its component's range in the destination space (CSS Color 4 gives
+    /// one per component), whatever the origin. The range used to be picked from the channel's letter
+    /// alone, which <c>a</c>, <c>b</c>, <c>c</c> and <c>l</c> share between spaces that disagree about
+    /// it, and lightness from the origin's own: over a black origin, <c>lab()</c> read 50% as 0.5.
+    /// The number each stands for is the one Chromium computes.
+    /// </summary>
+    [Theory]
+    [InlineData("rgb(from red 50% 50% 50%)", "rgb(127.5 127.5 127.5 / 1)")]
+    [InlineData("rgb(from black 100% 20% 0%)", "rgb(255 51 0 / 1)")]
+    [InlineData("hsl(from red 0 50% 50%)", "hsl(0 50 50 / 1)")]
+    [InlineData("hsl(from black 0 50% 50%)", "hsl(0 50 50 / 1)")]
+    [InlineData("hwb(from red 0 20% 30%)", "hwb(0 20 30)")]
+    [InlineData("lab(from red 50 50% 50%)", "lab(50 62.5 62.5)")]
+    [InlineData("lab(from black 50% 0 0)", "lab(50 0 0)")]
+    [InlineData("lab(from white 50% 50% -50%)", "lab(50 62.5 -62.5)")]
+    [InlineData("lch(from red 50% 50% 30)", "lch(50 75 30)")]
+    [InlineData("lch(from black 50% 50% 30)", "lch(50 75 30)")]
+    [InlineData("oklab(from red 0.6 50% 0)", "oklab(0.6 0.2 0)")]
+    [InlineData("oklab(from white 50% 50% -25%)", "oklab(0.5 0.2 -0.1)")]
+    [InlineData("oklch(from red 0.6 50% 30)", "oklch(0.6 0.2 30)")]
+    [InlineData("oklch(from white 50% 50% 30)", "oklch(0.5 0.2 30)")]
+    [InlineData("color(from red srgb 50% 50% 50%)", "color(srgb 0.5 0.5 0.5)")]
+    [InlineData("color(from red display-p3 50% 25% 75%)", "color(display-p3 0.5 0.25 0.75)")]
+    [InlineData("color(from red xyz-d50 50% 25% 75%)", "color(xyz-d50 0.5 0.25 0.75)")]
+    public void RelativePercentagesUseTheDestinationSpacesRange(string relative, string absolute)
+    {
+        Assert.Equal(Resolve(absolute), Resolve(relative));
+    }
+
+    /// <summary>With no channel keyword in it a relative colour is its absolute spelling, so the two
+    /// may not differ, whatever the origin's own lightness, chroma or alpha.</summary>
+    [Theory]
+    [InlineData("rgb", "50% 25% 75%")]
+    [InlineData("hsl", "200 50% 40%")]
+    [InlineData("hwb", "200 20% 30%")]
+    [InlineData("lab", "50% 20% -30%")]
+    [InlineData("lch", "50% 20% 200")]
+    [InlineData("oklab", "50% 20% -30%")]
+    [InlineData("oklch", "50% 20% 200")]
+    public void ARelativeColorOfPlainPercentagesIsTheAbsoluteOne(string function, string components)
+    {
+        var absolute = Resolve($"{function}({components} / 80%)");
+        foreach (var origin in new[] { "red", "black", "white", "rgb(10 200 90 / 0.5)" })
+            Assert.Equal(absolute, Resolve($"{function}(from {origin} {components} / 80%)"));
+    }
+
+    /// <summary>And <c>calc()</c> does not change what a percentage in it is worth; it used to be
+    /// read as the bare number, so <c>calc(50%)</c> of an <c>rgb()</c> channel was 50.</summary>
+    [Theory]
+    [InlineData("rgb(from red calc(50%) g b)", "rgb(127.5 0 0 / 1)")]
+    [InlineData("rgb(from red calc(100% / 4 + 50%) g b)", "rgb(191.25 0 0 / 1)")]
+    [InlineData("rgb(from red r g b / calc(alpha * 50%))", "rgb(255 0 0 / 0.5)")]
+    [InlineData("hsl(from red h calc(50%) calc(25%))", "hsl(0 50 25 / 1)")]
+    [InlineData("lab(from black calc(50%) calc(40%) calc(-20%))", "lab(50 50 -25)")]
+    [InlineData("lch(from black calc(50%) calc(20%) 30)", "lch(50 30 30)")]
+    [InlineData("oklab(from red calc(50%) calc(25%) calc(-25%))", "oklab(0.5 0.1 -0.1)")]
+    [InlineData("oklch(from white calc(l * 50%) calc(25%) 30)", "oklch(0.5 0.1 30)")]
+    [InlineData("color(from red srgb calc(50%) g b)", "color(srgb 0.5 0 0)")]
+    public void APercentageInsideCalcIsWorthTheSame(string relative, string absolute)
+    {
+        Assert.Equal(Resolve(absolute), Resolve(relative));
+    }
+
+    /// <summary>A hue is a number or an angle and has no percentage range, so a browser rejects one
+    /// there, and the absolute notation here declines it too.</summary>
+    [Theory]
+    [InlineData("hsl(from red 50% s l)", "hsl(50% 50% 50% / 1)")]
+    [InlineData("hwb(from red 50% w b)", "hwb(50% 20% 30%)")]
+    [InlineData("lch(from red l c 50%)", "lch(50% 50% 50%)")]
+    [InlineData("oklch(from red l c calc(50%))", "oklch(50% 50% 50%)")]
+    public void AHueTakesNoPercentage(string relative, string absolute)
+    {
+        Assert.False(CssColor4.TryParse(relative, out _));
+        Assert.False(CssColor4.TryParse(absolute, out _));
+    }
+
     /// <summary>The origin may itself be any colour, including one this class had to resolve first.</summary>
     [Fact]
     public void RelativeSyntaxAcceptsAFunctionAsItsOrigin()

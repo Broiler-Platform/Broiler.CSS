@@ -1,3 +1,5 @@
+using Broiler.Dom;
+
 namespace Broiler.CSS.Dom.Tests;
 
 /// <summary>
@@ -8,9 +10,9 @@ namespace Broiler.CSS.Dom.Tests;
 /// The asymmetry these are written around: a set that says "affects" when it does not costs a
 /// rebuild nobody needed, and a set that says "does not affect" when it does renders a stale page.
 /// So every case that could plausibly be missed by a flat scan — a class named only inside
-/// <c>:not()</c>, an attribute read only by <c>attr()</c>, a selector reachable only through a
-/// combinator, one buried in a conditional group — is asserted on the "affects" side, and the
-/// elidable side is kept to what is demonstrably outside the sheet.
+/// <c>:not()</c>, an attribute read only by <c>attr()</c> or by a pseudo-class, a selector reachable
+/// only through a combinator, one buried in a conditional group — is asserted on the "affects" side,
+/// and the elidable side is kept to what is demonstrably outside the sheet.
 /// </remarks>
 public class CascadeInvalidationSetTests
 {
@@ -62,6 +64,211 @@ public class CascadeInvalidationSetTests
         var set = Set("img{width:attr(data-w type(<length>), 100px)}");
 
         Assert.True(set.AffectsStyle("data-w", null, "40px"));
+    }
+
+    [Theory]
+    // The selector tests an attribute that its text never names, which is what the scan used to miss:
+    // a script disabling this button changed its style, and the set said it could not.
+    [InlineData("button:disabled{color:red}", "disabled")]
+    [InlineData("button:enabled{color:red}", "disabled")]
+    [InlineData("input:checked{color:red}", "checked")]
+    [InlineData("input:checked{color:red}", "type")]
+    [InlineData("a:link{color:red}", "href")]
+    [InlineData("a:link{color:red}", "xlink:href")]
+    [InlineData("a:visited{color:red}", "href")]
+    [InlineData("a:any-link{color:red}", "href")]
+    [InlineData("details:open{color:red}", "open")]
+    [InlineData("p:lang(en){color:red}", "lang")]
+    [InlineData("p:lang(en){color:red}", "xml:lang")]
+    [InlineData("p:dir(rtl){color:red}", "dir")]
+    [InlineData("input:required{color:red}", "required")]
+    [InlineData("input:optional{color:red}", "required")]
+    [InlineData("input:invalid{color:red}", "pattern")]
+    [InlineData("form:valid{color:red}", "value")]
+    [InlineData("input:user-invalid{color:red}", "minlength")]
+    [InlineData("input:placeholder-shown{color:red}", "placeholder")]
+    // The states a scripting host writes into the markup it hands the renderer.
+    [InlineData("a:hover{color:red}", CssUserActionStateMarkup.AttributeName)]
+    [InlineData("section:target{color:red}", CssElementStateMarkup.AttributeName)]
+    // Wherever the pseudo-class is, and however it is written.
+    [InlineData("fieldset:disabled legend + input{color:red}", "disabled")]
+    [InlineData("p:has(> input:checked){color:red}", "checked")]
+    [InlineData("li:nth-child(odd of :lang(en)){color:red}", "lang")]
+    [InlineData("p:not(.a, :is(:dir(rtl))){color:red}", "dir")]
+    [InlineData("INPUT:Disabled{color:red}", "disabled")]
+    [InlineData("form{&:invalid{color:red}}", "required")]
+    public void An_attribute_a_pseudo_class_tests_affects_style(string css, string attribute)
+    {
+        var set = Set(css);
+
+        Assert.True(set.AffectsStyle(attribute, null, ""));
+
+        // By name, that is, and not because the set gave up.
+        Assert.False(set.IsConservative);
+        Assert.False(set.AffectsStyle("data-probe", null, "1"));
+    }
+
+    [Theory]
+    // These are answered from the tree, or by the selectors in their argument...
+    [InlineData("li:first-child, li:nth-child(2n+1), p:empty, :root{color:red}")]
+    [InlineData("p:is(h1, h2):not(h3):has(h4){color:red}")]
+    [InlineData("p::before, p:after, ::selection, input::placeholder{color:red}")]
+    // ...and these the same for every element: the matcher guesses that the first three match and
+    // knows that the last does not. Nearly every real sheet has a vendor's pseudo-class in it, so
+    // giving up the whole set over one would leave nothing to elide.
+    [InlineData("button:-moz-focusring, input:-webkit-autofill, input:read-only, p:bogus{color:red}")]
+    public void A_pseudo_class_no_attribute_decides_files_nothing(string css)
+    {
+        var set = Set(css);
+
+        Assert.False(set.IsConservative);
+        Assert.Equal(0, set.AttributeNameCount);
+    }
+
+    /// <summary>
+    /// What a pseudo-class files is a list kept beside the matcher's own code for it, so this asks the
+    /// matcher. It writes attributes on small documents, one at a time, and notes each pseudo-class
+    /// whose answer for any element changed: those are the attributes it has to have filed, and
+    /// nothing it files may go unseen, or the documents no longer show what they are here to show.
+    /// </summary>
+    [Fact]
+    public void Every_pseudo_class_files_exactly_the_attributes_that_change_the_matchers_answer()
+    {
+        const string interacted = "user-interacted user-edited";
+        var names = CssSelectorMatcher.RecognizedPseudoClassNames
+            .Concat(["-webkit-any", "matches", "any", "-moz-any", "-moz-focusring", "bogus"])
+            .ToArray();
+        var seen = names.ToDictionary(static name => name, static _ => new SortedSet<string>(StringComparer.Ordinal));
+
+        // Each is what a control or another element is like when an attribute of it matters.
+        ObserveWrites(names, seen, "p");
+        ObserveWrites(names, seen, "a");
+        ObserveWrites(names, seen, "details");
+        ObserveWrites(names, seen, "input", ("dir", "auto"));
+        ObserveWrites(names, seen, "input", ("placeholder", "name"));
+        ObserveWrites(names, seen, "input", (CssElementStateMarkup.AttributeName, interacted));
+        ObserveWrites(names, seen, "input", (CssElementStateMarkup.AttributeName, interacted), ("required", ""));
+        ObserveWrites(names, seen, "input", (CssElementStateMarkup.AttributeName, interacted), ("value", "abc"));
+        ObserveWrites(names, seen, "input", (CssElementStateMarkup.AttributeName, interacted), ("value", "abc"), ("minlength", "9"));
+        ObserveWrites(names, seen, "input", (CssElementStateMarkup.AttributeName, interacted), ("type", "number"), ("value", "5"));
+        ObserveWrites(names, seen, "input", (CssElementStateMarkup.AttributeName, interacted), ("type", "checkbox"), ("required", ""), ("checked", ""));
+        ObserveWrites(names, seen, "select", (CssElementStateMarkup.AttributeName, interacted), ("required", ""));
+
+        foreach (var name in names)
+        {
+            var set = Set($"{Selector(name)}{{color:red}}");
+            Assert.False(set.IsConservative, $":{name} gives up the whole set");
+            Assert.All(seen[name], attribute =>
+                Assert.True(set.AffectsStyle(attribute, null, ""), $"a write of {attribute} changes what :{name} matches"));
+
+            Assert.Equal(seen[name], CssSelectorMatcher.AttributesReadBy(name)!.Order(StringComparer.Ordinal));
+        }
+    }
+
+    // The attributes the pseudo-classes read, with values that make a difference to them, and some
+    // that none of them reads.
+    private static readonly (string Name, string[] Values)[] AttributeWrites =
+    [
+        ("type", ["text", "hidden", "checkbox"]), ("disabled", [""]), ("readonly", [""]), ("required", [""]),
+        ("value", ["abc", "\u05D0"]), ("checked", [""]), ("selected", [""]), ("placeholder", ["name"]),
+        ("pattern", ["x"]), ("min", ["9"]), ("max", ["1"]), ("minlength", ["9"]), ("maxlength", ["1"]),
+        ("href", ["#"]), ("xlink:href", ["#"]), ("open", [""]), ("lang", ["en"]), ("xml:lang", ["en"]), ("dir", ["rtl"]),
+        (CssUserActionStateMarkup.AttributeName, ["hover active focus focus-visible focus-within"]),
+        (CssElementStateMarkup.AttributeName, ["target user-interacted user-edited popover-open modal"]),
+        ("class", ["x"]), ("id", ["x"]), ("style", ["color:red"]), ("title", ["x"]), ("hidden", [""]),
+        ("multiple", [""]), ("contenteditable", ["true"]), ("popover", [""]), ("data-probe", ["1"]),
+    ];
+
+    /// <summary>
+    /// Writes every attribute on every element of a form holding a fieldset that holds
+    /// <paramref name="subject"/>, and files in <paramref name="seen"/> each one under the
+    /// pseudo-classes that then match other elements than before.
+    /// </summary>
+    private static void ObserveWrites(
+        string[] names, Dictionary<string, SortedSet<string>> seen, string subject, params (string Name, string Value)[] attributes)
+    {
+        var document = new DomDocument();
+        var form = document.CreateElement("form");
+        var fieldset = document.CreateElement("fieldset");
+        var element = document.CreateElement(subject);
+        var option = document.CreateElement("option");
+        document.AppendChild(form);
+        form.AppendChild(fieldset);
+        fieldset.AppendChild(element);
+        element.AppendChild(option);
+        option.SetAttribute("value", "x");
+        foreach (var (name, value) in attributes)
+            element.SetAttribute(name, value);
+
+        DomElement[] elements = [form, fieldset, element, option];
+        var selectors = Array.ConvertAll(names, Selector);
+        var before = Answers(selectors, elements);
+        foreach (var target in elements)
+        {
+            foreach (var (name, values) in AttributeWrites)
+            {
+                var original = target.GetAttribute(name);
+                foreach (var value in values.Append(null).Where(value => value != original))
+                {
+                    Write(target, name, value);
+                    var after = Answers(selectors, elements);
+                    for (var i = 0; i < names.Length; i++)
+                    {
+                        if (after[i] != before[i])
+                            seen[names[i]].Add(name);
+                    }
+                }
+
+                Write(target, name, original);
+            }
+        }
+    }
+
+    private static void Write(DomElement element, string name, string? value)
+    {
+        if (value is null)
+            element.RemoveAttributeByQualifiedName(name);
+        else if (name.StartsWith("xml:", StringComparison.Ordinal))
+            element.SetAttributeNS(DomNamespaces.Xml, name, value);
+        else
+            element.SetAttribute(name, value);
+    }
+
+    /// <summary>
+    /// Which of <paramref name="elements"/> each selector matches, one bit apiece: in the style every
+    /// query answers from, and in a visited link's visited style, the only one <c>:visited</c> matches in.
+    /// </summary>
+    private static int[] Answers(string[] selectors, DomElement[] elements)
+    {
+        var matcher = new CssSelectorMatcher();
+        var visited = new CssSelectorMatcher(new EveryLinkVisited());
+        return Array.ConvertAll(selectors, selector =>
+        {
+            var answer = 0;
+            foreach (var element in elements)
+            {
+                answer = (answer << 1) | (matcher.Matches(element, selector) ? 1 : 0);
+                using (CssVisitedLinkMatching.Enter())
+                    answer = (answer << 1) | (visited.Matches(element, selector) ? 1 : 0);
+            }
+
+            return answer;
+        });
+    }
+
+    private static string Selector(string name) => ":" + name + name switch
+    {
+        "lang" => "(en)",
+        "dir" => "(rtl)",
+        "not" or "is" or "where" or "has" or "-webkit-any" or "matches" or "any" or "-moz-any" => "(option)",
+        _ => name.StartsWith("nth-", StringComparison.Ordinal) ? "(1)" : string.Empty,
+    };
+
+    private sealed class EveryLinkVisited : ICssSelectorStateProvider
+    {
+        public CssUserActionState GetUserActionState(DomElement element) => CssUserActionStateMarkup.Read(element);
+
+        public CssElementState GetElementState(DomElement element) => CssElementStateMarkup.Read(element) | CssElementState.Visited;
     }
 
     [Theory]
@@ -135,6 +342,9 @@ public class CascadeInvalidationSetTests
     // from the set and a missing name is a stale render.
     [InlineData(".a\\.b{color:red}")]
     [InlineData("[svg|href]{color:red}")]
+    // The matcher reads both as `:checked`, so filing nothing for a name it cannot look up is not enough.
+    [InlineData("input:ch\\65 cked{color:red}")]
+    [InlineData("input:\\63 hecked{color:red}")]
     public void Anything_the_scanner_does_not_model_makes_the_whole_set_conservative(string css)
     {
         var set = Set(css);
