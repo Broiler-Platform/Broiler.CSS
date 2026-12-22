@@ -248,6 +248,67 @@ public sealed class CssKernelTests
         Assert.Equal(2, sheet.Rules.Count);
     }
 
+    /// <summary>
+    /// The end of a sheet closes the blocks that are still open (CSS Syntax 3, "consume a simple block"). Each of
+    /// them lost its last character, which was taken for the closing brace. Where it was the brace of a rule
+    /// inside, that rule was reported as unterminated too.
+    /// </summary>
+    [Theory]
+    [InlineData("a { color: red", "a { color: red; }", "CSS1002")]
+    [InlineData("@media all { a { color: red", "@media all { a { color: red; } }", "CSS1004 CSS1002")]
+    [InlineData("a { b { top: 0 } color: red", "a { color: red; } a b { top: 0; }", "CSS1002")]
+    [InlineData("a { b { color: red", "a { } a b { color: red; }", "CSS1002 CSS1002")]
+    [InlineData("a { @media all { color: red", "a { } @media all { a { color: red; } }", "CSS1002 CSS1004")]
+    [InlineData(
+        "@media all { @supports (color: red) { a { b { @layer x { color: red",
+        "@media all { @supports (color: red) { a { } a b { } @layer x { a b { color: red; } } } }",
+        "CSS1004 CSS1004 CSS1002 CSS1002 CSS1004")]
+    [InlineData("@keyframes k { to { color: red", "@keyframes k { to { color: red; } }", "CSS1004 CSS1002")]
+    [InlineData("@font-face { font-family: x", "@font-face { font-family: x; }", "CSS1004")]
+    [InlineData("a{color:red!important", "a { color: red !important; }", "CSS1002")]
+    [InlineData("@media all{a{color:rgb(1, 0, 0)}", "@media all { a { color: rgb(1, 0, 0); } }", "CSS1004")]
+    [InlineData("a{b{color:red}", "a { } a b { color: red; }", "CSS1002")]
+    [InlineData("@font-feature-values x{@styleset{y:12}", "@font-feature-values x { @styleset{y:12} }", "CSS1004")]
+    // As they were before
+    [InlineData("a { color: red;", "a { color: red; }", "CSS1002")]
+    [InlineData("a { color: red ", "a { color: red; }", "CSS1002")]
+    [InlineData("a {", "a { }", "CSS1002")]
+    [InlineData("@media all {", "@media all { }", "CSS1004")]
+    public void The_End_Of_A_Sheet_Closes_Its_Open_Blocks(string css, string expected, string diagnostics)
+    {
+        var sheet = new CssParser().ParseStyleSheet(css);
+
+        Assert.Equal(expected, OneLine(sheet));
+        Assert.Equal(diagnostics, string.Join(' ', sheet.Diagnostics.Select(static diagnostic => diagnostic.Code)));
+    }
+
+    /// <summary>
+    /// The range of such a rule ends where the source does, and so does that of what is reported about it.
+    /// Expected is the source of each rule, in the order of the sheet.
+    /// </summary>
+    [Theory]
+    [InlineData("a { color: red", "a { color: red")]
+    [InlineData("@media all { a { color: red", "@media all { a { color: red | a { color: red")]
+    [InlineData("a { b { top: 0 } color: red", "a { b { top: 0 } color: red | b { top: 0 }")]
+    [InlineData("a { b { color: red", "a { b { color: red | b { color: red")]
+    [InlineData("a { @media all { color: red", "a { @media all { color: red | @media all { color: red | color: red")]
+    [InlineData("@media all{a{color:red}", "@media all{a{color:red} | a{color:red}")]
+    [InlineData("a { b {", "a { b { | b {")]
+    // The rule after a stray `;` is dropped up to there
+    [InlineData("a { top: 0 }; b { color: red", "a { top: 0 }")]
+    [InlineData("@media all { a { top: 0 }; b { color: red", "@media all { a { top: 0 }; b { color: red | a { top: 0 }")]
+    public void A_Rule_Open_At_The_End_Of_A_Sheet_Has_Its_Source_Range_Up_To_There(string css, string expected)
+    {
+        var sheet = new CssParser().ParseStyleSheet(css);
+
+        string Source(CssSourceRange range) => css.Substring(range.Start, range.Length);
+        IEnumerable<string> Sources(IEnumerable<CssRule> rules) => rules.SelectMany(rule => rule is CssAtRule atRule
+            ? Sources(atRule.Rules).Prepend(Source(atRule.Range))
+            : [Source(Assert.IsType<CssStyleRule>(rule).Range)]);
+        Assert.Equal(expected, string.Join(" | ", Sources(sheet.Rules)));
+        Assert.All(sheet.Diagnostics, diagnostic => Assert.Equal(css.Length, diagnostic.Range.Start + diagnostic.Range.Length));
+    }
+
     [Fact]
     public void Unclosed_Parenthesis_In_Value_Swallows_Following_Braces_Until_Matched()
     {

@@ -139,6 +139,7 @@ public sealed class CssParser
                 : DesugarNestedSelector(selectorText, parentSelector);
 
             var close = FindClosingBrace(text, Index);
+            position = close + 1;
             if (close < 0)
             {
                 AddDiagnostic(
@@ -147,22 +148,20 @@ public sealed class CssParser
                     CssDiagnosticSeverity.Error,
                     sourceOffset + ruleStart,
                     text.Length - ruleStart);
-                close = text.Length - 1;
+                close = position = text.Length;
             }
 
             var blockStart = Index + 1;
-            var blockLength = Math.Max(0, close - blockStart);
             var (declarations, nestedRules) = ParseStyleRuleBlock(
-                text.Substring(blockStart, blockLength), sourceOffset + blockStart, effectiveSelector);
+                text[blockStart..close], sourceOffset + blockStart, effectiveSelector);
             rules.Add(new CssStyleRule(
                 CssSelectorParser.Parse(effectiveSelector),
                 declarations,
-                new CssSourceRange(sourceOffset + ruleStart, close - ruleStart + 1)));
+                new CssSourceRange(sourceOffset + ruleStart, position - ruleStart)));
             // CSS Nesting §: nested rules desugar to independent flattened rules placed
             // immediately after their parent, so the cascade's document-order tie-break keeps
             // a nested declaration winning over an equally-specific one in the parent block.
             rules.AddRange(nestedRules);
-            position = close + 1;
         }
         return rules;
     }
@@ -210,6 +209,7 @@ public sealed class CssParser
         }
 
         var close = FindClosingBrace(text, delimiter.Index);
+        position = close + 1;
         if (close < 0)
         {
             AddDiagnostic(
@@ -218,12 +218,11 @@ public sealed class CssParser
                 CssDiagnosticSeverity.Error,
                 sourceOffset + start,
                 text.Length - start);
-            close = text.Length - 1;
+            close = position = text.Length;
         }
 
         var blockStart = delimiter.Index + 1;
-        var blockLength = Math.Max(0, close - blockStart);
-        var blockText = text.Substring(blockStart, blockLength);
+        var blockText = text[blockStart..close];
         CssDeclarationBlock? declarations = null;
         List<CssRule>? nestedRules = null;
 
@@ -239,7 +238,6 @@ public sealed class CssParser
                 : ParseStyleRuleBlock(blockText, sourceOffset + blockStart,
                     name is "scope" ? ScopingRoot : parentSelector, isGroup: true).NestedRules;
 
-        position = close + 1;
         return new CssAtRule(
             name,
             preludeText,
@@ -414,6 +412,7 @@ public sealed class CssParser
             var prelude = CssSyntax.TrimPreservingEscapes(CssSyntax.RemoveComments(text[position..delimiterIndex]));
             var ruleStart = position;
             var close = FindClosingBrace(text, delimiterIndex);
+            position = close + 1;
             if (close < 0)
             {
                 AddDiagnostic(
@@ -422,16 +421,13 @@ public sealed class CssParser
                     CssDiagnosticSeverity.Error,
                     sourceOffset + ruleStart,
                     text.Length - ruleStart);
-                close = text.Length - 1;
+                close = position = text.Length;
             }
 
+            // Empty prelude (e.g. a stray `{ ... }`): skip the block rather than emit an
+            // all-matching rule.
             if (prelude.Length == 0)
-            {
-                // Empty prelude (e.g. a stray `{ ... }`): skip the block rather than emit an
-                // all-matching rule.
-                position = close + 1;
                 continue;
-            }
 
             // The rules of an @scope are relative to its scoping root as they stand, just as at the top
             // level, and only `&` has to be spelled out. The reference tells it from a style rule that
@@ -440,17 +436,15 @@ public sealed class CssParser
                 ? SubstituteNestingSelector(prelude, ScopingRoot, needsWrapping: false)
                 : DesugarNestedSelector(prelude, parentSelector);
             var blockStart = delimiterIndex + 1;
-            var blockLength = Math.Max(0, close - blockStart);
             var (childDeclarations, childNested) = ParseStyleRuleBlock(
-                text.Substring(blockStart, blockLength), sourceOffset + blockStart, nestedSelector);
+                text[blockStart..close], sourceOffset + blockStart, nestedSelector);
 
             EndRun();
             nestedRules.Add(new CssStyleRule(
                 CssSelectorParser.Parse(nestedSelector),
                 childDeclarations,
-                new CssSourceRange(sourceOffset + ruleStart, close - ruleStart + 1)));
+                new CssSourceRange(sourceOffset + ruleStart, position - ruleStart)));
             nestedRules.AddRange(childNested);
-            position = close + 1;
         }
 
         EndRun();
@@ -645,6 +639,9 @@ public sealed class CssParser
     // unclosed ( … ) or [ … ], splitting one rule into two and letting a later
     // rule (e.g. `body { background: red }`) apply when it should have been
     // swallowed (WPT css/CSS2/fonts/font-family-invalid-characters-002/004).
+    //
+    // -1 when the text ends first. That closes the block as well: it is a parse
+    // error, but all of the text up to there is in the block.
     private static int FindClosingBrace(string text, int open)
     {
         var stack = new Stack<char>();
