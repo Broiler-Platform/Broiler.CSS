@@ -47,6 +47,16 @@ public sealed class CssSelectorMatcherPseudoElementTests
     [InlineData("a:not(:not(::before))")]
     [InlineData("a:not(:has(::before))")]
     [InlineData("a:not(:nth-child(1 of ::before))")]
+    [InlineData("a:is(:before)")]
+    [InlineData("a:is(.link:before, :AFTER)")]
+    [InlineData("a:not(:before)")]
+    [InlineData("a:not(.missing, b:first-line)")]
+    [InlineData("a:has(b:first-letter)")]
+    [InlineData("a:nth-child(1 of a, :before)")]
+    [InlineData("a:nth-of-type(n::before)")]
+    [InlineData(":host(::before)")]
+    [InlineData("a:-moz-whatever(b::before)")]
+    [InlineData("a:not(:host(::before))")]
     [InlineData(@"a:n\ot(::before)")]
     public void A_Pseudo_Element_In_An_Argument_Matches_Nothing(string selector)
     {
@@ -68,6 +78,8 @@ public sealed class CssSelectorMatcherPseudoElementTests
     [InlineData("a:where(.link::before, .link)")]
     [InlineData("a:is(:not(::before), .link)")]
     [InlineData("a:not(:is(::before))")]
+    [InlineData("a:is(:before, a)")]
+    [InlineData("a:not(:is(:before))")]
     public void Is_And_Where_Answer_From_The_Arguments_That_Are_Left(string selector)
     {
         Assert.True(new CssSelectorMatcher().TryMatch(CreateLink(), selector, out var matches));
@@ -136,6 +148,22 @@ public sealed class CssSelectorMatcherPseudoElementTests
     [InlineData(@".a\(b::marker")]
     [InlineData(@":is(.a\(b)::marker")]
     public void A_Pseudo_Element_That_Ends_The_Compound_Is_Still_Stripped(string selector)
+    {
+        var matcher = new CssSelectorMatcher();
+        var link = CreateLink();
+
+        Assert.True(matcher.Matches(link, selector));
+        Assert.False(matcher.TryMatch(link, selector, out _));
+    }
+
+    /// <summary>
+    /// The one-colon spelling is dropped only in an argument. Where it ends the compound it still reaches
+    /// the originating element, and still has no strict answer.
+    /// </summary>
+    [Theory]
+    [InlineData("a:before")]
+    [InlineData("a:is(.link):after")]
+    public void One_Colon_That_Ends_The_Compound_Still_Reaches_The_Element(string selector)
     {
         var matcher = new CssSelectorMatcher();
         var link = CreateLink();

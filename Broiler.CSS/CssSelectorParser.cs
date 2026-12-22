@@ -16,7 +16,7 @@ public static class CssSelectorParser
     }
 
     public static CssSpecificity CalculateSpecificity(string? selector) =>
-        CalculateListSpecificity(selector, isForgiving: false);
+        CalculateListSpecificity(selector, isForgiving: false, out _);
 
     /// <summary>The specificity of the most specific selector in <paramref name="list"/>.</summary>
     /// <param name="isForgiving">
@@ -24,14 +24,17 @@ public static class CssSelectorParser
     /// that names a pseudo-element is not (Selectors 4 §4.2) and has no weight there: <c>:is(p, #a::before)</c>
     /// weighs what <c>p</c> does, and so does the <c>&amp;</c> of a rule nested in <c>p, #a::before</c>.
     /// </param>
-    private static CssSpecificity CalculateListSpecificity(string? list, bool isForgiving)
+    /// <param name="namesPseudoElement">Whether a selector that is not dropped names one.</param>
+    private static CssSpecificity CalculateListSpecificity(string? list, bool isForgiving, out bool namesPseudoElement)
     {
         var maximum = default(CssSpecificity);
+        namesPseudoElement = false;
         foreach (var candidate in CssSyntax.SplitTopLevel(list ?? string.Empty, ','))
         {
-            var specificity = CalculateComplexSpecificity(candidate, out var namesPseudoElement);
-            if (isForgiving && namesPseudoElement)
+            var specificity = CalculateComplexSpecificity(candidate, out var candidateNamesOne);
+            if (isForgiving && candidateNamesOne)
                 continue;
+            namesPseudoElement |= candidateNamesOne;
             if (specificity.CompareTo(maximum) > 0)
                 maximum = specificity;
         }
@@ -107,13 +110,18 @@ public static class CssSelectorParser
                     }
                     else
                     {
+                        var ofArgument = CalculateListSpecificity(
+                            name is "nth-child" or "nth-last-child" ? ExtractNthOfSelector(argument) : argument,
+                            isForgiving: name is "is" or "where" or "-webkit-any",
+                            out var argumentNamesOne);
+                        // No pseudo-class takes a pseudo-element. `p:not(::before)` is as invalid in the
+                        // list of an :is() as `p::before` is, and is dropped with it.
+                        namesPseudoElement |= argumentNamesOne;
                         var pseudoSpecificity = name switch
                         {
                             "where" => default,
-                            "is" => CalculateListSpecificity(argument, isForgiving: true),
-                            "not" or "has" => CalculateSpecificity(argument),
-                            "nth-child" or "nth-last-child" =>
-                                new CssSpecificity(0, 1, 0) + CalculateSpecificity(ExtractNthOfSelector(argument)),
+                            "is" or "not" or "has" => ofArgument,
+                            "nth-child" or "nth-last-child" => new CssSpecificity(0, 1, 0) + ofArgument,
                             _ => new CssSpecificity(0, 1, 0),
                         };
                         ids += pseudoSpecificity.Ids;

@@ -1962,6 +1962,20 @@ public sealed class CssStyleEngineTests
     public void Two_Colons_In_An_Argument_Or_A_Value_Do_Not_Cost_The_Element_Its_Rule(string css) =>
         Assert.Equal("green", EngineWith(css).GetComputedStyle(LinkTitledWithTwoColons()).GetPropertyValue("color"));
 
+    // Nor does the pseudo-element in the argument bring the rule to the element. It is dropped from an :is(),
+    // in either spelling, and makes any other pseudo-class invalid, modeled here or not: `:host(::before)`
+    // styled every element, and `:after` in a list matched like a pseudo-class that is always true.
+    [Theory]
+    [InlineData(".btn::before, .btn:after { &.x { color: red; } }")]
+    [InlineData("a:is(:before, ::after) { color: red; }")]
+    [InlineData("a:is(:before, b) { color: red; }")]
+    [InlineData("a:not(:first-line) { color: red; }")]
+    [InlineData(":host(::before) { color: red; }")]
+    [InlineData("a:-moz-whatever(::before) { color: red; }")]
+    [InlineData("a:nth-of-type(n::before) { color: red; }")]
+    public void A_Pseudo_Element_In_An_Argument_Does_Not_Bring_Its_Rule_To_The_Element(string css) =>
+        Assert.Equal("green", EngineWith("a { color: green; } " + css).GetComputedStyle(LinkTitledWithTwoColons()).GetPropertyValue("color"));
+
     // The selector's own pseudo-element does, and its rule still leaves the element alone.
     [Theory]
     [InlineData("a::before")]

@@ -45,6 +45,8 @@ public sealed class CssSelectorGapTests
     [InlineData("p::before:hover", "UnstyledPseudoElement ::before:hover")]
     [InlineData("p::before:not([title=\"::x\"])", "UnstyledPseudoElement ::before:not([title=\"::x\"])")]
     [InlineData(":is(.btn, .btn::before).x", "UnstyledPseudoElement ::before")]
+    [InlineData(":is(.btn, .btn:Before).x", "UnstyledPseudoElement :Before")]
+    [InlineData("a:not(:after):after", "UnstyledPseudoElement :after")]
     [InlineData("a:is([title=\"::x\"], :bogus)", "Invalid :bogus")]
     public void A_Gap_Is_Named_With_How_The_Cascade_Answers(string selector, string gap) =>
         Assert.Equal([gap], Gaps(selector));
