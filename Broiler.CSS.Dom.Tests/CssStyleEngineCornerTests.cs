@@ -234,6 +234,21 @@ public sealed class CssStyleEngineCornerTests
     }
 
     [Theory]
+    [InlineData("border-radius: 1px 2px 3px 4px;", "1px, 2px, 4px, 3px")]
+    [InlineData("direction: rtl; border-radius: 1px 2px 3px 4px;", "2px, 1px, 3px, 4px")]
+    [InlineData("writing-mode: vertical-rl; border-radius: 1px 2px 3px 4px;", "2px, 3px, 1px, 4px")]
+    [InlineData("direction: rtl; border-top-left-radius: 1px;", "0px, 1px, 0px, 0px")]
+    [InlineData("direction: rtl; border-radius: 1px; border-start-start-radius: 2px;", "2px, 1px, 1px, 1px")]
+    public void A_Script_Finds_The_Flow_Relative_Names_Of_Whatever_Is_Declared(string declarations, string expected)
+    {
+        var (engine, div) = Build($"div {{ {declarations} }}");
+        var computed = engine.GetComputedStyle(div);
+
+        Assert.Equal(expected, string.Join(", ", new[] { "start-start", "start-end", "end-start", "end-end" }
+            .Select(corner => computed.GetPropertyValue($"border-{corner}-radius"))));
+    }
+
+    [Theory]
     [InlineData("border-start-start-radius: 1px;", "1px 0px 0px")]
     [InlineData("border-start-end-radius: 1px;", "0px 1px 0px 0px")]
     [InlineData("border-end-end-radius: 1px;", "0px 0px 1px")]
