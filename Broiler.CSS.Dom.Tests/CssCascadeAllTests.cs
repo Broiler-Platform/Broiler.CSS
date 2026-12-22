@@ -219,8 +219,8 @@ public sealed class CssCascadeAllTests
         Assert.Equal(expected ? "3" : "0", Compute("order", "", "", $"@supports {condition} {{ #i {{ order: 3 }} }}"));
 
     /// <summary>
-    /// The renderer inherits some properties that the engine does not. It has to be told of their initial values, and
-    /// not of what the engine takes for the parent's.
+    /// The renderer inherits these by itself, and most of them the engine does not. It has to be told of their initial
+    /// values, and not of what the engine takes for the parent's.
     /// </summary>
     [Theory]
     [InlineData("border-collapse", "collapse", "separate", "separate")]
@@ -255,18 +255,26 @@ public sealed class CssCascadeAllTests
     }
 
     /// <summary>
-    /// The engine does not inherit such a property, and takes the parent to have the initial value where it is the root
-    /// that declares another one.
+    /// Where the engine does not inherit such a property, as with <c>word-break</c>, it takes the parent to have none if
+    /// it is the root that declares one.
     /// </summary>
     [Theory]
     [InlineData("all: inherit")]
     [InlineData("all: unset")]
     [InlineData("list-style-type: circle; all: inherit")]
     [InlineData("list-style-type: circle; all: unset")]
-    public void The_Renderer_Inherits_From_Further_Up(string declarations) =>
-        Assert.Equal("square", Render("list-style-type", $"html {{ list-style-type: square }} #i {{ {declarations} }}"));
+    [InlineData("word-break: break-all; all: inherit")]
+    [InlineData("word-break: break-all; all: unset")]
+    [InlineData("list-style-type: inherit; word-break: inherit")]
+    [InlineData("list-style-type: unset; word-break: unset")]
+    public void The_Renderer_Inherits_From_Further_Up(string declarations)
+    {
+        var author = $"html {{ list-style-type: square; word-break: keep-all }} #i {{ {declarations} }}";
+        Assert.Equal("square", Render("list-style-type", author));
+        Assert.Equal("keep-all", Render("word-break", author));
+    }
 
-    /// <summary>What a shorthand says that only the renderer takes apart is not undone by what it is told.</summary>
+    /// <summary>What a shorthand says that the renderer takes apart itself is not undone by what it is told.</summary>
     [Theory]
     [InlineData("all: initial; list-style: square", "list-style-type", false)]
     [InlineData("all: initial; list-style: inherit", "list-style-type", false)]

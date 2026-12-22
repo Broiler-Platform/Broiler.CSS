@@ -10,7 +10,8 @@ public sealed class CssStyleEngineShorthandVariableTests
 {
     private const string Variables =
         "section { --w: 2px; --s: dashed; --c: teal; --border: 3px dotted navy; --two: 1px 2px; --colors: teal navy; --empty: ; " +
-        "--image: url(a.png); --layers: url(a.png) no-repeat, navy; --font: italic 700 14px/1.2 serif; --container: main / inline-size; } ";
+        "--image: url(a.png); --layers: url(a.png) no-repeat, navy; --font: italic 700 14px/1.2 serif; --container: main / inline-size; " +
+        "--marker: square inside; } ";
 
     // The width was the color, as that is what an unknown word of a border is, and with that the width
     // was `medium`. Bootstrap 5 writes nearly every border like the first one: they were thick and black.
@@ -46,6 +47,7 @@ public sealed class CssStyleEngineShorthandVariableTests
     [InlineData("background: var(--layers)", "background-color: navy; background-image: url(a.png), none; background-repeat: no-repeat, repeat")]
     [InlineData("font: var(--font)", "font-style: italic; font-weight: 700; font-size: 14px; line-height: 1.2; font-family: serif")]
     [InlineData("container: var(--container)", "container-name: main; container-type: inline-size")]
+    [InlineData("list-style: var(--marker) var(--image)", "list-style-type: square; list-style-position: inside; list-style-image: url(a.png)")]
     public void A_Shorthand_Is_Split_Once_Its_Variables_Are_Known(string declarations, string expected) =>
         AssertStyle($"{Variables} div {{ {declarations} }}", expected);
 
@@ -165,6 +167,8 @@ public sealed class CssStyleEngineShorthandVariableTests
     [InlineData("--v: repeat-x no-repeat; background: var(--v)")]
     [InlineData("--v: content-box content-box content-box; background: var(--v)")]
     [InlineData("--v: main / bogus; container: var(--v)")]
+    [InlineData("--v: square circle; list-style: var(--v)")]
+    [InlineData("--v: 1px; list-style: inside var(--v)")]
     public void A_Variable_That_Does_Not_Fit_Unsets_The_Longhands(string declarations)
     {
         var shorthand = declarations.Split(';')[^1].Split(':')[0].Trim();
@@ -176,7 +180,7 @@ public sealed class CssStyleEngineShorthandVariableTests
     // Every longhand is declared before. An invalid shorthand has won over that all the same.
     private const string Earlier =
         "margin: 9px; padding: 9px; inset: 9px; border: 9px dotted blue; outline: 9px dotted blue; font: 9px Nine; " +
-        "background: url(9.png) 9px 9px / 9px round fixed content-box blue; container: nine / size; " +
+        "background: url(9.png) 9px 9px / 9px round fixed content-box blue; container: nine / size; list-style: url(9.png) nine inside; " +
         "scroll-margin-block: 9px; scroll-margin-inline: 9px; scroll-padding-block: 9px; scroll-padding-inline: 9px;";
 
     // A unit or a function that the engine does not know may fit, and the other parts are not lost for it.

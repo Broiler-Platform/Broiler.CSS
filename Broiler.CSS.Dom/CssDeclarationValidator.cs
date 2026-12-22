@@ -19,7 +19,8 @@ public static class CssDeclarationValidator
     /// <summary>
     /// Returns <c>false</c> for values that are clearly invalid for the given
     /// property. Properties with a closed set of keyword values are validated,
-    /// and so are <c>width</c>, <c>height</c>, their minimum and maximum, and the
+    /// and so are <c>width</c>, <c>height</c>, their minimum and maximum,
+    /// <c>list-style</c> with its longhands, <c>border-spacing</c>, and the
     /// flow-relative properties, such as <c>margin-inline-start</c>. Of other
     /// lengths only some mistakes are found. Most other properties accept any
     /// non-empty value, and a custom property an empty one too. CSS-wide keywords
@@ -28,9 +29,9 @@ public static class CssDeclarationValidator
     /// later, unless one of the functions is malformed, as in <c>var(x)</c>. No property
     /// takes that, a custom one included.
     /// The other exceptions are <c>-ms-</c>, <c>-moz-</c> and <c>-o-writing-mode</c>, and
-    /// <c>all</c> and <c>pointer-events</c> with a prefix, which Chromium ignores: no value
-    /// is accepted for them, so that none is filed under the plain name
-    /// (<see cref="CssPropertyNames.StripVendorPrefix"/>).
+    /// <c>all</c>, <c>pointer-events</c> and the properties of lists and tables with a
+    /// prefix, which Chromium ignores: no value is accepted for them, so that none is filed
+    /// under the plain name (<see cref="CssPropertyNames.StripVendorPrefix"/>).
     /// Only a custom property may have a <c>{}</c> block, as in <c>red { }</c>. Any other
     /// accepts one as its whole value, and only while there is a substitution to make in it.
     /// </summary>

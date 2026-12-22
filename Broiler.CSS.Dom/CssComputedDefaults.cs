@@ -96,6 +96,7 @@ public static class CssComputedDefaults
             ["box-sizing"] = "content-box",
             ["list-style-type"] = "disc",
             ["list-style-position"] = "outside",
+            ["list-style-image"] = "none",
             ["content"] = "normal",
             ["transform"] = "none",
             ["mix-blend-mode"] = "normal",
@@ -114,6 +115,8 @@ public static class CssComputedDefaults
     public static IReadOnlySet<string> InheritedProperties { get; } =
         new HashSet<string>(StringComparer.OrdinalIgnoreCase)
         {
+            "border-collapse",
+            "border-spacing",
             "color",
             "cursor",
             "font-family",
@@ -123,6 +126,9 @@ public static class CssComputedDefaults
             "font-weight",
             "letter-spacing",
             "line-height",
+            "list-style-image",
+            "list-style-position",
+            "list-style-type",
             "pointer-events",
             "text-align",
             "text-align-last",

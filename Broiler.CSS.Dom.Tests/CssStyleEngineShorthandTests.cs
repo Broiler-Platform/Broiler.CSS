@@ -73,12 +73,32 @@ public sealed class CssStyleEngineShorthandTests
     [InlineData("container: main / var(--type, a/b)", "container-name: main; container-type: var(--type, a/b)")]
     [InlineData("container: var(--name, a/b) / size", "container-name: var(--name, a/b); container-type: size")]
     [InlineData("container: var(--container)", "container-name: var(--container); container-type: normal")]
+    // List-style sets all three. A none is for the type and for the image, unless something else is.
+    [InlineData("list-style: square", "list-style-type: square; list-style-position: outside; list-style-image: none")]
+    [InlineData("list-style: Inside", "list-style-type: disc; list-style-position: inside; list-style-image: none")]
+    [InlineData("list-style: none", "list-style-type: none; list-style-position: outside; list-style-image: none")]
+    [InlineData("list-style: none inside none", "list-style-type: none; list-style-position: inside; list-style-image: none")]
+    [InlineData("list-style: none Circle", "list-style-type: Circle; list-style-position: outside; list-style-image: none")]
+    [InlineData("list-style: url(a.png)", "list-style-type: disc; list-style-position: outside; list-style-image: url(a.png)")]
+    [InlineData("list-style: url(a.png) none", "list-style-type: none; list-style-position: outside; list-style-image: url(a.png)")]
+    [InlineData("list-style: url(A.png)square inside", "list-style-type: square; list-style-position: inside; list-style-image: url(A.png)")]
+    [InlineData("list-style: inside inside", "list-style-type: inside; list-style-position: inside; list-style-image: none")]
+    [InlineData("list-style: \"-  \" inside", "list-style-type: \"-  \"; list-style-position: inside; list-style-image: none")]
+    [InlineData("list-style: 'a\\' (b'inside", "list-style-type: 'a\\' (b'; list-style-position: inside; list-style-image: none")]
+    // Nothing says which of them a function is for that can be any value.
+    [InlineData("list-style: var(--x) inside", "")]
+    [InlineData("list-style: if(else: square)", "")]
+    // White space in the name of a font is part of it.
+    [InlineData("font: 12px \"A  /  B\", serif",
+        "font-style: normal; font-variant: normal; font-weight: normal; font-size: 12px; line-height: normal; font-family: \"A  /  B\", serif")]
     // An empty value stands for nothing.
     [InlineData("inset: ", "")]
     [InlineData("margin-block: ", "")]
     [InlineData("container: ", "")]
     [InlineData("container: / size", "")]
     [InlineData("container: main /", "")]
+    [InlineData("list-style: ", "")]
+    [InlineData("list-style: square circle", "")]
     public void Shorthand_Fills_In_Its_Longhands(string declarations, string added) =>
         Assert.Equal(added, Expand(declarations));
 
@@ -118,6 +138,7 @@ public sealed class CssStyleEngineShorthandTests
         "border-block-start-width: unset; border-block-start-style: unset; border-block-start-color: unset")]
     [InlineData("outline: REVERT-LAYER", "outline-width: revert-layer; outline-style: revert-layer; outline-color: revert-layer")]
     [InlineData("container: Inherit", "container-name: inherit; container-type: inherit")]
+    [InlineData("list-style: Revert", "list-style-type: revert; list-style-position: revert; list-style-image: revert")]
     [InlineData("background: inherit; background-clip: content-box",
         "background-color: inherit; background-image: inherit; background-repeat: inherit; background-attachment: inherit; " +
         "background-position: inherit; background-size: inherit; background-origin: inherit")]
@@ -139,6 +160,7 @@ public sealed class CssStyleEngineShorthandTests
     [InlineData("outline: 1px solid; outline-width: 9px", "outline-style: solid")]
     [InlineData("container: main; container-type: size", "container-name: main")]
     [InlineData("container: main / size; container-name: side", "container-type: size")]
+    [InlineData("list-style: inside; list-style-type: square", "list-style-position: inside; list-style-image: none")]
     [InlineData("font: italic 12px/2 serif; font-size: 9px; font-family: Ahem",
         "font-style: italic; font-variant: normal; font-weight: normal; line-height: 2")]
     [InlineData("background: url(a.png) no-repeat, red; background-image: none; background-clip: content-box",

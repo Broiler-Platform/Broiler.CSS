@@ -48,13 +48,10 @@ public sealed partial class CssStyleEngine
         foreach (var (key, value) in SnapshotWhere(computed, static (key, value) =>
             !IsCustomProperty(key) && IsCssWideKeyword(value) && !IsKeyword(value, "inherit")))
         {
+            // For these only `initial` is left of the keywords (LeaveInheritedToRenderer).
             if (forRenderer && InheritedByRenderer.TryGetValue(key, out var initial))
             {
-                // It inherits what is not there.
-                if (IsKeyword(value, "initial"))
-                    computed[key] = initial;
-                else
-                    computed.Remove(key);
+                computed[key] = initial;
                 continue;
             }
 

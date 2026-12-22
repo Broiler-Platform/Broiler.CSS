@@ -103,6 +103,24 @@ public sealed partial class CssStyleEngine
         if (computed.ContainsKey("border-radius") && HasCorner(cascade.Values))
             computed.Remove("border-radius");
 
+        // It takes a `list-style` apart itself, and goes by the name that it comes to last. So it gets either that or
+        // the longhands: these if one of them has another value than the shorthand says, and if there is a function or a
+        // string in it, which it does not always read right.
+        if (computed.TryGetValue(ListStyle, out var listStyle))
+        {
+            var longhands = ShorthandLonghands(ListStyle, listStyle);
+            if (!listStyle.AsSpan().ContainsAny('(', '"', '\'') &&
+                Array.TrueForAll(longhands, longhand => computed.GetValueOrDefault(longhand.Name) == longhand.Value))
+            {
+                foreach (var longhand in longhands)
+                    computed.Remove(longhand.Name);
+            }
+            else
+            {
+                computed.Remove(ListStyle);
+            }
+        }
+
         if (cascade.Logical is not { } logical)
             return;
 
