@@ -42,35 +42,23 @@ public sealed class RendererStyleQueriesTests
     [InlineData("@font-feature-values A { @styleset { x: 1 } @swash { y: 2", "styleset x 1", "swash y 2")]
     [InlineData("@font-feature-values A { @styleset { x: 1 /* c", "styleset x 1")]
     [InlineData("@font-feature-values A { @styleset { /* { */ x: 1 } @swash { y: 2 } }", "styleset x 1", "swash y 2")]
-    public void Font_Feature_Values_Include_The_Last_Block(string css, params string[] expected)
-    {
-        var types = RendererStyleQueries.GetFontFeatureValues(new CssParser().ParseStyleSheet(css))["A"];
+    public void Font_Feature_Values_Include_The_Last_Block(string css, params string[] expected) =>
+        Assert.Equal(expected, FeatureValuesOf(css));
 
-        Assert.Equal(expected, types.SelectMany(static type =>
-            type.Value.Select(name => $"{type.Key} {name.Key} {string.Join(' ', name.Value)}")));
-    }
-
-    // CSS drops an @layer block with an invalid name, and everything in it.
+    /// <summary>
+    /// A block in a comment was read like any other, whether the comment is closed or not. One behind the
+    /// name of a block was part of the name.
+    /// </summary>
     [Theory]
-    [InlineData("@media all { RULES }", true)]
-    [InlineData("@layer { RULES }", true)]
-    [InlineData("@layer a.b { RULES }", true)]
-    [InlineData(@"@layer a\ { RULES }", true)]
-    [InlineData("@layer 1x { RULES }", false)]
-    [InlineData("@layer a, b { RULES }", false)]
-    [InlineData("@layer 1x { @media all { RULES } }", false)]
-    [InlineData("@layer a { @layer 1x { RULES } }", false)]
-    public void Rules_In_A_Layer_Block_Count_If_Its_Name_Is_Valid(string css, bool count)
-    {
-        var sheet = new CssParser().ParseStyleSheet(css.Replace("RULES", """
-            @font-face { font-family: Brand; src: url(brand.woff2); }
-            @font-feature-values Brand { @styleset { fancy: 1; } }
-            p::before, p::after { content: "x"; }
-            """));
+    [InlineData("@font-feature-values A { /* @swash { y: 2 } */ @styleset { x: 1 } }")]
+    [InlineData("@font-feature-values A { @styleset { x: 1 } /* @swash { y: 2 }")]
+    [InlineData("@font-feature-values A { @styleset { x: 1 } /* @swash { y: 2")]
+    [InlineData("@font-feature-values A { @styleset/* c */{ x: 1 } }")]
+    public void Font_Feature_Values_Have_None_Of_A_Comment(string css) =>
+        Assert.Equal(["styleset x 1"], FeatureValuesOf(css));
 
-        Assert.Equal(count, RendererStyleQueries.GetFontFaces(sheet).Count == 1);
-        Assert.Equal(count, RendererStyleQueries.GetFontFeatureValues(sheet).ContainsKey("Brand"));
-        Assert.Equal(count, RendererStyleQueries.HasGeneratedPseudoElementRules(sheet, before: true));
-        Assert.Equal(count, RendererStyleQueries.HasGeneratedPseudoElementRules(sheet, before: false));
-    }
+    // The type of the block, the name and the numbers of each value.
+    private static IEnumerable<string> FeatureValuesOf(string css) =>
+        RendererStyleQueries.GetFontFeatureValues(new CssParser().ParseStyleSheet(css))["A"].SelectMany(static type =>
+            type.Value.Select(name => $"{type.Key} {name.Key} {string.Join(' ', name.Value)}"));
 }

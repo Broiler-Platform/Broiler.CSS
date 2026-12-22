@@ -134,20 +134,6 @@ public static class CssomRuleMetadata
         return rule.Prelude.Trim().TrimEnd(';').Trim().Trim('"', '\'');
     }
 
-    /// <summary>
-    /// Whether <paramref name="rule"/> is an <c>@layer</c> block whose prelude is not a valid
-    /// <c>&lt;layer-name&gt;</c>, as in <c>@layer a, b { … }</c>. CSS drops such a block. The parser keeps it,
-    /// so a walk over the rules of a sheet has to skip it, with everything in it.
-    /// </summary>
-    public static bool IsInvalidLayerBlock(CssAtRule rule)
-    {
-        ArgumentNullException.ThrowIfNull(rule);
-        return rule.HasBlock &&
-            rule.Name.Equals("layer", StringComparison.OrdinalIgnoreCase) &&
-            !CssLayerNameMetadata.IsAnonymous(rule.Prelude) &&
-            !CssLayerNameMetadata.IsValidLayerName(rule.Prelude);
-    }
-
     /// <summary>Decomposes an <c>@import</c> prelude into its Cascade 5 parts.</summary>
     public static CssImportMetadata GetImport(CssAtRule rule)
     {

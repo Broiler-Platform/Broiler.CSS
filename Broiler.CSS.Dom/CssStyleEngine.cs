@@ -4,7 +4,6 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
 using System.Threading;
-using Broiler.CSS.Cssom;
 using Broiler.Dom;
 
 namespace Broiler.CSS.Dom;
@@ -932,17 +931,43 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
 
         void Add(string name, string value) =>
             map.Add(name, value == CustomPropertyInvalidMarker ? string.Empty : value);
+    }
 
-        static string? ValueOf(Longhand[] longhands, string name)
-        {
-            foreach (var longhand in longhands)
-            {
-                if (name.Equals(longhand.Name, StringComparison.OrdinalIgnoreCase))
-                    return longhand.Value;
-            }
-
+    /// <summary>
+    /// The value of <paramref name="property"/> in <paramref name="cascade"/>, which is the one of
+    /// <paramref name="element"/>, with its functions substituted. Null if it has none or is invalid then. This
+    /// is for a search that asks elements for a property or two, and does not need their styles.
+    /// </summary>
+    private string? SubstitutedValueOf(DomElement element, CascadedDeclarations cascade, string property)
+    {
+        if (!cascade.Values.TryGetValue(property, out var value))
             return null;
+
+        PendingShorthand? shorthand = null;
+        cascade.Pending?.TryGetValue(property, out shorthand);
+        if (shorthand is null && !ContainsSubstitutionFunction(value))
+            return value;
+
+        // A longhand with a function of its own is like a shorthand that sets nothing but itself.
+        shorthand ??= new PendingShorthand(property, value);
+        var customProperties = GetResolvedCustomProperties(element, CollectCustomPropertyRegistrations());
+        if (SubstituteShorthand(shorthand, customProperties) is not { } substituted)
+            return null;
+
+        return property == shorthand.Property
+            ? substituted
+            : ValueOf(ShorthandLonghands(shorthand.Property, substituted), property);
+    }
+
+    private static string? ValueOf(Longhand[] longhands, string name)
+    {
+        foreach (var longhand in longhands)
+        {
+            if (name.Equals(longhand.Name, StringComparison.OrdinalIgnoreCase))
+                return longhand.Value;
         }
+
+        return null;
     }
 
     /// <summary>
@@ -1262,14 +1287,13 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
     /// inside an <c>@media</c>/<c>@supports</c> block is still found. The nesting does not
     /// gate the definition: Media Queries 5 defines <c>@custom-media</c> only at the top
     /// level, so a nested one is already outside the grammar and treating it as global is
-    /// the same answer as ignoring the group it sits in. Only an <c>@layer</c> block with an
-    /// invalid name is skipped, as CSS drops it with everything in it.
+    /// the same answer as ignoring the group it sits in.
     /// </summary>
     private static void CollectCustomMedia(IReadOnlyList<CssRule> rules, CustomMediaRegistry registry)
     {
         foreach (var rule in rules)
         {
-            if (rule is not CssAtRule atRule || CssomRuleMetadata.IsInvalidLayerBlock(atRule))
+            if (rule is not CssAtRule atRule)
                 continue;
 
             if (atRule.Name.Equals("custom-media", StringComparison.OrdinalIgnoreCase))
@@ -1296,8 +1320,9 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
     }
 
     /// <summary>
-    /// Whether an @media rule applies its contents, for the linear scan. The rule index is built with the
-    /// environment that <see cref="GetOrBuildRuleIndex"/> reads once, under the lock.
+    /// Whether an @media rule applies its contents, for the linear scan and the @property registrations. The
+    /// rule index is built with the environment that <see cref="GetOrBuildRuleIndex"/> reads once, under the
+    /// lock.
     /// </summary>
     private bool MediaApplies(string prelude) =>
         EvaluateMediaQuery(prelude, _environment.ViewportWidth, _environment.ViewportHeight, CurrentCustomMedia());
@@ -1312,6 +1337,21 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
     /// </summary>
     private static bool SupportsApplies(string prelude) =>
         SupportsConditionSyntax.EvaluatesTrue(prelude, IsFeatureQuerySupported);
+
+    /// <summary>
+    /// Whether what is in <paramref name="group"/> can apply to any element: not in an @media or @supports
+    /// group whose condition is false. An @container group applies to some elements and not to others, while
+    /// there is one order of the layers and one set of registered properties for all of them. What it holds
+    /// always counts for these, and so does what is in @scope and @starting-style.
+    /// </summary>
+    internal static bool GroupMayApply(
+        CssAtRule group, Func<string, bool> mediaApplies, Func<string, bool> supportsApplies) =>
+        group.Name.ToLowerInvariant() switch
+        {
+            "media" => mediaApplies(group.Prelude),
+            "supports" => supportsApplies(group.Prelude),
+            _ => true,
+        };
 
     private void CollectFromRules(
         IReadOnlyList<CssRule> rules,

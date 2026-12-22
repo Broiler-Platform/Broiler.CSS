@@ -243,31 +243,43 @@ public sealed class CssomRuleMetadataTests
         var names = CssLayerNameMetadata.ParseStatementLayerNames("reset, base, framework.grid;");
         Assert.Equal(["reset", "base", "framework.grid"], names);
 
-        var withCommentsAndInvalid = CssLayerNameMetadata.ParseStatementLayerNames("reset, /* comment */ base, 1bad, theme;");
-        Assert.Equal(["reset", "base", "theme"], withCommentsAndInvalid);
+        var withComment = CssLayerNameMetadata.ParseStatementLayerNames("reset, /* comment */ base, theme;");
+        Assert.Equal(["reset", "base", "theme"], withComment);
 
         // An escaped quote is part of a name and does not keep the comment after it.
         Assert.Equal(["a\\\"", "b"], CssLayerNameMetadata.ParseStatementLayerNames("a\\\"/* c */, b"));
+
+        // An escaped space at the end of a name is part of it.
+        Assert.Equal([@"a\ ", "b"], CssLayerNameMetadata.ParseStatementLayerNames(@"a\ , b"));
 
         Assert.Empty(CssLayerNameMetadata.ParseStatementLayerNames(null));
         Assert.Empty(CssLayerNameMetadata.ParseStatementLayerNames("  ; "));
     }
 
+    // One malformed name makes the whole statement invalid, as in Chromium 159.
     [Theory]
-    [InlineData("@layer 1x { }", true)]
-    [InlineData("@layer a, b { }", true)]
-    [InlineData("@layer initial { }", true)]
-    [InlineData("@LAYER 1x { }", true)]
-    [InlineData("@layer a.b { }", false)]
-    [InlineData(@"@layer a\ { }", false)]
-    [InlineData("@layer { }", false)]
-    // A statement, which may name several layers, and another rule.
-    [InlineData("@layer a, b;", false)]
-    [InlineData("@layer 1x;", false)]
-    [InlineData("@media 1x { }", false)]
-    public void IsInvalidLayerBlock_Finds_The_Blocks_That_Css_Drops(string css, bool expected)
+    [InlineData("reset, base, 1bad, theme;")]
+    [InlineData("reset, , theme;")]
+    [InlineData("reset, theme,;")]
+    [InlineData(", reset")]
+    [InlineData("reset theme")]
+    [InlineData("reset, framework.")]
+    [InlineData("reset, framework. grid")]
+    [InlineData("reset, \"theme\"")]
+    public void CssLayerNameMetadata_Finds_No_Names_In_A_Malformed_Statement(string prelude)
     {
-        Assert.Equal(expected, CssomRuleMetadata.IsInvalidLayerBlock((CssAtRule)ParseSingleRule(css)));
+        Assert.Empty(CssLayerNameMetadata.ParseStatementLayerNames(prelude));
+    }
+
+    // A reserved name is well-formed, and Chromium 159 takes it for a layer. Only the name itself is left out.
+    [Theory]
+    [InlineData("reset, default, theme;", "reset", "theme")]
+    [InlineData("reset, base.REVERT-LAYER, theme;", "reset", "theme")]
+    [InlineData(@"\69nitial, theme;", "theme")]
+    [InlineData("unset;")]
+    public void CssLayerNameMetadata_Leaves_A_Reserved_Name_Out_Of_A_Statement(string prelude, params string[] expected)
+    {
+        Assert.Equal(expected, CssLayerNameMetadata.ParseStatementLayerNames(prelude));
     }
 
     [Theory]

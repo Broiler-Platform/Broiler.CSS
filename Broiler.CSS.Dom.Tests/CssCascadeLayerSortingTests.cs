@@ -808,23 +808,6 @@ public sealed class CssCascadeLayerSortingTests
         AssertLinkIsGreen($$"""@layer { a { color: green } @layer {{name}} { {{Red}} } }""");
     }
 
-    // The rest of the sheet does not see what the block defines. It does if the name is valid, or left out.
-    [Theory]
-    [InlineData("1x", "2")]
-    [InlineData("a, b", "2")]
-    [InlineData("a", "1")]
-    [InlineData("", "1")]
-    public void Block_With_An_Invalid_Name_Defines_Nothing(string name, string expected)
-    {
-        const string Property = """@property --x { syntax: "*"; inherits: false; initial-value: 1 }""";
-
-        Assert.Equal(expected, OrderOf($$"""@layer {{name}} { {{Property}} } #i { order: var(--x, 2) }"""));
-        Assert.Equal(expected, OrderOf($$"""@layer {{name}} { @media all { {{Property}} } } #i { order: var(--x, 2) }"""));
-        Assert.Equal(expected, OrderOf($$"""@layer m { @layer {{name}} { {{Property}} } } #i { order: var(--x, 2) }"""));
-
-        Assert.Equal(expected, OrderOf($$"""@layer {{name}} { @custom-media --x all; } #i { order: 2 } @media (--x) { #i { order: 1 } }"""));
-    }
-
     [Theory]
     [InlineData("@layer 1x { a { color: red } } @layer l { a { color: green } }")]
     // The layers in the block are not declared: b would come before c.
@@ -915,4 +898,95 @@ public sealed class CssCascadeLayerSortingTests
     {
         public string? LoadStyleSheet(string href, string? referrerUrl = null) => css;
     }
+
+    // ---- 13. Malformed Blocks ----------------------------------------------
+
+    /// <summary>
+    /// A block takes the name of one layer or none. With anything else it is dropped as a whole, as in
+    /// Chromium 159: its rules do not apply, not even in the layer around it, and no layer is declared by it
+    /// or in it. One such block made every style query throw, for every element.
+    /// </summary>
+    [Theory]
+    [InlineData("@layer a, b { #i { order: 1 } }", null)]
+    [InlineData("@layer 1bad { #i { order: 1 } }", null)]
+    [InlineData("@layer b, a { #i { order: 1 } } @layer a { #i { order: 2 } } @layer b { #i { order: 3 } }", "3")]
+    // Chromium takes this name, which CSS Cascade 5 reserves, and the rule outside the layer wins there.
+    [InlineData("@layer initial { #i { order: 1 } } #i { order: 2 }", "2")]
+    [InlineData("@layer a, b { @layer z, y; } @layer y { #i { order: 1 } } @layer z { #i { order: 2 } }", "2")]
+    [InlineData("@layer p { #i { order: 1 } @layer a, b { #i { order: 2 } } }", "1")]
+    [InlineData("@media all { #i { order: 1 } @layer a, b { #i { order: 2 } } }", "1")]
+    [InlineData("#i { order: 1; @layer a, b { order: 2 } }", "1")]
+    public void Malformed_Block_Is_Dropped_As_A_Whole(string css, string? order)
+    {
+        var (_, _, body) = NewDocument();
+        var div = body.OwnerDocument.CreateElement("div");
+        div.Id = "i";
+        body.AppendChild(div);
+
+        Assert.Equal(order, Order(useRuleIndex: true));
+        Assert.Equal(order, Order(useRuleIndex: false));
+
+        string? Order(bool useRuleIndex)
+        {
+            var engine = new CssStyleEngine { UseRuleIndex = useRuleIndex };
+            engine.AddStyleSheet(new CssParser().ParseStyleSheet(css), CssOrigin.Author);
+            return engine.GetCascadedStyle(div).GetValueOrDefault("order");
+        }
+    }
+
+    /// <summary>The parser drops such a block. The cascade skips one in a rule that was not parsed.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Malformed_Block_That_Was_Not_Parsed_Is_Skipped(bool useRuleIndex)
+    {
+        var (_, _, body) = NewDocument();
+        var div = body.OwnerDocument.CreateElement("div");
+        body.AppendChild(div);
+
+        var rules = new CssParser().ParseStyleSheet("div { order: 1 } @layer c { div { order: 2 } }").Rules;
+        var block = new CssAtRule("layer", "a, b", blockText: string.Empty, declarations: null, rules, default);
+        var engine = new CssStyleEngine { UseRuleIndex = useRuleIndex };
+        engine.AddStyleSheet(new CssStyleSheet([block], []), CssOrigin.Author);
+
+        Assert.Empty(engine.GetCascadedStyle(div));
+        Assert.Equal(0, engine.GetLayerOrder().LayerCount);
+    }
+
+    // ---- 14. Statements, and the Order as in Chromium 159 ------------------
+
+    [Theory]
+    // A layer in an anonymous one is not at the top level.
+    [InlineData("@layer { @layer x { #i { order: 1 } } #i { order: 2 } }", "2")]
+    [InlineData("@layer { @layer x { #i { order: 1 } } } @layer y { #i { order: 2 } } @layer x { #i { order: 3 } }", "3")]
+    // A name is the same with an escape and without, and another one in another case.
+    [InlineData(@"@layer \61 { @layer x { #i { order: 1 } } #i { order: 2 } }", "2")]
+    [InlineData(@"@layer \61 { #i { order: 1 } } @layer b { #i { order: 2 } } @layer a { #i { order: 3 } }", "2")]
+    [InlineData("@layer a { #i { order: 1 } } @layer A { #i { order: 2 } } @layer a { #i { order: 3 } }", "2")]
+    // A statement declares nothing in a group that does not apply, or with a malformed name in it.
+    [InlineData("@media print { @layer b, a; } @layer a { #i { order: 1 } } @layer b { #i { order: 2 } }", "2")]
+    [InlineData("@supports (nope: 1) { @layer b, a; } @layer a { #i { order: 1 } } @layer b { #i { order: 2 } }", "2")]
+    [InlineData("@layer b, 1bad, a; @layer a { #i { order: 1 } } @layer b { #i { order: 2 } }", "2")]
+    public void Layers_Have_The_Order_They_Have_In_Chromium(string css, string expected) =>
+        AssertOrder(expected, css);
+
+    // 1 wins if the statement puts b before a, and 2 if it is dropped.
+    [Theory]
+    [InlineData("b, a", "1")]
+    [InlineData("b, , a", "2")]
+    [InlineData("b, a,", "2")]
+    [InlineData("b a", "2")]
+    [InlineData("b, a .x", "2")]
+    // Chromium takes a reserved name for one. Its block is dropped here, but the others keep their places.
+    [InlineData("b, default, a", "1")]
+    [InlineData("b, initial, a", "1")]
+    [InlineData("b, x.revert-layer, a", "1")]
+    // The space is part of this name.
+    [InlineData(@"b, x\ , a", "1")]
+    public void Statement_With_A_Malformed_Name_Is_Dropped_As_A_Whole(string names, string expected) =>
+        AssertOrder(expected, $$"""
+            @layer {{names}};
+            @layer a { #i { order: 1 } }
+            @layer b { #i { order: 2 } }
+            """);
 }

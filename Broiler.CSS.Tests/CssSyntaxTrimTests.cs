@@ -60,7 +60,7 @@ public sealed class CssSyntaxTrimTests
         // A block, a statement, and a statement that the sheet ends in.
         foreach (var end in new[] { "{ }", ";", "" })
         {
-            var sheet = new CssParser().ParseStyleSheet($"@layer {text}{end}");
+            var sheet = new CssParser().ParseStyleSheet($"@media {text}{end}");
             Assert.Equal(expected, Assert.IsType<CssAtRule>(Assert.Single(sheet.Rules)).Prelude);
         }
     }
