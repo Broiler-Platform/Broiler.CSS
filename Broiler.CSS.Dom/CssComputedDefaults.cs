@@ -16,7 +16,9 @@ public static class CssComputedDefaults
     /// <summary>
     /// Initial (default) computed values for the properties Broiler models.
     /// <c>getComputedStyle()</c> returns these when no rule, inline style, or
-    /// inheritance supplies a value.
+    /// inheritance supplies a value. The colors of the borders are an exception:
+    /// they are that of the text, and the ones here are right for a text with its
+    /// initial color.
     /// </summary>
     public static IReadOnlyDictionary<string, string> InitialValues { get; } =
         new ReadOnlyDictionary<string, string>(new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
@@ -36,6 +38,7 @@ public static class CssComputedDefaults
             ["text-shadow"] = "none",
             ["white-space"] = "normal",
             ["cursor"] = "auto",
+            ["pointer-events"] = "auto",
             ["font-style"] = "normal",
             ["font-variant"] = "normal",
             ["font-weight"] = "normal",
@@ -120,6 +123,7 @@ public static class CssComputedDefaults
             "font-weight",
             "letter-spacing",
             "line-height",
+            "pointer-events",
             "text-align",
             "text-align-last",
             "text-indent",

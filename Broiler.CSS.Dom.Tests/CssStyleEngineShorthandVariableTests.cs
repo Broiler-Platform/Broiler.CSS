@@ -318,7 +318,10 @@ public sealed class CssStyleEngineShorthandVariableTests
         Assert.False(declared.ContainsKey("font-size"));
     }
 
-    /// <summary>Asserts <paramref name="expected"/>, both for the computed style and for the renderer's cascade.</summary>
+    /// <summary>
+    /// Asserts <paramref name="expected"/>, both for the computed style and for the renderer's cascade. In that the
+    /// color of a border that has none is <c>currentcolor</c>.
+    /// </summary>
     private static void AssertStyle(string css, string expected)
     {
         var box = Box();
@@ -329,7 +332,7 @@ public sealed class CssStyleEngineShorthandVariableTests
         {
             var (property, value) = (part[..part.IndexOf(':')], part[(part.IndexOf(':') + 2)..]);
             Assert.Equal(value, computed.GetPropertyValue(property));
-            Assert.Equal(value, cascaded.GetValueOrDefault(property, string.Empty));
+            Assert.Equal(value, CssComputedStyle.Resolve(cascaded, property, cascaded.GetValueOrDefault(property, string.Empty)));
         }
     }
 

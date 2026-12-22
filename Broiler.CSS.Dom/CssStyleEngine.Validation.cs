@@ -22,7 +22,7 @@ public sealed partial class CssStyleEngine
     /// their limits, and the flow-relative ones; everything else accepts nearly any
     /// non-empty value, and a custom property an empty one too.
     /// Nothing is valid for <c>-ms-</c>, <c>-moz-</c> and <c>-o-writing-mode</c>, nor
-    /// for <c>all</c> with a prefix, and a <c>{}</c> block
+    /// for <c>all</c> and <c>pointer-events</c> with a prefix, and a <c>{}</c> block
     /// (<see cref="CssParser.HasStrayBlock"/>) only for a custom property. A malformed
     /// <c>var()</c> or <c>env()</c> (<see cref="SubstitutionSyntax"/>) is valid for no
     /// property.
@@ -42,10 +42,12 @@ public sealed partial class CssStyleEngine
         // Chromium ignores these names, whatever they are given. Here they would count for writing-mode, as
         // the cascade and its consumers file each prefixed name under the plain one: pages carry
         // `-ms-writing-mode: tb-rl` for old Internet Explorer next to the standard property. And `-webkit-all`
-        // would count for `all`. Every declaration is asked, and few start like that.
+        // would count for `all`, and `-webkit-pointer-events: none` for everything in the element. Every
+        // declaration is asked, and few start like that.
         if (property.StartsWith('-') && (IsKeyword(property, "-ms-writing-mode") ||
             IsKeyword(property, "-moz-writing-mode") || IsKeyword(property, "-o-writing-mode") ||
-            (property.EndsWith("-all", StringComparison.OrdinalIgnoreCase) && !IsCustomProperty(property))))
+            (!IsCustomProperty(property) && (property.EndsWith("-all", StringComparison.OrdinalIgnoreCase) ||
+                property.EndsWith("-pointer-events", StringComparison.OrdinalIgnoreCase)))))
         {
             return false;
         }
@@ -253,6 +255,11 @@ public sealed partial class CssStyleEngine
                     or "ew-resize" or "ns-resize" or "nesw-resize" or "nwse-resize"
                     or "col-resize" or "row-resize" or "all-scroll" or "zoom-in" or "zoom-out"
                     || v.StartsWith("url(", StringComparison.Ordinal);
+
+            case "pointer-events":
+                return v is "auto" or "none" or "visiblepainted" or "visiblefill"
+                    or "visiblestroke" or "visible" or "painted" or "fill"
+                    or "stroke" or "all" or "bounding-box";
 
             case "list-style-type":
                 return v is "disc" or "circle" or "square" or "decimal"
