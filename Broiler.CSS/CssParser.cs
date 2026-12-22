@@ -227,7 +227,7 @@ public sealed class CssParser
             declarations = ParseDeclarationBlock(blockText, sourceOffset + blockStart);
         else if (name is "keyframes" or "-webkit-keyframes")
             nestedRules = ParseRules(blockText, sourceOffset + blockStart, parentSelector);
-        else if (name is "media" or "supports" or "layer" or "container" or "scope" or "starting-style")
+        else if (IsGroup(name))
             // CSS Nesting §"conditionals": a conditional group nested in a style rule holds what a style
             // rule does, declarations included, and carries the parent selector down for all of it.
             nestedRules = parentSelector is null
@@ -330,8 +330,8 @@ public sealed class CssParser
     // order). <paramref name="parentSelector"/> is the enclosing rule's already-absolute
     // selector, used to desugar each nested selector.
     //
-    // The parent's own declarations are those before its first nested rule, and a group has none. Each
-    // later run of them, and each in a group, becomes a "nested declarations rule"
+    // The parent's own declarations are those before its first nested style rule or group, and a group has
+    // none. Each later run of them, and each in a group, becomes a "nested declarations rule"
     // (§"nested-declarations") in its place among the nested rules. That takes the parent selector as it
     // is: `&` would lose a pseudo-element, and give each selector of a list the weight of the heaviest.
     private (CssDeclarationBlock Declarations, List<CssRule> NestedRules) ParseStyleRuleBlock(
@@ -341,6 +341,9 @@ public sealed class CssParser
         var nestedRules = new List<CssRule>();
         var position = 0;
 
+        // Whether the next declaration is still the parent's own.
+        var isOwn = !isGroup;
+
         // The declarations for the next nested declarations rule, and where they are in the text.
         var run = new List<CssDeclaration>();
         var runStart = 0;
@@ -348,6 +351,7 @@ public sealed class CssParser
 
         void EndRun()
         {
+            isOwn = false;
             if (run.Count == 0)
                 return;
 
@@ -379,7 +383,10 @@ public sealed class CssParser
                         atRule.Range.Length);
                     continue;
                 }
-                EndRun();
+                // Any other at-rule, such as `@layer a;` or @font-face, is not valid here. A browser drops
+                // it, and the declarations around it stay together.
+                if (atRule.HasBlock && IsGroup(atRule.Name))
+                    EndRun();
                 nestedRules.Add(atRule);
                 continue;
             }
@@ -392,7 +399,6 @@ public sealed class CssParser
             {
                 // Past a nested rule or group, declarations have to win over what is in it:
                 // `.btn { & { color: red } color: green }` is green.
-                var isOwn = !isGroup && nestedRules.Count == 0;
                 if (run.Count == 0)
                     runStart = position;
                 runEnd = delimiterIndex < 0 ? text.Length : delimiterIndex;
@@ -448,6 +454,10 @@ public sealed class CssParser
         EndRun();
         return (new CssDeclarationBlock(declarations), nestedRules);
     }
+
+    // The at-rules that hold rules, and in a style rule declarations as well.
+    private static bool IsGroup(string name) =>
+        name is "media" or "supports" or "layer" or "container" or "scope" or "starting-style";
 
     // CSS Nesting Level 1 §"nest-desugaring": rewrites a nested selector list so it is absolute
     // with respect to <paramref name="parentSelector"/>. Each nested complex selector that
