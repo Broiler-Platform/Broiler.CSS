@@ -102,7 +102,9 @@ public sealed class CssStyleEngineInvalidationTests
     {
         var element = NewElement("div");
         Change(element, "text:a");
-        var engine = EngineInUse("div { color: blue; } .a, #a, [data-a], div:empty { color: red; }", element);
+        Change(element, "class=b");
+        var engine = EngineInUse(
+            "div { color: blue; } .a, #a, [data-a], div:empty, div:not([class]), [class*=a-] { color: red; }", element);
         var computed = engine.GetComputedStyle(element);
         var cascaded = engine.GetCascadedStyle(element);
 

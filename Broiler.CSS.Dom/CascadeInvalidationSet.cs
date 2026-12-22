@@ -84,6 +84,7 @@ public sealed class CascadeInvalidationSet
     private readonly HashSet<string> _classNames = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> _ids = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> _pseudoClassNames = new(StringComparer.Ordinal);
+    private readonly HashSet<string> _classAttributeSelectors = new(StringComparer.Ordinal);
 
     private CascadeInvalidationSet(bool conservative) => IsConservative = conservative;
 
@@ -100,7 +101,8 @@ public sealed class CascadeInvalidationSet
     public bool IsConservative { get; }
 
     /// <summary>Distinct attribute names any selector filters on or tests through a pseudo-class, or any <c>attr()</c> reads.</summary>
-    public int AttributeNameCount => _attributeNames.Count;
+    public int AttributeNameCount =>
+        _attributeNames.Count + (_classAttributeSelectors.Count > 0 && !_attributeNames.Contains("class") ? 1 : 0);
 
     /// <summary>Distinct class names any selector names.</summary>
     public int ClassNameCount => _classNames.Count;
@@ -176,9 +178,11 @@ public sealed class CascadeInvalidationSet
     /// point of an invalidation set: <c>el.classList.add("is-open")</c> matters only if some
     /// selector says <c>.is-open</c>. The comparison is over the <em>changed</em> tokens — the
     /// symmetric difference of the two token lists — because reordering and duplication change no
-    /// match. Any <c>[class…]</c> or <c>[id…]</c> selector, or an <c>attr(class)</c>, files the name
-    /// itself and short-circuits all of that: a substring match like <c>[class*="btn"]</c> cannot be
-    /// answered token by token.
+    /// match. An attribute selector on <c>class</c>, <c>[class*="btn"]</c> say, cannot be answered token by
+    /// token, so the matcher is asked what it makes of the whole old and new value. One such selector
+    /// must not make every write count: Bootstrap has <c>a:not([href]):not([class])</c>, which only asks
+    /// whether there is a <c>class</c>. An <c>[id…]</c> selector and an <c>attr(class)</c> do file the name
+    /// itself, and short-circuit all of that.
     /// </para>
     /// <para>
     /// Every other attribute is answered by name alone. Values would need the selector's operator
@@ -200,10 +204,21 @@ public sealed class CascadeInvalidationSet
             return true;
 
         if (attributeName.Equals("class", StringComparison.OrdinalIgnoreCase))
-            return ChangedTokenIsNamed(oldValue, newValue, _classNames);
+            return ChangedTokenIsNamed(oldValue, newValue, _classNames) || AClassSelectorTellsApart(oldValue, newValue);
 
         if (attributeName.Equals("id", StringComparison.OrdinalIgnoreCase))
             return Named(oldValue, _ids) || Named(newValue, _ids);
+
+        return false;
+    }
+
+    private bool AClassSelectorTellsApart(string? oldValue, string? newValue)
+    {
+        foreach (var selector in _classAttributeSelectors)
+        {
+            if (CssSelectorMatcher.ClassSelectorTellsApart(selector, oldValue, newValue))
+                return true;
+        }
 
         return false;
     }
@@ -316,15 +331,19 @@ public sealed class CascadeInvalidationSet
 
                     // `[svg|href]` names an attribute in a namespace, and a namespaced attribute is
                     // not the one a plain `AttributeName` write reports. Give up rather than file
-                    // the wrong name.
-                    if (nameEnd < selector.Length && selector[nameEnd] == '|')
+                    // the wrong name. The `|=` of `[lang|=en]` is an operator.
+                    if (nameEnd + 1 < selector.Length && selector[nameEnd] == '|' && selector[nameEnd + 1] != '=')
                         return false;
-
-                    _attributeNames.Add(selector[(i + 1)..nameEnd]);
 
                     var close = SkipToClose(selector, nameEnd);
                     if (close < 0)
                         return false;
+
+                    var attribute = selector[(i + 1)..nameEnd];
+                    if (attribute.Equals("class", StringComparison.OrdinalIgnoreCase))
+                        _classAttributeSelectors.Add(selector[i..(close + 1)]);
+                    else
+                        _attributeNames.Add(attribute);
                     i = close;
                     break;
                 }

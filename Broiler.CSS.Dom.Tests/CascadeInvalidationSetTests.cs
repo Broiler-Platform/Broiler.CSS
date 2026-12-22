@@ -47,6 +47,17 @@ public class CascadeInvalidationSetTests
         Assert.True(set.AffectsStyle("data-k", "8", "9"));
     }
 
+    // Its `|` does not make it one in a namespace, on which the set would give up.
+    [Fact]
+    public void An_attribute_compared_with_a_dash_match_does()
+    {
+        var set = Set("p[lang|=en]{color:red}");
+
+        Assert.False(set.IsConservative);
+        Assert.True(set.AffectsStyle("lang", "de", "en-US"));
+        Assert.False(set.AffectsStyle("data-probe", null, "1"));
+    }
+
     [Fact]
     public void An_attribute_only_a_declaration_reads_does()
     {
@@ -317,14 +328,51 @@ public class CascadeInvalidationSetTests
         Assert.False(set.AffectsStyle("class", "styled a", "a styled"));
     }
 
-    [Fact]
-    public void An_attribute_selector_on_class_defeats_the_token_test()
+    // `[class*="btn"]` cannot be answered token by token, so it is asked about the whole value: without
+    // that, adding "btn-primary" would look elidable. A null value is an element without the attribute.
+    [Theory]
+    [InlineData("[class*=\"btn\"]", "", "btn-primary", true)]
+    [InlineData("[class*=\"btn\"]", "a btn", "btn-x b", false)]
+    [InlineData("[class*='btn']", "a", null, false)]
+    [InlineData("p[class^=icon-]", "icon-a b", "b icon-a", true)]
+    [InlineData("p[class$=-on]", "is-on", "is-on a", true)]
+    [InlineData("p[class~=a]", "a b", "b", true)]
+    [InlineData("p[class|=en]", "en", "en-US", false)]
+    [InlineData("p[class|=en]", "en", "english", true)]
+    [InlineData("p[class=\"a b\"]", "a b", "b a", true)]
+    [InlineData("p[class=A]", "a", "b", false)]
+    [InlineData("p[CLASS=A i]", "a", "b", true)]
+    // Bootstrap's: whether there is one at all.
+    [InlineData("a:not([href]):not([class])", "a", "b", false)]
+    [InlineData("a:not([href]):not([class])", "a", "", false)]
+    [InlineData("a:not([href]):not([class])", null, "a", true)]
+    [InlineData("a:not([href]):not([class])", "a", null, true)]
+    // One that sees nothing does not hide another that does, nor a class.
+    [InlineData("[class], [class*=b]", "a", "b", true)]
+    [InlineData("[class], .b", "a", "b", true)]
+    public void An_attribute_selector_on_class_is_asked_about_the_whole_value(
+        string selector, string? oldValue, string? newValue, bool affected)
     {
-        // `[class*="btn"]` cannot be answered token by token, so filing the *name* has to
-        // short-circuit the diff. Without this, adding "btn-primary" would look elidable.
-        var set = Set("[class*=\"btn\"]{color:red}");
+        var set = Set(selector + "{color:red}");
 
-        Assert.True(set.AffectsStyle("class", "", "btn-primary"));
+        Assert.Equal(affected, set.AffectsStyle("class", oldValue, newValue));
+        Assert.Equal(affected, set.AffectsStyle("class", newValue, oldValue));
+    }
+
+    [Theory]
+    [InlineData("[class!=a]")]
+    [InlineData("[class=a b]")]
+    public void A_selector_on_class_the_matcher_cannot_read_counts_for_every_write(string selector) =>
+        Assert.True(CssSelectorMatcher.ClassSelectorTellsApart(selector, "c", "d"));
+
+    [Fact]
+    public void An_attr_of_class_reads_the_whole_value()
+    {
+        var set = Set("p::before{content:attr(class)}[class]{color:red}");
+
+        Assert.True(set.AffectsStyle("class", "a", "b"));
+        Assert.Equal(1, set.AttributeNameCount);
+        Assert.Equal(1, Set("[class]{color:red}").AttributeNameCount);
     }
 
     [Fact]
