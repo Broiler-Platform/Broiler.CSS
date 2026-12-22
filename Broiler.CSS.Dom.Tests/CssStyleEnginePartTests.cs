@@ -97,6 +97,8 @@ public sealed class CssStyleEnginePartTests
     [InlineData("x-h::part(A)", "")]
     [InlineData("x-h::part(a):not(:hover)", "b i b2")]
     [InlineData("x-h::part(a):is(:not(:hover))", "b i b2")]
+    [InlineData("x-h::part(a):is(:not(:hover),)", "b i b2")]
+    [InlineData("x-h::part(a):not(:hover,)", "")]
     [InlineData("x-h::part(a):hover", "")]
     [InlineData("x-h::part(a):defined", "b i b2")]
     [InlineData("x-h::part(check):checked", "c")]

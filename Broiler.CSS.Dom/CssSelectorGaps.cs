@@ -19,6 +19,7 @@ public enum CssSelectorGapKind
     /// (<c>:bogus</c>, <c>:matches()</c>, <c>:blank</c>, <c>:-moz-focusring</c>, <c>:-ms-input-placeholder</c>), or one
     /// its argument makes invalid (<c>:host(::before)</c>): it matches nothing. A browser drops the whole
     /// rule; the cascade here drops only the selector it is in, so the rest of a selector list still applies.
+    /// What is nested in the rule applies with that rest, and is dropped if no selector of the list is valid.
     /// </summary>
     Invalid,
 
@@ -151,7 +152,10 @@ public sealed partial class CssSelectorMatcher
         }
     }
 
-    /// <summary>The selectors in the argument of a functional pseudo-class that takes any.</summary>
+    /// <summary>
+    /// The selectors in the argument of a functional pseudo-class that takes any, and what is in the place of one
+    /// that is missing beside a comma.
+    /// </summary>
     private static IEnumerable<string> SelectorArguments(string name, string? argument)
     {
         if (string.IsNullOrWhiteSpace(argument))
@@ -160,11 +164,11 @@ public sealed partial class CssSelectorMatcher
         switch (name)
         {
             case "is" or "where" or "not" or "has" or "-webkit-any" or "host" or "host-context":
-                return SplitList(argument);
+                return SplitList(argument, keepsBlank: true);
             case "nth-child" or "nth-last-child":
             {
                 var of = argument.IndexOf(" of ", StringComparison.OrdinalIgnoreCase);
-                return of >= 0 ? SplitList(argument[(of + 4)..]) : [];
+                return of >= 0 ? SplitList(argument[(of + 4)..], keepsBlank: true) : [];
             }
             default:
                 return [];

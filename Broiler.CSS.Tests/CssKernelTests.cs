@@ -897,6 +897,55 @@ public sealed class CssKernelTests
     }
 
     /// <summary>
+    /// A selector that is missing beside a comma makes the whole list invalid. It was left out, and the rule was for
+    /// what the others match: <c>a, { width: 1px }</c> was for every <c>a</c>.
+    /// </summary>
+    [Theory]
+    [InlineData("a, { width: 1px }")]
+    [InlineData(", a { width: 1px }")]
+    [InlineData("a,, b { width: 1px }")]
+    [InlineData("a,\r\n\t, b { width: 1px }")]
+    [InlineData("a, /* b */ { width: 1px }")]
+    [InlineData("a:is(b, i), { width: 1px }")]
+    [InlineData("a, { width: 1px; b { width: 1px } @media all { width: 1px } }")]
+    public void A_Rule_With_A_Selector_Missing_In_Its_List_Is_Dropped(string faulty)
+    {
+        var source = $"@media all {{ {faulty} b {{ top: 1px }} }} @keyframes k {{ {faulty} to {{ top: 1px }} }} " +
+            $"{faulty} p {{ top: 1px; {faulty} left: 1px; @media all {{ {faulty} right: 1px }} }}";
+        var sheet = new CssParser().ParseStyleSheet(source);
+
+        Assert.Equal(
+            "@media all { b { top: 1px; } } @keyframes k { to { top: 1px; } } " +
+            "p { top: 1px; left: 1px; } @media all { p { right: 1px; } }",
+            OneLine(sheet));
+        Assert.Equal(5, sheet.Diagnostics.Count);
+        Assert.All(sheet.Diagnostics, diagnostic =>
+        {
+            Assert.Equal("CSS1001", diagnostic.Code);
+            Assert.Equal(faulty, source.Substring(diagnostic.Range.Start, diagnostic.Range.Length));
+        });
+    }
+
+    /// <summary>
+    /// A comma in a string or a name separates nothing, an <c>:is()</c> or a <c>:where()</c> does without the entries
+    /// that are not valid, and white space that is none in CSS is a name.
+    /// </summary>
+    [Theory]
+    [InlineData("a, b")]
+    [InlineData("a\\,")]
+    [InlineData("[title=\",\"], a")]
+    [InlineData("a:is(b,), a:where(, b,, i)")]
+    [InlineData("a,\u00a0")]
+    [InlineData("a, \u3000, b")]
+    public void A_List_That_No_Selector_Is_Missing_In_Is_Kept(string selectors)
+    {
+        var sheet = new CssParser().ParseStyleSheet($"{selectors} {{ width: 1px }} p {{ {selectors} {{ width: 1px }} }}");
+
+        Assert.Empty(sheet.Diagnostics);
+        Assert.Equal(3, sheet.Rules.Count);
+    }
+
+    /// <summary>
     /// A <c>)</c> or <c>]</c> that closes nothing makes the selectors or the declaration it is in invalid, and what
     /// comes after that is read as ever, on any level. The brackets were counted, and with one closer too many no
     /// <c>{</c> and no <c>;</c> was found any more. <see cref="CssStrayCloserTests"/> has the details.
@@ -969,6 +1018,7 @@ public sealed class CssKernelTests
     [Theory]
     [InlineData("{ a { width: 1px } }")]
     [InlineData("a) { width: 1px }")]
+    [InlineData("a, { width: 1px }")]
     [InlineData("a; b { width: 1px }")]
     public void A_Rule_That_Is_Dropped_Does_Not_End_The_Imports(string dropped)
     {
@@ -1154,6 +1204,61 @@ public sealed class CssKernelTests
     [InlineData(":is(:bogus(:scope), .a)", false)]
     public void A_Selector_Is_Relative_To_The_Scoping_Root_Unless_It_Names_That(string selector, bool isRelative) =>
         Assert.Equal(isRelative, CssSelectorParser.IsRelativeToScope(selector));
+
+    /// <summary>
+    /// The selector of a nested rule is made an absolute one, which does not tell whether the rule around it was
+    /// valid. So each rule knows that one, as it is written, on either side of a group and of an <c>@scope</c>.
+    /// </summary>
+    [Fact]
+    public void A_Nested_Rule_Knows_The_Rule_Around_It()
+    {
+        var sheet = new CssParser().ParseStyleSheet("""
+            .a/*,*/, :b {
+                .y & { @media all { top: 0; > .z { top: 1px } } left: 0 }
+                @layer l;
+                @scope (.s) { bottom: 0; .t { &-u { .v { } } } }
+                @keyframes k { to { } }
+            }
+            @media all { .w { } }
+            @scope (.x) { > .y { & { } } }
+            .p { @layer q
+            """);
+
+        Assert.Equal(
+            [
+                ".a, :b",
+                ".y :is(.a, :b) < .a, :b",
+                "@media all < .y & < .a, :b",
+                ".y :is(.a, :b) < .y & < .a, :b",
+                ".y :is(.a, :b) > .z < .y & < .a, :b",
+                ".y :is(.a, :b) < .y & < .a, :b",
+                "@layer l < .a, :b",
+                "@scope (:is(.a, :b) .s) < .a, :b",
+                ":where(:scope) < .a, :b",
+                ".t < .a, :b",
+                ":is() < .t < .a, :b",
+                ":is() .v < &-u < .t < .a, :b",
+                "@keyframes k < .a, :b",
+                ":is(.a, :b) to < .a, :b",
+                "@media all",
+                ".w",
+                "@scope (.x)",
+                "> .y",
+                "> .y < > .y",
+                ".p",
+                "@layer q < .p",
+            ],
+            Describe(sheet.Rules));
+
+        static IEnumerable<string> Describe(IEnumerable<CssRule> rules) => rules.SelectMany(static rule =>
+        {
+            var text = rule is CssAtRule group ? $"@{group.Name} {group.Prelude}"
+                : string.Join(", ", ((CssStyleRule)rule).Selectors.Selectors);
+            for (var parent = rule.ParentRule; parent is not null; parent = parent.ParentRule)
+                text += " < " + parent.SelectorText;
+            return Describe((rule as CssAtRule)?.Rules ?? []).Prepend(text);
+        });
+    }
 
     [Fact]
     public void Declarations_After_A_Nested_Rule_Have_A_Source_Range_Of_Their_Own()

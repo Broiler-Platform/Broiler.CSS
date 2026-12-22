@@ -373,8 +373,8 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
     /// unknown name does, or one of Mozilla's or Microsoft's, also in the argument of another:
     /// <c>:not(:bogus)</c> is as invalid as <c>:bogus</c>. No pseudo-class takes a pseudo-element, modeled
     /// here or not. <c>:not()</c>, <c>:has()</c> and the <c>of S</c> of <c>:nth-child()</c> take a list that
-    /// has to be valid as a whole (Selectors 4 §4.3, §4.5), and <c>:not()</c> and <c>:has()</c> need a
-    /// selector in it.
+    /// has to be valid as a whole (Selectors 4 §4.3, §4.5), which one with an empty entry is not, and
+    /// <c>:not()</c> and <c>:has()</c> need a selector in it.
     /// </summary>
     /// <remarks>
     /// <c>:is()</c> and <c>:where()</c> never do: their list is forgiving, so
@@ -400,7 +400,7 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
         foreach (var selector in SelectorArguments(name, argument))
         {
             isEmpty = false;
-            if (!IsValidArgument(selector, depth))
+            if (selector.All(CssSyntax.IsWhitespace) || !IsValidArgument(selector, depth))
                 return true;
         }
 
@@ -424,11 +424,25 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
             ExtractPseudos(part.Compound).Exists(pseudo => MakesSelectorInvalid(pseudo, depth + 1))));
 
     /// <summary>
+    /// Whether one of the selectors in <paramref name="list"/>, that of a style rule as it is written, is valid as
+    /// far as this matcher can tell: no pseudo-class makes it invalid, and it has no <c>&amp;-primary</c>.
+    /// </summary>
+    /// <remarks>
+    /// Pseudo-elements are not judged. Which ones browsers know is not known here, nor what may follow each. So
+    /// <c>a::-moz-focus-inner</c> and <c>a::before:hover</c> count as valid, and in Chromium they are not.
+    /// </remarks>
+    internal static bool HasValidSelector(string list) => SplitList(list).Any(static selector =>
+        !Array.Exists(SplitParts(selector), static part => part.Parsed.IsInvalid) &&
+        // A compound is only read up to its pseudo-element. The name of that has two colons before it.
+        !ExtractPseudos(selector).Exists(pseudo =>
+            (pseudo.Start == 0 || selector[pseudo.Start - 1] != ':') && MakesSelectorInvalid(pseudo, depth: 0)));
+
+    /// <summary>
     /// Whether <paramref name="argument"/> is one compound selector and valid as an argument, which is what
     /// <c>:host()</c>, <c>:host-context()</c> and <c>::slotted()</c> take: no list and no combinator.
     /// </summary>
     private static bool IsCompoundSelector(string argument, int depth) =>
-        SplitList(argument).Take(2).Count() == 1 &&
+        SplitList(argument, keepsBlank: true).Take(2).Count() == 1 &&
         SplitParts(CssSyntax.TrimPreservingEscapes(argument)) is [{ Combinator: '\0' }] &&
         IsValidArgument(argument, depth);
 
@@ -1464,7 +1478,8 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
         return result.ToString();
     }
 
-    private static IEnumerable<string> SplitList(string source)
+    /// <param name="keepsBlank">Whether an entry of white space or nothing is given as it is, or left out.</param>
+    private static IEnumerable<string> SplitList(string source, bool keepsBlank = false)
     {
         var start = 0;
         var parentheses = 0;
@@ -1489,11 +1504,13 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
             {
                 var item = CssSyntax.TrimPreservingEscapes(source[start..index]);
                 if (item.Length > 0) yield return item;
+                else if (keepsBlank) yield return source[start..index];
                 start = index + 1;
             }
         }
         var tail = CssSyntax.TrimPreservingEscapes(source[start..]);
         if (tail.Length > 0) yield return tail;
+        else if (keepsBlank) yield return source[start..];
     }
 
     private static void SplitNthArgument(string source, out string nth, out string? selector)

@@ -1010,6 +1010,8 @@ public sealed class CssStyleEngineContainerQueryTests
     [InlineData(@"md\:card")]
     // Escaped white space is part of the word, so these are no keywords.
     [InlineData(@"\ none")]
+    [InlineData(@"\ default")]
+    [InlineData(@"\ initial")]
     [InlineData(@"\ revert-rule")]
     [InlineData(@"\ and")]
     [InlineData(@"\ or")]
@@ -1676,8 +1678,8 @@ public sealed class CssStyleEngineContainerQueryTests
                 engine.GetCascadedDeclaredValues(element).GetValueOrDefault("color"));
         }
 
-        // The root, and the container that each level but the last has the next one in.
-        Assert.Equal(20, engine.WritingModeResolutionCount);
+        // The root and the 60 containers.
+        Assert.Equal(61, engine.FlowResolutionCount);
     }
 
     // The size on the inline axis needs layout, as a width does in a horizontal writing mode.
@@ -1794,6 +1796,8 @@ public sealed class CssStyleEngineContainerQueryTests
     [InlineData("", "logical: 100px; physical: unset;", null)]
     [InlineData("", "physical: 300px; logical: 100;", 300)]
     [InlineData("", "physical: 300px; logical: bogus;", 300)]
+    [InlineData("", "logical: 100px; physical: bogus;", 100)]
+    [InlineData("", "physical: 300px; physical: 100% - 10px;", 300)]
     // A variable has won by the time that it turns out to be invalid.
     [InlineData("", "--w: 100px; physical: 300px; logical: var(--w);", 100)]
     [InlineData("", "--w: 100px; logical: var(--w); physical: 300px;", 300)]
@@ -1876,25 +1880,26 @@ public sealed class CssStyleEngineContainerQueryTests
         }
     }
 
-    // What the container has declared does not say yet which axis a logical size is on, and to find out can
-    // take a walk up to the root. A query whose answer is the same either way does without. The container has
-    // one ancestor here.
+    // Which axis a logical size is on is up to the writing mode, and to find that can take a walk up to the
+    // root. The cascade of a container that declares one has done so. For any other, a query whose answer is
+    // the same either way does without. The container itself is asked, and here it has one ancestor.
     [Theory]
     [InlineData("width: 300px; height: 200px;", "(width = 300px)", 0)]
     [InlineData("width: 300px; height: 200px;", "((width = 300px) and (height = 200px))", 0)]
-    [InlineData("inline-size: 300px; block-size: 200px;", "((inline-size = 300px) and (block-size = 200px))", 0)]
-    [InlineData("inline-size: 100px; block-size: 200px; width: 300px;", "(width = 300px)", 0)]
+    [InlineData("width: 300px; height: 300px;", "((inline-size = 300px) and (block-size = 300px))", 0)]
+    [InlineData("width: 300px; height: 200px;", "(inline-size = 300px)", 2)]
+    [InlineData("inline-size: 300px; block-size: 200px;", "((inline-size = 300px) and (block-size = 200px))", 2)]
+    [InlineData("inline-size: 100px; block-size: 200px; width: 300px;", "(width = 300px)", 1)]
     [InlineData("inline-size: 300px;", "(width = 300px)", 1)]
     [InlineData("width: 100px; inline-size: 300px;", "(width = 300px)", 1)]
     [InlineData("width: 300px; block-size: 200px;", "(height = 200px)", 1)]
-    [InlineData("width: 300px; height: 200px;", "(inline-size = 300px)", 1)]
     public void The_Writing_Mode_Is_Looked_For_Only_Where_A_Size_Is_Up_To_It(string sizes, string query, int expected)
     {
         var (engine, target) = BuildStyleScoped(
             $"@container {query} {{ div {{ color: rgb(1, 2, 3); }} }}", "container-type: size; " + sizes);
 
         Assert.Equal("rgb(1, 2, 3)", engine.GetCascadedDeclaredValues(target).GetValueOrDefault("color"));
-        Assert.Equal(expected, engine.WritingModeResolutionCount);
+        Assert.Equal(expected, engine.FlowResolutionCount);
     }
 
     [Fact]

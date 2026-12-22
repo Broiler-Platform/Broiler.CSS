@@ -25,10 +25,14 @@ public sealed class CssParser
     // What a block is nested in. Parent is the selector of the nearest style rule: what `&` stands for, and
     // what the selectors in the block are relative to. It is null at the top level and directly in an
     // @scope, where selectors stay as they are written. That those of an @scope are relative to its scoping
-    // root is left to the cascade, and so it goes for a Parent in one.
-    private readonly record struct Nesting(string? Parent, bool InStyleRule, bool InScope)
+    // root is left to the cascade, and so it goes for a Parent in one. ParentRule is what the rules in the block
+    // are told of that style rule. An @scope in between does not change it.
+    private readonly record struct Nesting(string? Parent, CssParentRule? ParentRule, bool InScope)
     {
-        public Nesting InRule(string selector) => this with { Parent = selector, InStyleRule = true };
+        public bool InStyleRule => ParentRule is not null;
+
+        public Nesting InRule(string selector, string selectorAsWritten) =>
+            this with { Parent = selector, ParentRule = new CssParentRule(selectorAsWritten, ParentRule) };
 
         public Nesting InScopeBody() => this with { Parent = null, InScope = true };
     }
@@ -182,12 +186,8 @@ public sealed class CssParser
                 continue;
             }
 
-            // The whole list of selectors is invalid. The matcher does not know that: it skips what it does not
-            // model, and `a), b` would be for every a and every b. In the list of an :is() or a :where() only the
-            // selector with the stray closer is invalid, which is not told apart here.
-            if (CssSyntax.HasStrayCloser(prelude))
+            if (IsDroppedForItsList(prelude, selectors, sourceOffset + ruleStart, ruleEnd - ruleStart))
             {
-                ReportStrayCloser(sourceOffset + ruleStart, ruleEnd - ruleStart);
                 position = ruleEnd;
                 continue;
             }
@@ -197,11 +197,11 @@ public sealed class CssParser
 
             var blockStart = Index + 1;
             var (declarations, nestedRules) = ParseStyleRuleBlock(
-                text[blockStart..close], sourceOffset + blockStart, nesting.InRule(effectiveSelector));
+                text[blockStart..close], sourceOffset + blockStart, nesting.InRule(effectiveSelector, selectorText));
             rules.Add(new CssStyleRule(
                 selectors,
                 declarations,
-                new CssSourceRange(sourceOffset + ruleStart, ruleEnd - ruleStart)));
+                new CssSourceRange(sourceOffset + ruleStart, ruleEnd - ruleStart)) { ParentRule = nesting.ParentRule });
             // CSS Nesting §: nested rules desugar to independent flattened rules placed
             // immediately after their parent, so the cascade's document-order tie-break keeps
             // a nested declaration winning over an equally-specific one in front of it in the
@@ -252,7 +252,7 @@ public sealed class CssParser
                 null,
                 null,
                 null,
-                new CssSourceRange(sourceOffset + start, text.Length - start));
+                new CssSourceRange(sourceOffset + start, text.Length - start)) { ParentRule = nesting.ParentRule };
         }
 
         var preludeText = CssSyntax.TrimPreservingEscapes(CssSyntax.RemoveComments(text[position..delimiter.Index]));
@@ -265,7 +265,7 @@ public sealed class CssParser
                 null,
                 null,
                 null,
-                new CssSourceRange(sourceOffset + start, position - start));
+                new CssSourceRange(sourceOffset + start, position - start)) { ParentRule = nesting.ParentRule };
         }
 
         var close = FindClosingBrace(text, delimiter.Index);
@@ -307,7 +307,7 @@ public sealed class CssParser
             // An @scope around it changes nothing (CSS Cascade 6 §"scope-scope"). In a style rule it is not
             // valid, and with selectors that are relative to one it has no keyframes.
             nestedRules = ParseRules(blockText, sourceOffset + blockStart,
-                nesting.InStyleRule ? nesting.InRule(nesting.Parent ?? ScopingRoot) : default);
+                nesting.InStyleRule ? nesting with { Parent = nesting.Parent ?? ScopingRoot } : default);
         else if (name is "scope")
         {
             // CSS Cascade 6 §"scoped-declarations": the body of an @scope holds what that of a style rule
@@ -330,7 +330,7 @@ public sealed class CssParser
             blockText,
             declarations,
             nestedRules,
-            new CssSourceRange(sourceOffset + start, position - start));
+            new CssSourceRange(sourceOffset + start, position - start)) { ParentRule = nesting.ParentRule };
     }
 
     private CssDeclarationBlock ParseDeclarationBlock(string text, int sourceOffset)
@@ -464,7 +464,10 @@ public sealed class CssParser
             nestedRules.Add(new CssStyleRule(
                 CssSelectorParser.Parse(nesting.Parent ?? ScopingRoot),
                 new CssDeclarationBlock(run),
-                new CssSourceRange(sourceOffset + runStart, text.AsSpan(runStart, runEnd - runStart).TrimEnd().Length)));
+                new CssSourceRange(sourceOffset + runStart, text.AsSpan(runStart, runEnd - runStart).TrimEnd().Length))
+            {
+                ParentRule = nesting.ParentRule,
+            });
             run.Clear();
         }
 
@@ -548,22 +551,21 @@ public sealed class CssParser
                 continue;
             }
 
-            if (CssSyntax.HasStrayCloser(rawPrelude))
+            if (IsDroppedForItsList(rawPrelude, selectors, sourceOffset + ruleStart, ruleEnd - ruleStart))
             {
-                ReportStrayCloser(sourceOffset + ruleStart, ruleEnd - ruleStart);
                 position = ruleEnd;
                 continue;
             }
 
             var blockStart = delimiterIndex + 1;
             var (childDeclarations, childNested) = ParseStyleRuleBlock(
-                text[blockStart..close], sourceOffset + blockStart, nesting.InRule(nestedSelector));
+                text[blockStart..close], sourceOffset + blockStart, nesting.InRule(nestedSelector, prelude));
 
             EndRun();
             nestedRules.Add(new CssStyleRule(
                 selectors,
                 childDeclarations,
-                new CssSourceRange(sourceOffset + ruleStart, ruleEnd - ruleStart)));
+                new CssSourceRange(sourceOffset + ruleStart, ruleEnd - ruleStart)) { ParentRule = nesting.ParentRule });
             nestedRules.AddRange(childNested);
             position = ruleEnd;
         }
@@ -1021,6 +1023,39 @@ public sealed class CssParser
         var length = rest.StartsWith("<!--") ? 4 : rest.StartsWith("-->") ? 3 : 0;
         position += length;
         return length > 0;
+    }
+
+    // Whether a style rule is dropped because its list of selectors is invalid as a whole, and reports it then.
+    // Nothing would notice later on. The matcher skips what it does not model, and `a), b` would be for every a
+    // and every b. An empty entry, such as the one behind the comma of `a, { … }`, is left out of the list, and
+    // the rule would be for every a. Only the white space of CSS is nothing: a no-break space is the name of an
+    // element, if one that no page has.
+    //
+    // In the list of an :is() or a :where() only the entry is invalid. A stray closer there is not told apart.
+    private bool IsDroppedForItsList(string prelude, CssSelectorList selectors, int start, int length)
+    {
+        if (CssSyntax.HasStrayCloser(prelude))
+        {
+            ReportStrayCloser(start, length);
+            return true;
+        }
+
+        // One selector more than commas leaves no entry to be empty. Nearly every list is like that, and need not
+        // be split again.
+        if (prelude.AsSpan().Count(',') < selectors.Selectors.Count ||
+            !CssSyntax.SplitTopLevel(CssSyntax.RemoveComments(prelude), ',')
+                .Any(static entry => entry.All(CssSyntax.IsWhitespace)))
+        {
+            return false;
+        }
+
+        AddDiagnostic(
+            "CSS1001",
+            "Rule with an empty entry in its list of selectors was ignored.",
+            CssDiagnosticSeverity.Error,
+            start,
+            length);
+        return true;
     }
 
     // For a rule that is dropped because a closer in its prelude closes nothing.

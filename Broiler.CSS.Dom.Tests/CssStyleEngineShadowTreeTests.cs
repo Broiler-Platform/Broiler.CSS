@@ -142,6 +142,7 @@ public sealed class CssStyleEngineShadowTreeTests
     [InlineData("::slotted()")]
     [InlineData("::slotted(p, b)")]
     [InlineData("::slotted(p,b)")]
+    [InlineData("::slotted(p,)")]
     [InlineData("::slotted(x-tabs p)")]
     [InlineData("::slotted(> p)")]
     [InlineData("::slotted(p::before)")]
@@ -189,6 +190,7 @@ public sealed class CssStyleEngineShadowTreeTests
     [InlineData(":host(.dark .wide)", "")]
     [InlineData(":host(.wide, .narrow)", "")]
     [InlineData(":host(.wide,.big)", "")]
+    [InlineData(":host(.wide,)", "")]
     [InlineData(":host()", "")]
     [InlineData(":host-context(.dark)", "host")]
     [InlineData(":host-context(.wide)", "host")]
@@ -615,6 +617,9 @@ public sealed class CssStyleEngineShadowTreeTests
     [InlineData("in slotted", "color", "green", "p { container-type: inherit; width: 9px } @container (width: 9px) { i { color: green } }", "slot { container-type: inline-size; width: 8px }")]
     [InlineData("in inner", "color", "green", "x-host { container-name: a; --x: 2 }", "b { container-name: inherit; --x: 1 } @container a style(--x: 1) { s { color: green } }")]
     [InlineData("in inner", "color", "green", "x-host { container-type: inline-size; width: 8px }", "b { container-type: inherit; width: 9px } @container (width: 9px) { s { color: green } }")]
+    [InlineData("slotted", "margin-right", "3px", "p { margin-inline-start: 3px }", "div { direction: rtl }")]
+    [InlineData("slotted", "margin-left", "3px", "x-host { direction: rtl } p { margin-inline-start: 3px }", "slot { direction: ltr }")]
+    [InlineData("in inner", "margin-top", "3px", "x-host { writing-mode: vertical-rl }", "s { margin-inline-start: 3px }")]
     public void What_Is_Inherited_Comes_Through_The_Slot(string name, string property, string value, string pageCss, string componentCss)
     {
         var page = new Page();
