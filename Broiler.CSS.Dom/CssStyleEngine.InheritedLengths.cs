@@ -13,7 +13,7 @@ public sealed partial class CssStyleEngine
 {
     /// <summary>The inherited properties that have lengths.</summary>
     private static readonly string[] PropertiesWithInheritedLengths =
-        ["line-height", "text-indent", "letter-spacing", "word-spacing", "text-shadow"];
+        ["line-height", "text-indent", "letter-spacing", "word-spacing", "text-shadow", "border-spacing"];
 
     [GeneratedRegex(@"(?<![\w.%-])(?<number>[+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?)(?<unit>em|%)(?![\w%-])",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]

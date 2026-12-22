@@ -165,6 +165,9 @@ public sealed class CssStyleEngineShorthandVariableTests
     [InlineData("--v: repeat-x no-repeat; background: var(--v)")]
     [InlineData("--v: content-box content-box content-box; background: var(--v)")]
     [InlineData("--v: main / bogus; container: var(--v)")]
+    [InlineData("--v: square circle; list-style: var(--v)")]
+    [InlineData("--v: none; list-style: var(--v) none square")]
+    [InlineData("--v: 1px; list-style: var(--v)")]
     public void A_Variable_That_Does_Not_Fit_Unsets_The_Longhands(string declarations)
     {
         var shorthand = declarations.Split(';')[^1].Split(':')[0].Trim();
@@ -176,7 +179,7 @@ public sealed class CssStyleEngineShorthandVariableTests
     // Every longhand is declared before. An invalid shorthand has won over that all the same.
     private const string Earlier =
         "margin: 9px; padding: 9px; inset: 9px; border: 9px dotted blue; outline: 9px dotted blue; font: 9px Nine; " +
-        "background: url(9.png) 9px 9px / 9px round fixed content-box blue; container: nine / size; " +
+        "background: url(9.png) 9px 9px / 9px round fixed content-box blue; container: nine / size; list-style: url(9.png) inside nine; " +
         "scroll-margin-block: 9px; scroll-margin-inline: 9px; scroll-padding-block: 9px; scroll-padding-inline: 9px;";
 
     // A unit or a function that the engine does not know may fit, and the other parts are not lost for it.
@@ -231,6 +234,8 @@ public sealed class CssStyleEngineShorthandVariableTests
     [InlineData("font", "italic|small-caps|300|1.5em|/|normal|\"A B\",|Open|Sans,|serif")]
     [InlineData("background", "url(a.png)|1px|2%|/|auto|3px|repeat-x|local|padding-box|border-box,|linear-gradient(red, blue),|center|red")]
     [InlineData("container", "side|main|/|inline-size")]
+    [InlineData("list-style", "none|inside|url(a.png)")]
+    [InlineData("list-style", "outside|\"a  b\"")]
     [InlineData("margin-block", "1px|auto")]
     [InlineData("margin-inline", "-1px|2%")]
     [InlineData("padding-block", "1px|2%")]

@@ -61,6 +61,15 @@ public sealed class CssStyleEngineShorthandTests
     // Outline leaves out what the value does.
     [InlineData("outline: solid", "outline-style: solid")]
     [InlineData("outline: red 1px auto", "outline-width: 1px; outline-style: auto; outline-color: red")]
+    // List-style sets all three. White space in a string, or in the name of a font, does not end it.
+    [InlineData("list-style: Inside square", "list-style-type: square; list-style-position: inside; list-style-image: none")]
+    [InlineData("list-style: none", "list-style-type: none; list-style-position: outside; list-style-image: none")]
+    [InlineData("list-style: url(a.png)", "list-style-type: disc; list-style-position: outside; list-style-image: url(a.png)")]
+    [InlineData("list-style: '- a  b' inside", "list-style-type: '- a  b'; list-style-position: inside; list-style-image: none")]
+    [InlineData("list-style: \"a \\\" b\" none", "list-style-type: \"a \\\" b\"; list-style-position: outside; list-style-image: none")]
+    [InlineData("list-style: square 5px", "")]
+    [InlineData("font: 12px 'A  /  B', serif",
+        "font-style: normal; font-variant: normal; font-weight: normal; font-size: 12px; line-height: normal; font-family: 'A  /  B', serif")]
     // Container has the name before the slash and the type behind it, which is reset if there is none.
     [InlineData("container: main", "container-name: main; container-type: normal")]
     [InlineData("container: none", "container-name: none; container-type: normal")]
@@ -76,6 +85,7 @@ public sealed class CssStyleEngineShorthandTests
     // An empty value stands for nothing.
     [InlineData("inset: ", "")]
     [InlineData("margin-block: ", "")]
+    [InlineData("list-style: ", "")]
     [InlineData("container: ", "")]
     [InlineData("container: / size", "")]
     [InlineData("container: main /", "")]
@@ -118,6 +128,7 @@ public sealed class CssStyleEngineShorthandTests
         "border-block-start-width: unset; border-block-start-style: unset; border-block-start-color: unset")]
     [InlineData("outline: REVERT-LAYER", "outline-width: revert-layer; outline-style: revert-layer; outline-color: revert-layer")]
     [InlineData("container: Inherit", "container-name: inherit; container-type: inherit")]
+    [InlineData("list-style: Inherit", "list-style-type: inherit; list-style-position: inherit; list-style-image: inherit")]
     [InlineData("background: inherit; background-clip: content-box",
         "background-color: inherit; background-image: inherit; background-repeat: inherit; background-attachment: inherit; " +
         "background-position: inherit; background-size: inherit; background-origin: inherit")]
@@ -138,6 +149,7 @@ public sealed class CssStyleEngineShorthandTests
         "border-block-start-width: 3px; border-block-end-width: 3px; border-block-end-style: solid; border-block-end-color: red")]
     [InlineData("outline: 1px solid; outline-width: 9px", "outline-style: solid")]
     [InlineData("container: main; container-type: size", "container-name: main")]
+    [InlineData("list-style: square inside; list-style-type: none", "list-style-position: inside; list-style-image: none")]
     [InlineData("container: main / size; container-name: side", "container-type: size")]
     [InlineData("font: italic 12px/2 serif; font-size: 9px; font-family: Ahem",
         "font-style: italic; font-variant: normal; font-weight: normal; line-height: 2")]
