@@ -358,8 +358,8 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
     /// </remarks>
     private static bool IsValidArgument(string selector, int depth) =>
         PseudoElementStart(selector) < 0 &&
-        (depth >= 32 || !SplitParts(selector).Any(part => ExtractPseudos(part.Compound).Exists(pseudo =>
-            IsOneColonPseudoElement(pseudo) || MakesSelectorInvalid(pseudo, depth + 1))));
+        (depth >= 32 || !SplitParts(selector).Any(part =>
+            ExtractPseudos(part.Compound).Exists(pseudo => MakesSelectorInvalid(pseudo, depth + 1))));
 
     /// <summary>
     /// The list <c>:is()</c> and <c>:where()</c> match against: <paramref name="list"/> without the
@@ -374,15 +374,6 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
     }
 
     private static bool TakesForgivingList(string name) => name is "is" or "where" or "-webkit-any";
-
-    /// <summary>
-    /// Whether <paramref name="pseudo"/> is one of the four pseudo-elements that may be written with one
-    /// colon. Selectors 4 never reads one as a pseudo-class. The matcher does where it ends the compound,
-    /// so that <c>div:before</c> reaches the div as <c>div::before</c> does.
-    /// </summary>
-    private static bool IsOneColonPseudoElement(Pseudo pseudo) =>
-        pseudo.Argument is null &&
-        pseudo.Name.ToLowerInvariant() is "before" or "after" or "first-line" or "first-letter";
 
     /// <summary>Whether every one of <paramref name="classes"/> is a token of <paramref name="classAttribute"/>.</summary>
     private static bool HasClasses(string? classAttribute, string[] classes)
@@ -1352,29 +1343,32 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
     
     private static string StripPseudoElement(string source)
     {
-        var index = PseudoElementStart(source);
+        var index = PseudoElementStart(source, withOneColon: false);
         return index >= 0 ? source[..index] : source;
     }
 
     /// <summary>
-    /// The offset of the first <c>::</c> of <paramref name="source"/> outside parentheses, brackets and
-    /// strings, or <c>-1</c> when there is none.
+    /// The offset of the first pseudo-element of <paramref name="source"/> outside parentheses, brackets
+    /// and strings, or <c>-1</c> when there is none.
     /// </summary>
-    /// <param name="last">
-    /// Whether to answer the last one instead, which differs for a selector that names two pseudo-elements,
-    /// such as <c>::slotted(p)::before</c>.
+    /// <param name="withOneColon">
+    /// Whether <c>:before</c>, <c>:after</c>, <c>:first-line</c> and <c>:first-letter</c> count too, as in
+    /// Selectors 4. A compound is not cut there: left in, they match every element as a pseudo-class would,
+    /// and what follows them still counts.
     /// </param>
     /// <remarks>
     /// One inside them belongs to an argument or a value. Cut at it, <c>a:not(::after)</c> was the unclosed
     /// <c>a:not(</c>, <c>a:not(b::after)</c> was <c>a:not(b</c>, and <c>[title="::"]</c> was half a selector.
     /// </remarks>
-    internal static int PseudoElementStart(string source, bool last = false)
+    internal static int PseudoElementStart(string source, bool withOneColon = true)
     {
         // The cascade asks this for every element, and hardly any selector has one.
-        if (!source.Contains("::", StringComparison.Ordinal))
+        var colon = source.IndexOf(':');
+        while (colon >= 0 && !StartsPseudoElement(source, colon, withOneColon))
+            colon = source.IndexOf(':', colon + 1);
+        if (colon < 0)
             return -1;
 
-        var found = -1;
         var parentheses = 0;
         var brackets = 0;
         char quote = '\0';
@@ -1393,15 +1387,32 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
             else if (character == ')') parentheses--;
             else if (character == '[') brackets++;
             else if (character == ']') brackets--;
-            else if (character == ':' && parentheses <= 0 && brackets <= 0 &&
-                     index + 1 < source.Length && source[index + 1] == ':')
-            {
-                found = index;
-                if (!last) break;
-            }
+            else if (character == ':' && parentheses <= 0 && brackets <= 0 && StartsPseudoElement(source, index, withOneColon))
+                return index;
         }
-        return found;
+        return -1;
     }
+
+    /// <summary>Whether the colon at <paramref name="colon"/> starts a pseudo-element, be it in an argument or a value.</summary>
+    private static bool StartsPseudoElement(string source, int colon, bool withOneColon)
+    {
+        var first = colon + 1 < source.Length ? source[colon + 1] : '\0';
+        if (first == ':')
+            return true;
+        // Most pseudo-classes start with another letter, and need not be read any further.
+        if (!withOneColon || char.ToLowerInvariant(first) is not ('b' or 'a' or 'f' or '\\'))
+            return false;
+
+        var name = source.AsSpan(colon + 1, ScanPseudoName(source, colon + 1) - colon - 1);
+        return MayHaveOneColon(name.Contains('\\') ? Unescape(name.ToString()) : name);
+    }
+
+    /// <summary>Whether <paramref name="name"/> is one of the four pseudo-elements that one colon may start.</summary>
+    private static bool MayHaveOneColon(ReadOnlySpan<char> name) =>
+        name.Equals("before", StringComparison.OrdinalIgnoreCase) ||
+        name.Equals("after", StringComparison.OrdinalIgnoreCase) ||
+        name.Equals("first-line", StringComparison.OrdinalIgnoreCase) ||
+        name.Equals("first-letter", StringComparison.OrdinalIgnoreCase);
     
     private static string NormalizeImpliedDescendantStar(string selector)
     {

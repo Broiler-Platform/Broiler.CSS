@@ -55,6 +55,7 @@ public sealed class CssSelectorMatcherPseudoElementTests
     [InlineData("a:nth-child(1 of a, :before)")]
     [InlineData("a:nth-of-type(n::before)")]
     [InlineData(":host(::before)")]
+    [InlineData(":host(b:after)")]
     [InlineData("a:-moz-whatever(b::before)")]
     [InlineData("a:not(:host(::before))")]
     [InlineData(@"a:n\ot(::before)")]
@@ -80,6 +81,7 @@ public sealed class CssSelectorMatcherPseudoElementTests
     [InlineData("a:not(:is(::before))")]
     [InlineData("a:is(:before, a)")]
     [InlineData("a:not(:is(:before))")]
+    [InlineData(@"a:not(:is(:\62 efore))")]
     public void Is_And_Where_Answer_From_The_Arguments_That_Are_Left(string selector)
     {
         Assert.True(new CssSelectorMatcher().TryMatch(CreateLink(), selector, out var matches));
@@ -158,7 +160,8 @@ public sealed class CssSelectorMatcherPseudoElementTests
 
     /// <summary>
     /// The one-colon spelling is dropped only in an argument. Where it ends the compound it still reaches
-    /// the originating element, and still has no strict answer.
+    /// the originating element, and still has no strict answer. Unlike a <c>::</c> it does not end the
+    /// compound by itself, so what follows it is not lost.
     /// </summary>
     [Theory]
     [InlineData("a:before")]
@@ -170,6 +173,7 @@ public sealed class CssSelectorMatcherPseudoElementTests
 
         Assert.True(matcher.Matches(link, selector));
         Assert.False(matcher.TryMatch(link, selector, out _));
+        Assert.False(matcher.Matches(link, selector + ".missing"));
     }
 
     /// <summary>

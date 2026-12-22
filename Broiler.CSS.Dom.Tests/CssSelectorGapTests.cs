@@ -33,6 +33,8 @@ public sealed class CssSelectorGapTests
     [InlineData("input:-webkit-autofill", "Guessed :-webkit-autofill")]
     [InlineData("input:read-only", "Guessed :read-only")]
     [InlineData(":host(.dark) p", "Guessed :host(.dark)")]
+    [InlineData(":host(::before)", "Invalid :host(::before)")]
+    [InlineData(":host(:before)", "Invalid :host(:before)")]
     [InlineData("p:bogus", "Invalid :bogus")]
     [InlineData(":matches(h1, h2)", "Invalid :matches(h1, h2)")]
     [InlineData("a:hover", "Interactive :hover")]
@@ -44,6 +46,10 @@ public sealed class CssSelectorGapTests
     [InlineData("::-webkit-scrollbar-thumb", "UnstyledPseudoElement ::-webkit-scrollbar-thumb")]
     [InlineData("p::before:hover", "UnstyledPseudoElement ::before:hover")]
     [InlineData("p::before:not([title=\"::x\"])", "UnstyledPseudoElement ::before:not([title=\"::x\"])")]
+    [InlineData("::part(label)::before", "UnstyledPseudoElement ::part(label)::before")]
+    [InlineData("::part(label)::placeholder", "UnstyledPseudoElement ::part(label)::placeholder")]
+    [InlineData("li:before::marker", "UnstyledPseudoElement :before::marker")]
+    [InlineData("p:before b", "UnstyledPseudoElement :before b")]
     [InlineData(":is(.btn, .btn::before).x", "UnstyledPseudoElement ::before")]
     [InlineData(":is(.btn, .btn:Before).x", "UnstyledPseudoElement :Before")]
     [InlineData("a:not(:after):after", "UnstyledPseudoElement :after")]
@@ -58,11 +64,6 @@ public sealed class CssSelectorGapTests
     [InlineData("a:has(::before)")]
     public void A_Pseudo_Element_In_An_Argument_Is_Unstyled(string selector) =>
         Assert.Equal(CssSelectorGapKind.UnstyledPseudoElement, Assert.Single(CssSelectorMatcher.DescribeGaps(selector)).Kind);
-
-    /// <summary>The cascade takes a selector that names two pseudo-elements for a rule for the last.</summary>
-    [Fact]
-    public void Of_Two_Pseudo_Elements_The_Last_Is_Judged() =>
-        Assert.Contains("UnstyledPseudoElement ::placeholder", Gaps("::part(label)::placeholder"));
 
     /// <summary>The escaped colon ends an id, so what follows is one colon and a pseudo-class.</summary>
     [Fact]
