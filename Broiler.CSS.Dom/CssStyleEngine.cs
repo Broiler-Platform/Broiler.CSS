@@ -99,6 +99,8 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
     // the memo each would look for it up to the nearest ancestor that declares one. Same lifecycle and
     // generation guard as the others.
     private readonly ConcurrentDictionary<(DomElement Element, RenderMode Mode), string?> _textColorCache = new();
+    // And their font size in the renderer (RendererFontSizeOf), for the same reason.
+    private readonly ConcurrentDictionary<(DomElement Element, RenderMode Mode), RendererFontSize> _fontSizeCache = new();
     // The flow that elements pass down to their children (FlowOf), by render mode. Most documents declare
     // none, and without the memo each element with a flow-relative property and each size container would
     // mean a walk up to the root. Same lifecycle and generation guard as the others, but not sharded, and
@@ -467,6 +469,10 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
     /// its flow-relative name alone keeps that, by which the renderer knows the axis.
     /// </para>
     /// <para>
+    /// A line height in em is in px here, and so are the other lengths that are inherited, as the renderer lets an
+    /// element inherit what is written, and that would be of its own font size.
+    /// </para>
+    /// <para>
     /// A border that is declared without a color is <c>currentcolor</c>, and so can a background be. The renderer
     /// does not know that keyword in these two, so they have the color of the text here. Where no declaration has
     /// one the keyword stays: the color can come from an attribute, which is not in the cascade.
@@ -649,6 +655,8 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
         // 7. Last, as what a size inherits is that of the same physical name.
         NameForRenderer(computed, GetCascadedDeclarationMap(element, pseudoElement, includeInlineStyle));
         ResolveCurrentColorForRenderer(computed, element, pseudoElement);
+        if (MayHaveFontRelativeLengths(computed) && FontSizeInRenderer(computed, element, pseudoElement) is { } fontSize)
+            ResolveFontRelativeLengths(computed, fontSize);
 
         return computed;
     }
@@ -975,6 +983,15 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
                 if (parentProps.TryGetValue(property, out var inherited) && !string.IsNullOrWhiteSpace(inherited))
                     computed.TryAdd(property, inherited);
             }
+        }
+
+        // 7b. As in 6b, for the other lengths that are inherited. The font size can be inherited itself.
+        if (!sparseInheritance && MayHaveFontRelativeLengths(computed))
+        {
+            if (TryGetComputedFontSizePx(computed, out var fontSize))
+                ResolveFontRelativeLengths(computed, fontSize);
+            else if (!computed.ContainsKey("font-size"))
+                ResolveFontRelativeLengths(computed, InitialFontSizePx);
         }
 
         // 8. Initial values for everything still unset. Skipped for the sparse

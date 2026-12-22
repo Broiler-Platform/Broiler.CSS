@@ -2631,6 +2631,9 @@ public sealed class CssStyleEngineTests
     [InlineData("font-weight: bold", "font-weight", "700", 0)]
     [InlineData("font-weight: bolder", "font-weight", "900", 3)]
     [InlineData("font-weight: lighter", "font-weight", "400", 3)]
+    [InlineData("line-height: 1.5em", "line-height", "30px", 0)]
+    [InlineData("font-size: 2em; line-height: 1.5em", "line-height", "60px", 0)]
+    [InlineData("font-size: 2rem; line-height: 1.5em", "line-height", "48px", 1)]
     public void GetCascadedStyle_Computes_Ancestors_Only_Where_A_Declaration_Refers_To_Them(
         string declaration, string property, string expected, int computedStyles)
     {
@@ -2645,7 +2648,7 @@ public sealed class CssStyleEngineTests
         var engine = EngineWith($"#p {{ color: green; font-weight: 700; font-size: 20px; }} #c {{ {declaration}; }}");
 
         Assert.Equal(expected, engine.GetCascadedStyle(child)[property]);
-        // html, body and the parent, or none of them.
+        // html, body and the parent, or none of them. A rem is of html alone.
         Assert.Equal(computedStyles, engine.MemoizedComputedStyleCount);
     }
 
