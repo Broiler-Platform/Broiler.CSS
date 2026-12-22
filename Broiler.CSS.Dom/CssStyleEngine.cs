@@ -888,8 +888,8 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
     /// <summary>
     /// The map a style is computed in: the cascaded declarations of the element (or of its
     /// pseudo-element), their <c>var()</c> and <c>env()</c> functions substituted and what can be
-    /// calculated calculated, with its resolved custom properties in place of the declared ones. An
-    /// invalid value is empty, or <c>unset</c> for a shorthand and its longhands.
+    /// calculated calculated, with its resolved custom properties in place of the declared ones. A value
+    /// that is invalid then is <c>unset</c>, and that of a custom property empty.
     /// </summary>
     /// <param name="room">How many more properties the caller expects to add.</param>
     private Dictionary<string, string> CreateStyleMap(
@@ -901,7 +901,6 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
         var (declared, pending) = GetCascadedDeclarationMap(element, pseudoElement, includeInlineStyle);
         var customProperties = GetResolvedCustomProperties(element, pseudoElement, declared);
         var map = new Dictionary<string, string>(declared.Count + customProperties.Count + room, StringComparer.OrdinalIgnoreCase);
-        Func<string, string?> valueOf = name => customProperties.GetValueOrDefault(name);
         PendingShorthand? substituted = null;
         string? shorthandValue = null;
         Longhand[] longhands = [];
@@ -925,9 +924,9 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
             }
             else if (!IsCustomProperty(kv.Key))
             {
-                // A reference to an empty property leaves the space around it, which is no part of a value
-                // at either end.
-                Add(kv.Key, Calculate(kv.Key, ResolveKnownCustomProperties(kv.Value, valueOf).Trim()));
+                Add(kv.Key, ContainsSubstitutionFunction(kv.Value)
+                    ? SubstituteLonghand(kv.Key, kv.Value, customProperties) ?? "unset"
+                    : Calculate(kv.Key, kv.Value.Trim()));
             }
         }
 
@@ -942,9 +941,9 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
     }
 
     /// <summary>
-    /// The value of <paramref name="property"/> in <paramref name="cascade"/>, which is the one of
-    /// <paramref name="element"/>, with its functions substituted. Null if it has none or is invalid then. This
-    /// is for a search that asks elements for a property or two, and does not need their styles.
+    /// The value of <paramref name="property"/>, a longhand, in <paramref name="cascade"/>, which is the one
+    /// of <paramref name="element"/>, with its functions substituted. Null if it has none or is invalid then.
+    /// This is for a search that asks elements for a property or two, and does not need their styles.
     /// </summary>
     private string? SubstitutedValueOf(DomElement element, CascadedDeclarations cascade, string property)
     {
@@ -966,15 +965,13 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
         if (shorthand is null && !ContainsSubstitutionFunction(value))
             return value;
 
-        // A longhand with a function of its own is like a shorthand that sets nothing but itself.
-        shorthand ??= new PendingShorthand(property, value);
         var customProperties = GetResolvedCustomProperties(element, CollectCustomPropertyRegistrations());
-        if (SubstituteShorthand(shorthand, customProperties) is not { } substituted)
-            return null;
+        if (shorthand is null)
+            return SubstituteLonghand(property, value, customProperties);
 
-        return property == shorthand.Property
-            ? substituted
-            : ValueOf(ShorthandLonghands(shorthand.Property, substituted), property);
+        return SubstituteShorthand(shorthand, customProperties) is { } substituted
+            ? ValueOf(ShorthandLonghands(shorthand.Property, substituted), property)
+            : null;
     }
 
     private static string? ValueOf(Longhand[] longhands, string name)
@@ -986,6 +983,25 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
         }
 
         return null;
+    }
+
+    /// <summary>
+    /// The <paramref name="value"/> of <paramref name="property"/>, which is no shorthand that is taken
+    /// apart, with its functions substituted and calculated. Null if it is invalid then: with a
+    /// <c>var()</c> that finds nothing, if nothing is left, or if it is one that a sheet cannot have.
+    /// </summary>
+    private static string? SubstituteLonghand(
+        string property,
+        string value,
+        IReadOnlyDictionary<string, string> customProperties)
+    {
+        // A reference to an empty property leaves the space around it, which is no part of a value at
+        // either end.
+        value = ResolveKnownCustomProperties(value,
+            name => customProperties.GetValueOrDefault(name, CustomPropertyInvalidMarker)).Trim();
+        return value != CustomPropertyInvalidMarker && IsAcceptableDeclarationValue(property, value)
+            ? Calculate(property, value)
+            : null;
     }
 
     /// <summary>
