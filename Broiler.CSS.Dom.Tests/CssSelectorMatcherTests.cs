@@ -213,6 +213,42 @@ public sealed class CssSelectorMatcherTests
     }
 
     /// <summary>
+    /// A bracket or a colon in the value of an attribute is text. The scan for pseudo-classes counted the one
+    /// and stopped at the other: after <c>[title="["]</c> it found none, and in <c>[title="]:x"]</c> it found
+    /// <c>:x</c>. The value need not be in double quotes, and may hold the other quote or an escaped one.
+    /// </summary>
+    [Theory]
+    [InlineData("[title=\"[\"]:first-child", "[", true)]
+    [InlineData("[title=\"[\"]:last-child", "[", false)]
+    [InlineData("[title=\"[\"]:first-child", "]", false)]
+    [InlineData("[title=\"]:x\"]", "]:x", true)]
+    [InlineData("[title=\"]:x\"]", "]", false)]
+    [InlineData("[title=\"]:x\"]:first-child", "]:x", true)]
+    [InlineData("[title=\"]:x\"]:last-child", "]:x", false)]
+    [InlineData(":not([title=\"]:x\"])", "]:x", false)]
+    [InlineData(":not([title=\"]:x\"])", "]:y", true)]
+    [InlineData(":is([title=\"]:x\"], b)", "]:x", true)]
+    [InlineData("a[title=\"]:not(b\"][title]:not(b)", "]:not(b", true)]
+    [InlineData("[title=']:x']", "]:x", true)]
+    [InlineData("[title='\"]:x']", "\"]:x", true)]
+    [InlineData(@"[title=""\""]:x""]", "\"]:x", true)]
+    [InlineData(@"[title=""]\\""]:last-child", @"]\", false)]
+    [InlineData("[title*=\"]\"]:first-child", "a]b", true)]
+    // The scan that reads `div*` as `div *` counted brackets too, and put a space in these values.
+    [InlineData("[title=\"']a*\"]", "']a*", true)]
+    [InlineData("[title=\"]a*\"]", "]a *", false)]
+    [InlineData(":not([title=']:x*'])", "]:x*", false)]
+    public void A_Bracket_Or_A_Colon_In_An_Attribute_Value_Is_Text(string selector, string title, bool expected)
+    {
+        var link = CreateLink(title);
+
+        Assert.True(new CssSelectorMatcher().TryMatch(link, selector, out var matches));
+        Assert.Equal(expected, matches);
+        Assert.Equal(expected, IsStyledBy(selector, link));
+        Assert.Empty(CssSelectorMatcher.DescribeGaps(selector));
+    }
+
+    /// <summary>
     /// A <c>/*</c> in the value of an attribute is text. The parser removed it as a comment, and what was left
     /// of <c>[title="a/*b"]</c>, <c>[title="a</c>, happened to match every <c>a</c>.
     /// </summary>
@@ -246,6 +282,20 @@ public sealed class CssSelectorMatcherTests
         var engine = new CssStyleEngine();
         engine.AddStyleSheet(new CssParser().ParseStyleSheet(selector + " { opacity: 0; }"));
         return engine.GetComputedStyle(element).GetPropertyValue("opacity") == "0";
+    }
+
+    /// <summary>
+    /// Outside its brackets a quote is no string, so one in a comment, which the matcher is handed when a
+    /// script asks, does not hide the pseudo-class after it.
+    /// </summary>
+    [Fact]
+    public void A_Quote_Outside_Brackets_Hides_No_Pseudo_Class()
+    {
+        var link = CreateLink("t");
+        var matcher = new CssSelectorMatcher();
+
+        Assert.True(matcher.Matches(link, "a/*'*/:first-child"));
+        Assert.False(matcher.Matches(link, "a/*'*/:last-child"));
     }
 
     [Fact]
