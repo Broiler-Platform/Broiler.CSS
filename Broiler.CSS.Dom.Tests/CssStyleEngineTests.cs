@@ -2010,6 +2010,115 @@ public sealed class CssStyleEngineTests
         Assert.Equal(expected, EngineWith("body { color: green; } " + css).GetComputedStyle(div).GetPropertyValue("color"));
     }
 
+    /// <summary>
+    /// A <c>{}</c> block makes the declaration of any other property invalid, and an earlier one counts. In a
+    /// <c>style</c> attribute it won, and the color was <c>red { }</c>. The values are Chromium's.
+    /// </summary>
+    [Theory]
+    [InlineData("color: green; color: red { }", "color", "green")]
+    [InlineData("width: 1px; width: { a: b }", "width", "1px")]
+    [InlineData("color: green; color: { }", "color", "green")]
+    [InlineData("color: green; color: red { } !important", "color", "green")]
+    [InlineData("--c: red; color: green; color: var(--c) { }", "color", "green")]
+    [InlineData("--c: red; color: green; color: red { a: var(--c) }", "color", "green")]
+    [InlineData("margin: 1px; margin: 2px { }", "margin-left", "1px")]
+    [InlineData("margin-left: 1px; margin: { 2px }", "margin-left", "1px")]
+    [InlineData("transition: { }; transition: color 1s; transition: { all 2s }", "transition", "color 1s")]
+    // What comes after it is still read.
+    [InlineData("width: 2px { ; }; width: 1px", "width", "1px")]
+    [InlineData("color: red { width: 2px; }; width: 1px", "width", "1px")]
+    // No blocks
+    [InlineData("content: \"a\"; content: \"{}\"", "content", "\"{}\"")]
+    [InlineData(@"font-family: a; font-family: b\{\}", "font-family", @"b\{\}")]
+    [InlineData("background-image: none; background-image: url(a{b}.png)", "background-image", "url(a{b}.png)")]
+    [InlineData("color: red; color: var(--none, green) /* { } */", "color", "green")]
+    public void An_Earlier_Declaration_Counts_For_One_With_A_Block(string declarations, string property, string expected) =>
+        AssertInAttributeAndSheet(declarations, property, expected);
+
+    /// <summary>
+    /// With a <c>var()</c> or an <c>env()</c> in it, a block that is the whole value makes the declaration invalid
+    /// only when that is substituted. A property can have a block for its value then as well. In both cases it is
+    /// <c>unset</c>, and no earlier declaration comes back. The values are Chromium's.
+    /// </summary>
+    [Theory]
+    [InlineData("color: { a: var(--c) }")]
+    [InlineData("--c: red; color: { a: var(--c) }")]
+    [InlineData("--c: red; color: {var(--c)}!important")]
+    [InlineData("color: { a: env(safe-area-inset-top); b: c }")]
+    [InlineData("--c: { a: b }; color: var(--c)")]
+    [InlineData("--c: red { }; color: var(--c)")]
+    [InlineData("--c: { }; color: red var(--c)")]
+    [InlineData("color: var(--none, { a: b })")]
+    [InlineData("color: var(--none, red { })")]
+    // The text of a var() is nothing to substitute.
+    [InlineData("--c: { a: \"var(--d)\" }; color: var(--c)")]
+    public void A_Block_Is_No_Value_Once_It_Is_Substituted(string declarations) =>
+        AssertInAttributeAndSheet("color: green; " + declarations, "color", "teal");
+
+    [Theory]
+    [InlineData("margin: { a: var(--c) }")]
+    [InlineData("--c: 2px; margin: { var(--c) }")]
+    [InlineData("--c: { 2px }; margin: var(--c)")]
+    [InlineData("--c: { 2px }; margin-left: var(--c)")]
+    public void Nor_Is_It_For_A_Shorthand_Or_A_Property_That_Does_Not_Inherit(string declarations) =>
+        AssertInAttributeAndSheet("margin: 1px; " + declarations, "margin-left", "0px");
+
+    /// <summary>
+    /// Asserts what the <paramref name="declarations"/> give a <c>div</c> in a teal body, in its <c>style</c>
+    /// attribute and in a style rule.
+    /// </summary>
+    private static void AssertInAttributeAndSheet(string declarations, string property, string expected)
+    {
+        var (_, _, body) = NewDocument();
+        var div = body.OwnerDocument.CreateElement("div");
+        body.AppendChild(div);
+
+        var sheet = EngineWith($"body {{ color: teal; }} div {{ {declarations}; }}");
+        Assert.Equal(expected, sheet.GetComputedStyle(div).GetPropertyValue(property));
+        Assert.Equal(expected, sheet.GetCascadedStyle(div)[property]);
+
+        div.SetAttribute("style", declarations);
+        var attribute = EngineWith("body { color: teal; }");
+        Assert.Equal(expected, attribute.GetComputedStyle(div).GetPropertyValue(property));
+        Assert.Equal(expected, attribute.GetCascadedStyle(div, includeInlineStyle: true)[property]);
+    }
+
+    // In a style rule, a declaration with a block was taken for a nested rule. By itself its selector matches
+    // nothing. But any behind a comma did, and so did a :not(&) in the block, which was for the whole page.
+    [Theory]
+    [InlineData("transition: color 1s, p { opacity: 0 }")]
+    [InlineData("font: 12px a, p { opacity: 0 }")]
+    [InlineData("color: red { :not(&) { opacity: 0 } }")]
+    [InlineData("color: { a: b; p, :not(&) { opacity: 0 } }")]
+    [InlineData("@media all { width:1px, p { opacity: 0 } }")]
+    public void A_Declaration_With_A_Block_In_A_Style_Rule_Styles_Nothing_Else(string faulty)
+    {
+        var (_, _, body) = NewDocument();
+        var div = body.OwnerDocument.CreateElement("div");
+        body.AppendChild(div);
+        var paragraph = body.OwnerDocument.CreateElement("p");
+        div.AppendChild(paragraph);
+
+        var engine = EngineWith($"div {{ {faulty} color: green }}");
+
+        Assert.Equal("green", engine.GetComputedStyle(div).GetPropertyValue("color"));
+        Assert.All(new[] { body, div, paragraph }, element =>
+            Assert.NotEqual("0", engine.GetComputedStyle(element).GetPropertyValue("opacity")));
+    }
+
+    [Theory]
+    [InlineData("{ a: b }")]
+    [InlineData("a { b } c")]
+    public void A_Registered_Property_May_Have_Blocks_In_Its_Initial_Value(string value)
+    {
+        var (_, _, body) = NewDocument();
+        var engine = EngineWith(
+            $"@property --c {{ syntax: \"*\"; inherits: false; initial-value: {value} }} body {{ --d: [var(--c)]; }}");
+
+        Assert.Equal(value, engine.GetComputedStyle(body).GetPropertyValue("--c"));
+        Assert.Equal($"[{value}]", engine.GetComputedStyle(body).GetPropertyValue("--d"));
+    }
+
     // Declared in reverse, a chain needs its last property first, and is too long to follow on the stack.
     // The other one took twice the time for each property more: each of them refers back to the first.
     [Fact]
@@ -3351,6 +3460,12 @@ public sealed class CssStyleEngineTests
     [InlineData(@"selector(.a\\[)", false)]
     [InlineData(@"selector(.a\)", false)]
     [InlineData("(content: \"/*\")", true)]
+    [InlineData("(width: 2px { })", false)]                                // a {} block is only for a custom property
+    [InlineData("(width: { a: b })", false)]
+    [InlineData("(width: { a: var(--x) })", true)]                         // valid until that is substituted
+    [InlineData("(width: 2px { a: var(--x) })", false)]
+    [InlineData("(--x: a { b })", true)]
+    [InlineData("(content: \"{}\")", true)]
     public void Supports_Rule_Applies_Only_When_Condition_Evaluates_True(string condition, bool shouldApply)
     {
         var (_, html, _) = NewDocument();

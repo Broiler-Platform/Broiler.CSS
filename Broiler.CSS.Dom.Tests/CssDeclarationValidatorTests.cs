@@ -206,6 +206,21 @@ public sealed class CssDeclarationValidatorTests
     [InlineData("-moz-writing-mode", "vertical-rl", false)]
     [InlineData("-o-writing-mode", "vertical-rl", false)]
     [InlineData("--ms-writing-mode", "tb-rl", true)]                      // a custom property like any other
+    // Only a custom property takes a {} block. In any other it can be the whole value while there is something to
+    // substitute in it. A script cannot set the others in Chromium either.
+    [InlineData("color", "red { }", false)]
+    [InlineData("width", "{ a: b }", false)]
+    [InlineData("width", " { a: VAR(--x) } ", true)]
+    [InlineData("width", "{ env(x) }", true)]
+    [InlineData("width", "1px { a: var(--x) }", false)]
+    [InlineData("width", "{ a: var(--x) } { }", false)]
+    [InlineData("width", "{ a: var(--x)", true)]                          // the end closes it
+    [InlineData("transition", "{ }", false)]
+    [InlineData("--custom", "a { b } c", true)]
+    [InlineData("transform", "translate({ a: b })", true)]                // the block is the function's
+    [InlineData("content", "\"{}\" '{'", true)]
+    [InlineData("font-family", "a\\{b\\}", true)]
+    [InlineData("background-image", "url(a{b}.png)", true)]
     public void IsAcceptableDeclarationValue_Matches_The_Cascade_Table(
         string property, string value, bool expected)
     {

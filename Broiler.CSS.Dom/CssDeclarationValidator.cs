@@ -28,6 +28,8 @@ public static class CssDeclarationValidator
     /// later. The exceptions are <c>-ms-</c>, <c>-moz-</c> and <c>-o-writing-mode</c>,
     /// which Chromium ignores: no value is accepted for them, so that none is filed
     /// under <c>writing-mode</c> (<see cref="CssPropertyNames.StripVendorPrefix"/>).
+    /// Only a custom property may have a <c>{}</c> block, as in <c>red { }</c>. Any other
+    /// accepts one as its whole value, and only while there is a substitution to make in it.
     /// </summary>
     /// <param name="property">The CSS property name (case-insensitive).</param>
     /// <param name="value">

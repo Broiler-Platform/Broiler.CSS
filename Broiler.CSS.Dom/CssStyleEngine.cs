@@ -1076,7 +1076,10 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
         var isUnitless = CssDocumentMode.QuirksMode &&
             CssValueParser.TryParseNumeric(value, out var number) && number.Unit == CssUnit.None;
         var readAs = isUnitless ? CssFlow.Initial.PhysicalNameOf(property) ?? property : property;
-        return value != CustomPropertyInvalidMarker && IsAcceptableDeclarationValue(readAs, value)
+
+        // A {} block had a var() in it to wait for, and is invalid now, also with the text of one: `{ a: "var(--x)" }`.
+        return value != CustomPropertyInvalidMarker && !value.StartsWith('{') &&
+            IsAcceptableDeclarationValue(readAs, value)
             ? Calculate(property, value)
             : null;
     }
