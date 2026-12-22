@@ -78,24 +78,49 @@ public sealed partial class CssStyleEngine
                 atRule.Declarations is { } declarations && !IsInInvalidRule(atRule))
             {
                 var name = atRule.Prelude.Trim();
-                if (name.StartsWith("--", StringComparison.Ordinal))
-                {
-                    var inheritsValue = declarations.GetPropertyValue("inherits");
-                    var initialValue = declarations.GetPropertyValue("initial-value");
-                    registrations[name] = new CustomPropertyRegistration
-                    {
-                        Inherits = inheritsValue is null ||
-                                   !inheritsValue.Trim().Equals("false", StringComparison.OrdinalIgnoreCase),
-                        InitialValue = string.IsNullOrWhiteSpace(initialValue) ? null : initialValue,
-                        IsUniversal = declarations.GetPropertyValue("syntax") is not { } syntax ||
-                                      syntax.AsSpan().Trim().Trim("\"'").Trim() is "*",
-                    };
-                }
+                if (name.StartsWith("--", StringComparison.Ordinal) && ReadRegistration(declarations) is { } registration)
+                    registrations[name] = registration;
             }
 
             if (atRule.Rules.Count > 0 && GroupMayApply(atRule, inScope, MediaApplies, SupportsApplies))
                 CollectPropertyRules(atRule.Rules, inScope || atRule.Name.Equals("scope", StringComparison.OrdinalIgnoreCase), registrations);
         }
+    }
+
+    /// <summary>
+    /// What an <c>@property</c> with these <paramref name="descriptors"/> registers, or null if its initial value
+    /// makes the rule invalid. Such a rule is ignored, and another one for the same property counts.
+    /// </summary>
+    /// <remarks>
+    /// An initial value has to be computationally independent (CSS Properties and Values API 1), and one with a
+    /// <c>var()</c> or an <c>env()</c> is not. If the function is malformed, only that descriptor is invalid, as a
+    /// declaration would be, and the one before it counts. Nothing else that makes a rule invalid is looked for, such
+    /// as a value that its syntax does not allow.
+    /// </remarks>
+    private static CustomPropertyRegistration? ReadRegistration(CssDeclarationBlock descriptors)
+    {
+        var initialValue = descriptors.Declarations.LastOrDefault(static descriptor =>
+            descriptor.Name.Equals("initial-value", StringComparison.OrdinalIgnoreCase) &&
+            SubstitutionSyntax.Check(descriptor.Value.Text) != Substitutions.Malformed)?.Value.Text;
+        if (ContainsSubstitutionFunction(initialValue))
+            return null;
+
+        var isUniversal = descriptors.GetPropertyValue("syntax") is not { } syntax ||
+                          syntax.AsSpan().Trim().Trim("\"'").Trim() is "*";
+
+        // All of its initial values are malformed, and only a property with the syntax * can do without one. Browsers
+        // also ignore a rule that declares none at all. That one is still registered here.
+        if (initialValue is null && !isUniversal && descriptors.GetLastDeclaration("initial-value") is not null)
+            return null;
+
+        var inheritsValue = descriptors.GetPropertyValue("inherits");
+        return new CustomPropertyRegistration
+        {
+            Inherits = inheritsValue is null ||
+                       !inheritsValue.Trim().Equals("false", StringComparison.OrdinalIgnoreCase),
+            InitialValue = string.IsNullOrWhiteSpace(initialValue) ? null : initialValue,
+            IsUniversal = isUniversal,
+        };
     }
 
     // ---- Custom-property resolution ---------------------------------------
@@ -348,7 +373,7 @@ public sealed partial class CssStyleEngine
         var waiting = new Stack<PendingCustomProperty>();
         var open = new Stack<PendingCustomProperty>();
         var begun = 0;
-        Func<string, string?> valueOf = name => resolved.GetValueOrDefault(name, CustomPropertyInvalidMarker);
+        Func<string, string> valueOf = name => resolved.GetValueOrDefault(name, CustomPropertyInvalidMarker);
         foreach (var first in pending.Values)
         {
             if (first.Number == 0)

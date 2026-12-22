@@ -99,15 +99,17 @@ public sealed class CssStyleEngineBorderColorTests
         {
             Assert.Equal("rgb(4, 4, 4)", engine.GetComputedStyle(element, pseudoElement: "::before").GetPropertyValue("border-top-color"));
             Assert.Equal(Own, engine.GetComputedStyle(element, pseudoElement: "::after").GetPropertyValue("border-top-color"));
+            Assert.Equal("rgb(4, 4, 4)", engine.GetCascadedStyle(element, "::before")["border-top-color"]);
+            Assert.Equal(Own, engine.GetCascadedStyle(element, "::after")["border-top-color"]);
         });
     }
 
     /// <summary>
-    /// The renderer gets the keyword. It knows the color of the text, which can come from an attribute that is not in the
-    /// cascade, and is another one for a visited link.
+    /// The renderer gets the color, as a border in the keyword is black there. For a visited link that is another one than
+    /// for a script. What is declared is the keyword.
     /// </summary>
     [Fact]
-    public void The_Renderer_Gets_The_Keyword()
+    public void The_Renderer_Gets_The_Color()
     {
         var document = new DomDocument();
         var link = document.CreateElement("a");
@@ -117,12 +119,112 @@ public sealed class CssStyleEngineBorderColorTests
         engine.AddStyleSheet(new CssParser().ParseStyleSheet("a { border-bottom: 1px solid } a:link { color: blue } a:visited { color: green }"));
 
         Assert.Equal("green", engine.GetCascadedStyle(link)["color"]);
-        Assert.Equal("currentcolor", engine.GetCascadedStyle(link)["border-bottom-color"]);
+        Assert.Equal("green", engine.GetCascadedStyle(link)["border-bottom-color"]);
         Assert.Equal("currentcolor", engine.GetCascadedDeclaredValues(link)["border-bottom-color"]);
         Assert.False(engine.GetCascadedStyle(link).ContainsKey("border-top-color"));
 
         // Nobody may find out that the link is a visited one.
         Assert.Equal("blue", engine.GetComputedStyle(link).GetPropertyValue("border-bottom-color"));
+    }
+
+    /// <summary>The color comes from wherever the text has it, and changes with that.</summary>
+    [Fact]
+    public void The_Renderer_Gets_The_Color_Of_An_Ancestor()
+    {
+        var hover = new Hover();
+        var (element, engines) = Build(
+            "html { color: rgb(9, 9, 9) } .all { all: initial } #p:hover { color: rgb(7, 7, 7) } #i, #i::before { border: 1px solid }", hover);
+        var parent = element.ParentElement!;
+        AssertColor(Parents);
+
+        parent.SetAttribute("style", "color: rgb(8, 8, 8)");
+        AssertColor("rgb(8, 8, 8)");
+
+        parent.RemoveAttribute("style");
+        parent.ClassName = "all";
+        AssertColor("rgb(0, 0, 0)");
+
+        // A host can say how far a change reaches.
+        hover.Element = parent;
+        foreach (var engine in engines)
+            engine.InvalidateComputedStyleCaches(new HashSet<DomElement> { parent, element });
+        AssertColor("rgb(7, 7, 7)");
+
+        void AssertColor(string expected) => Assert.All(engines, engine =>
+        {
+            Assert.Equal(expected, engine.GetCascadedStyle(element)["border-top-color"]);
+            Assert.Equal(expected, engine.GetCascadedStyle(element, "::before")["border-top-color"]);
+        });
+    }
+
+    /// <summary>
+    /// The keyword stays where no declaration has the color of the text. That is the initial one then, or one from an
+    /// attribute, as in <c>&lt;font color="red"&gt;</c>, and only the renderer knows it.
+    /// </summary>
+    [Fact]
+    public void The_Renderer_Gets_The_Keyword_If_The_Color_Of_The_Text_Is_Not_Declared()
+    {
+        var (element, engines) = Build(
+            "#i, #i::before { border: 1px solid; background-color: currentcolor } .nine { color: rgb(9, 9, 9) } .three { color: rgb(3, 3, 3) }");
+        var parent = element.ParentElement!;
+        AssertColor("currentcolor");
+
+        parent.ParentElement!.ClassName = "nine";
+        AssertColor(Parents);
+
+        parent.SetAttribute("color", "red");
+        AssertColor("currentcolor");
+
+        // A declaration is stronger than the attribute.
+        parent.ClassName = "three";
+        AssertColor(Own);
+
+        element.SetAttribute("color", "red");
+        AssertColor("currentcolor");
+
+        element.ClassName = "nine";
+        AssertColor(Parents);
+
+        void AssertColor(string expected) => Assert.All(engines, engine =>
+        {
+            foreach (var style in new[] { engine.GetCascadedStyle(element), engine.GetCascadedStyle(element, "::before") })
+            {
+                Assert.Equal(expected, style["border-top-color"]);
+                Assert.Equal(expected, style["background-color"]);
+            }
+        });
+    }
+
+    /// <summary>
+    /// A border can be drawn without any declaration of its color. The renderer has none for it then but that of the old
+    /// attribute, which it applies before the style.
+    /// </summary>
+    [Fact]
+    public void The_Renderer_Keeps_The_Color_Of_A_Bordercolor_Attribute()
+    {
+        var (element, engines) = Build(Colors + "#i, #i::before { border-style: solid } .reset { border: 1px solid }");
+        element.SetAttribute("bordercolor", "red");
+
+        Assert.All(engines, engine =>
+        {
+            Assert.DoesNotContain("border-top-color", engine.GetCascadedStyle(element).Keys);
+            Assert.Equal(Own, engine.GetCascadedStyle(element, "::before")["border-top-color"]);
+        });
+
+        element.ClassName = "reset";
+        Assert.All(engines, engine => Assert.Equal(Own, engine.GetCascadedStyle(element)["border-top-color"]));
+    }
+
+    [Theory]
+    [InlineData("border-style: none; border-width: 1px")]
+    [InlineData("border-style: hidden; border-width: 1px")]
+    [InlineData("border-width: 1px")]
+    [InlineData("border-left-style: solid")]
+    public void The_Renderer_Gets_No_Color_For_A_Border_That_Is_Not_Drawn(string declarations)
+    {
+        var (element, engines) = Build($"{Colors} #i {{ {declarations} }}");
+
+        Assert.All(engines, engine => Assert.DoesNotContain("border-top-color", engine.GetCascadedStyle(element).Keys));
     }
 
     /// <summary>
@@ -173,25 +275,29 @@ public sealed class CssStyleEngineBorderColorTests
     }
 
     /// <summary>
-    /// What the renderer makes of the cascaded style: it inherits a color that is not there, and has that of the text for
-    /// a border.
+    /// What the renderer makes of the cascaded style: it inherits a color of the text that is not there, and has that for
+    /// the keyword. But a border or a background in the keyword is black, and so is a border that is drawn without a color.
     /// </summary>
     private static string Rendered(CssStyleEngine engine, DomElement element, string property)
     {
-        if (engine.GetCascadedStyle(element, includeInlineStyle: true).TryGetValue(property, out var value))
+        var style = engine.GetCascadedStyle(element, includeInlineStyle: true);
+        if (style.TryGetValue(property, out var value) &&
+            (property.StartsWith("--") || !value.Equals("currentcolor", StringComparison.OrdinalIgnoreCase)))
         {
-            return value.Equals("currentcolor", StringComparison.OrdinalIgnoreCase) && property != "color" && !property.StartsWith("--")
-                ? Rendered(engine, element, "color")
-                : value;
+            return value;
         }
 
-        return property != "color" ? Rendered(engine, element, "color")
-            : element.ParentNode is DomElement parent ? Rendered(engine, parent, "color")
-            : "rgb(0, 0, 0)";
+        if (property == "color" && element.ParentNode is DomElement parent)
+            return Rendered(engine, parent, "color");
+
+        return property is "color" or "background-color" ||
+            (property.StartsWith("border-") && style.ContainsKey(property.Replace("-color", "-style")))
+                ? "rgb(0, 0, 0)"
+                : Rendered(engine, element, "color");
     }
 
     /// <summary>The element, and an engine that uses the rule index and one that does not.</summary>
-    private static (DomElement Element, CssStyleEngine[] Engines) Build(string author)
+    private static (DomElement Element, CssStyleEngine[] Engines) Build(string author, ICssSelectorStateProvider? state = null)
     {
         var document = new DomDocument();
         var html = document.CreateElement("html");
@@ -207,7 +313,7 @@ public sealed class CssStyleEngineBorderColorTests
 
         CssStyleEngine Engine(bool useRuleIndex)
         {
-            var engine = new CssStyleEngine { UseRuleIndex = useRuleIndex };
+            var engine = new CssStyleEngine(state) { UseRuleIndex = useRuleIndex };
             engine.AddStyleSheet(new CssParser().ParseStyleSheet(author));
             return engine;
         }
@@ -216,5 +322,13 @@ public sealed class CssStyleEngineBorderColorTests
     private sealed class EveryLinkVisited : ICssSelectorStateProvider
     {
         public CssElementState GetElementState(DomElement element) => CssElementState.Visited;
+    }
+
+    private sealed class Hover : ICssSelectorStateProvider
+    {
+        public DomElement? Element { get; set; }
+
+        public CssUserActionState GetUserActionState(DomElement element) =>
+            element == Element ? CssUserActionState.Hover : CssUserActionState.None;
     }
 }
