@@ -36,6 +36,8 @@ public static class CssElementStateMarkup
         (CssElementState.UserEdited, "user-edited"),
         (CssElementState.PopoverOpen, "popover-open"),
         (CssElementState.Modal, "modal"),
+        (CssElementState.Indeterminate, "indeterminate"),
+        (CssElementState.Fullscreen, "fullscreen"),
     ];
 
     /// <summary>The attribute value that carries <paramref name="state"/>, or <see langword="null"/> for none of the states markup carries.</summary>

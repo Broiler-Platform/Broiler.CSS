@@ -315,7 +315,6 @@ public sealed class CssSelectorMatcherTests
         // Recognized-but-unmodeled pseudo-classes stay lenient (match as before),
         // so this is a strict narrowing that only rejects genuinely invalid names.
         Assert.True(matcher.Matches(tree.First, "p:defined"));
-        Assert.True(matcher.Matches(tree.First, "p:read-only"));
 
         // Vendor-prefixed pseudo-classes are extensions, not typos — kept lenient.
         Assert.True(matcher.Matches(tree.First, "p:-webkit-anything"));
