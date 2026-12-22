@@ -80,7 +80,7 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
     // unlike the computed-style _cache, was previously recomputed from scratch each
     // time (linear selector scan of every UA + author rule). Cleared alongside
     // _cache in InvalidateAll, so it shares the exact same correctness lifecycle.
-    private readonly ConcurrentDictionary<(DomElement Element, string? Pseudo, bool IncludeInline, RenderMode Mode), IReadOnlyDictionary<string, string>> _declaredCascadeCache = [];
+    private readonly ConcurrentDictionary<(DomElement Element, string? Pseudo, bool IncludeInline, RenderMode Mode), CascadedDeclarations> _declaredCascadeCache = [];
     // Memoizes the renderer-facing cascade projection — GetCascadedStyle's whole result, not just
     // the declared winners _declaredCascadeCache holds. Everything between the two (custom-property
     // and var() resolution, CSS-wide keywords, shorthand expansion, attr() substitution, relative
@@ -355,10 +355,17 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
             return new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
 
         ObserveDocument(element);
-        // A copy, as the memoized map is shared.
-        return new Dictionary<string, string>(
-            GetCascadedDeclarationMap(element, NormalizePseudoElement(pseudoElement), includeInlineStyle: false),
-            StringComparer.OrdinalIgnoreCase);
+        var declared = GetCascadedDeclarationMap(element, NormalizePseudoElement(pseudoElement), includeInlineStyle: false);
+        // A copy, as the memoized map is shared, without the longhands of a `font: var(--f)`: nothing in it
+        // says what they are.
+        var values = new Dictionary<string, string>(declared.Values, StringComparer.OrdinalIgnoreCase);
+        foreach (var longhand in declared.Pending?.Keys ?? [])
+        {
+            if (values[longhand].Length == 0)
+                values.Remove(longhand);
+        }
+
+        return values;
     }
 
     /// <summary>
@@ -868,7 +875,7 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
     /// The map a style is computed in: the cascaded declarations of the element (or of its
     /// pseudo-element), their <c>var()</c> and <c>env()</c> functions substituted and what can be
     /// calculated calculated, with its resolved custom properties in place of the declared ones. An
-    /// invalid value is empty.
+    /// invalid value is empty, or <c>unset</c> for a shorthand and its longhands.
     /// </summary>
     /// <param name="room">How many more properties the caller expects to add.</param>
     private Dictionary<string, string> CreateStyleMap(
@@ -877,16 +884,37 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
         bool includeInlineStyle,
         int room = 0)
     {
-        var declared = GetCascadedDeclarationMap(element, pseudoElement, includeInlineStyle);
+        var (declared, pending) = GetCascadedDeclarationMap(element, pseudoElement, includeInlineStyle);
         var customProperties = GetResolvedCustomProperties(element, pseudoElement, declared);
         var map = new Dictionary<string, string>(declared.Count + customProperties.Count + room, StringComparer.OrdinalIgnoreCase);
         Func<string, string?> valueOf = name => customProperties.GetValueOrDefault(name);
+        PendingShorthand? substituted = null;
+        string? shorthandValue = null;
+        Longhand[] longhands = [];
         foreach (var kv in declared)
         {
-            // A reference to an empty property leaves the space around it, which is no part of a value
-            // at either end.
-            if (!IsCustomProperty(kv.Key))
+            if (pending is not null && pending.TryGetValue(kv.Key, out var shorthand))
+            {
+                // The longhands of one shorthand follow each other, so this is done once for all of them.
+                if (shorthand != substituted)
+                {
+                    substituted = shorthand;
+                    shorthandValue = SubstituteShorthand(shorthand, customProperties);
+                    longhands = shorthandValue is null ? [] : ShorthandLonghands(shorthand.Property, shorthandValue);
+                }
+
+                // An invalid shorthand is unset with its longhands. A valid one resets those it leaves out.
+                var value = kv.Key.Equals(shorthand.Property, StringComparison.OrdinalIgnoreCase)
+                    ? shorthandValue
+                    : ValueOf(longhands, kv.Key);
+                Add(kv.Key, value ?? "unset");
+            }
+            else if (!IsCustomProperty(kv.Key))
+            {
+                // A reference to an empty property leaves the space around it, which is no part of a value
+                // at either end.
                 Add(kv.Key, Calculate(kv.Key, ResolveKnownCustomProperties(kv.Value, valueOf).Trim()));
+            }
         }
 
         // A custom property is there also when it is invalid. The renderer would look for one that is
@@ -897,6 +925,60 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
 
         void Add(string name, string value) =>
             map.Add(name, value == CustomPropertyInvalidMarker ? string.Empty : value);
+
+        static string? ValueOf(Longhand[] longhands, string name)
+        {
+            foreach (var longhand in longhands)
+            {
+                if (name.Equals(longhand.Name, StringComparison.OrdinalIgnoreCase))
+                    return longhand.Value;
+            }
+
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// The value of <paramref name="shorthand"/> with its functions substituted and calculated, or null if
+    /// it is invalid then, as it is with a <c>var()</c> that finds nothing.
+    /// </summary>
+    private static string? SubstituteShorthand(
+        PendingShorthand shorthand,
+        IReadOnlyDictionary<string, string> customProperties)
+    {
+        var value = ResolveKnownCustomProperties(shorthand.Value,
+            name => customProperties.GetValueOrDefault(name, CustomPropertyInvalidMarker)).Trim();
+        return value != CustomPropertyInvalidMarker && IsAcceptableDeclarationValue(shorthand.Property, value)
+            ? Calculate(shorthand.Property, value)
+            : null;
+    }
+
+    /// <summary>
+    /// The cascade-winning declared values of an element or a pseudo-element.
+    /// </summary>
+    /// <param name="Values">
+    /// The values as they are declared. That of a <paramref name="Pending"/> longhand is only the part of
+    /// the shorthand's text that stands where the longhand's would, or empty.
+    /// </param>
+    /// <param name="Pending">
+    /// The properties whose values wait for the <c>var()</c> of a shorthand, each with that shorthand. Null
+    /// if there are none.
+    /// </param>
+    private sealed record CascadedDeclarations(
+        IReadOnlyDictionary<string, string> Values,
+        IReadOnlyDictionary<string, PendingShorthand>? Pending);
+
+    /// <summary>
+    /// A shorthand that is declared with a <c>var()</c> or an <c>env()</c>. Which part of the value each
+    /// longhand gets shows only when that is substituted. The cascade comes first, so in it the longhands
+    /// are pending (CSS Variables 1 §3.2). They used to get their part of the unsubstituted text, and
+    /// <c>border: var(--w) solid var(--c)</c> had the width for its color.
+    /// </summary>
+    private sealed class PendingShorthand(string property, string value)
+    {
+        public string Property => property;
+
+        public string Value => value;
     }
 
     /// <summary>
@@ -909,7 +991,7 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
     /// governs the computed-style <see cref="_cache"/> — and a generation guard skips
     /// caching a result whose computation raced an invalidation.
     /// </summary>
-    private IReadOnlyDictionary<string, string> GetCascadedDeclarationMap(
+    private CascadedDeclarations GetCascadedDeclarationMap(
         DomElement element,
         string? pseudoElement,
         bool includeInlineStyle)
@@ -946,7 +1028,7 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
     /// Runs the cascade <see cref="GetCascadedDeclarationMap"/> memoizes: the sheets' rules, then the
     /// declarations of <paramref name="inline"/>, the element's inline declaration block, if any.
     /// </summary>
-    private Dictionary<string, string> ComputeCascadedDeclarationMap(
+    private CascadedDeclarations ComputeCascadedDeclarationMap(
         DomElement element,
         string? pseudoElement,
         string? inline,
@@ -1034,6 +1116,7 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
         }
 
         var map = new Dictionary<string, string>(winners.Count, StringComparer.OrdinalIgnoreCase);
+        Dictionary<string, PendingShorthand>? pending = null;
         foreach (var (prop, head) in winners)
         {
             var current = head;
@@ -1043,9 +1126,11 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
                 current = lower;
             }
             map[prop] = current.Value;
+            if (current.Shorthand is { } shorthand)
+                (pending ??= new(StringComparer.OrdinalIgnoreCase)).Add(prop, shorthand);
         }
 
-        return map;
+        return new CascadedDeclarations(map, pending);
     }
 
     /// <summary>
@@ -1324,7 +1409,7 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
         int order)
     {
         var rank = CascadeRank(source.Origin, important, source.Place);
-        AddSlot(winners, property, value, rank, layerIndex, specificity, order);
+        AddSlot(winners, property, value, null, rank, layerIndex, specificity, order);
 
         // A shorthand must also compete for the longhands it sets within the
         // cascade, so a higher-precedence shorthand overrides a lower-precedence
@@ -1340,7 +1425,7 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
         var unprefixed = CssPropertyNames.StripVendorPrefix(property);
         if (!string.Equals(unprefixed, property, StringComparison.Ordinal))
         {
-            AddSlot(winners, unprefixed, value, rank, layerIndex, specificity, order);
+            AddSlot(winners, unprefixed, value, null, rank, layerIndex, specificity, order);
         }
     }
 
@@ -1348,6 +1433,7 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
         Dictionary<string, CascadeSlot> winners,
         string property,
         string value,
+        PendingShorthand? shorthand,
         int rank,
         int layerIndex,
         int specificity,
@@ -1356,7 +1442,7 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
         var isInline = specificity == int.MaxValue;
         if (!winners.TryGetValue(property, out var head))
         {
-            winners[property] = new CascadeSlot(value, rank, layerIndex, specificity, order);
+            winners[property] = new CascadeSlot(value, shorthand, rank, layerIndex, specificity, order);
             return;
         }
 
@@ -1379,13 +1465,14 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
             if (beats)
             {
                 existingTierNode.Value = value;
+                existingTierNode.Shorthand = shorthand;
                 existingTierNode.Specificity = specificity;
                 existingTierNode.Order = order;
             }
             return;
         }
 
-        var newSlot = new CascadeSlot(value, rank, layerIndex, specificity, order);
+        var newSlot = new CascadeSlot(value, shorthand, rank, layerIndex, specificity, order);
         if (newSlot.Beats(head))
         {
             newSlot.NextTier = head;
@@ -1429,25 +1516,65 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
         if (value is null)
             return;
 
-        foreach (var (name, longhandValue) in ShorthandLonghands(property, value))
-            AddSlot(winners, name, longhandValue, rank, layerIndex, specificity, order);
+        foreach (var (name, longhandValue, shorthand) in ShorthandLonghands(property, value))
+            AddSlot(winners, name, longhandValue, shorthand, rank, layerIndex, specificity, order);
     }
 
     // What a declaration expands to depends on the declaration alone, and the cascade expands every
     // declaration of every rule an element matches, for every element: a declaration's longhands are
     // kept. Bounded like the matcher's selector splits.
-    private static readonly ConcurrentDictionary<(string Property, string Value), KeyValuePair<string, string>[]> LonghandCache = new();
+    private static readonly ConcurrentDictionary<(string Property, string Value), Longhand[]> LonghandCache = new();
     private const int LonghandCacheLimit = 8192;
+
+    /// <summary>What a declaration of a shorthand gives one of its longhands.</summary>
+    /// <param name="Value">Its part of the shorthand's text. While it is pending, that can be empty.</param>
+    /// <param name="Shorthand">The shorthand it is pending on, or null.</param>
+    private readonly record struct Longhand(string Name, string Value, PendingShorthand? Shorthand);
 
     /// <summary>
     /// The longhands a declaration of <paramref name="property"/> sets, each with its part of
-    /// <paramref name="value"/>, or none when it is not a modelled shorthand.
+    /// <paramref name="value"/>, or none when it is not a modelled shorthand. They are pending when the
+    /// value has something to substitute, and the shorthand with them: should that make it invalid, all are
+    /// unset.
     /// </summary>
-    private static KeyValuePair<string, string>[] ShorthandLonghands(string property, string value)
+    private static Longhand[] ShorthandLonghands(string property, string value)
     {
         if (LonghandCache.TryGetValue((property, value), out var cached))
             return cached;
 
+        var parts = SplitShorthand(property, value);
+        Longhand[] longhands;
+        if (!ContainsSubstitutionFunction(value))
+        {
+            longhands = [.. parts.Select(static part => new Longhand(part.Key, part.Value, null))];
+        }
+        else if (SplitShorthand(property, "unset") is { Count: > 0 } all)
+        {
+            // All of them, as a keyword is the value of each. The text need not have a part for every one.
+            var shorthand = new PendingShorthand(property, value);
+            longhands =
+            [
+                new Longhand(property, value, shorthand),
+                .. all.Keys.Select(name => new Longhand(name, parts.GetValueOrDefault(name, string.Empty), shorthand)),
+            ];
+        }
+        else
+        {
+            longhands = [];
+        }
+
+        if (LonghandCache.Count >= LonghandCacheLimit)
+            LonghandCache.Clear();
+        LonghandCache.TryAdd((property, value), longhands);
+        return longhands;
+    }
+
+    /// <summary>
+    /// The part of <paramref name="value"/> each longhand of <paramref name="property"/> gets, or none
+    /// when it is not a modelled shorthand.
+    /// </summary>
+    private static Dictionary<string, string> SplitShorthand(string property, string value)
+    {
         // Expand the shorthand in isolation: ExpandCssShorthands is additive and only
         // fills longhands, so every key it adds beyond the shorthand itself is exactly
         // one of that shorthand's longhands, with the shorthand's own value split per
@@ -1457,15 +1584,8 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
             [property] = Calculate(property, value),
         };
         ExpandCssShorthands(expanded);
-
-        var longhands = expanded.Count == 1
-            ? [] // not a modelled shorthand — nothing expanded
-            : expanded.Where(kv => !string.Equals(kv.Key, property, StringComparison.OrdinalIgnoreCase)).ToArray();
-
-        if (LonghandCache.Count >= LonghandCacheLimit)
-            LonghandCache.Clear();
-        LonghandCache.TryAdd((property, value), longhands);
-        return longhands;
+        expanded.Remove(property);
+        return expanded;
     }
 
     /// <summary>
@@ -1487,9 +1607,10 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
     private static int NormalRankOf(int rank) =>
         rank >= FirstImportantRank ? 2 * FirstImportantRank - 1 - rank : rank;
 
-    private sealed class CascadeSlot(string value, int rank, int layerIndex, int specificity, int order)
+    private sealed class CascadeSlot(string value, PendingShorthand? shorthand, int rank, int layerIndex, int specificity, int order)
     {
         public string Value { get; set; } = value;
+        public PendingShorthand? Shorthand { get; set; } = shorthand; // What the value is pending on, if it is.
         public int Rank { get; } = rank;
         public int LayerIndex { get; } = layerIndex;
         public int Specificity { get; set; } = specificity;
