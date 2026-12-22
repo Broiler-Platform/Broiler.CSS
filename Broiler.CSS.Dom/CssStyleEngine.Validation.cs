@@ -270,6 +270,22 @@ public sealed partial class CssStyleEngine
                     or "visiblestroke" or "visible" or "painted" or "fill"
                     or "stroke" or "all" or "bounding-box";
 
+            case ListStyle:
+                return SplitListStyle(v) is not null;
+
+            case "list-style-position":
+                return v is "inside" or "outside";
+
+            case "list-style-image":
+                return v == "none" || (SplitCssValues(SeparateParts(v)) is [var image] && IsImagePart(image));
+
+            case "border-collapse":
+                return v is "collapse" or "separate";
+
+            case "border-spacing":
+                return SplitCssValues(SeparateParts(v)) is { Length: 1 or 2 } spacing &&
+                    spacing.All(static part => part is not ("thin" or "medium" or "thick") && IsLineWidth(part));
+
             case "list-style-type":
                 return v is "disc" or "circle" or "square" or "decimal"
                     or "decimal-leading-zero" or "lower-roman" or "upper-roman"

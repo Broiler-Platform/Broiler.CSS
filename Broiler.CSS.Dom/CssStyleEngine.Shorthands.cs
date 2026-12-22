@@ -15,8 +15,8 @@ public sealed partial class CssStyleEngine
     /// <summary>
     /// Public entry point to the CSS shorthand-expansion pass. Given a property map, fills in
     /// longhand properties for any shorthands present (font, margin/padding/border families, inset,
-    /// background, outline, overflow, overscroll-behavior, container, and the flow-relative ones of
-    /// CSS Logical Properties, whose longhands are flow-relative as well). Additive and idempotent:
+    /// background, outline, list-style, overflow, overscroll-behavior, container, and the flow-relative ones
+    /// of CSS Logical Properties, whose longhands are flow-relative as well). Additive and idempotent:
     /// it never removes the shorthand key and never overwrites a longhand that is already present.
     /// This is the single canonical implementation — <c>Broiler.HtmlBridge</c> routes its
     /// computed/declared style maps through it instead of a bridge-private copy that could drift
@@ -78,6 +78,9 @@ public sealed partial class CssStyleEngine
 
         if (computed.TryGetValue("background", out var bgVal))
             ExpandBackgroundShorthand(computed, bgVal);
+
+        if (computed.TryGetValue(ListStyle, out var listStyleVal))
+            ExpandListStyleShorthand(computed, listStyleVal);
 
         if (computed.TryGetValue("container", out var containerVal))
             ExpandContainerShorthand(computed, containerVal);
@@ -591,6 +594,60 @@ public sealed partial class CssStyleEngine
         }
     }
 
+    private const string ListStyle = "list-style";
+
+    /// <summary>
+    /// CSS Lists 3 §list-style-property: sets the marker of a list item, its position and its image, and always all
+    /// three. What the <paramref name="value"/> leaves out is initial.
+    /// </summary>
+    private static void ExpandListStyleShorthand(IDictionary<string, string> computed, string value)
+    {
+        if (TryExpandCssWideKeyword(computed, value, "list-style-type", "list-style-position", "list-style-image") ||
+            SplitListStyle(value) is not var (type, position, image))
+        {
+            return;
+        }
+
+        computed.TryAdd("list-style-type", type);
+        computed.TryAdd("list-style-position", position);
+        computed.TryAdd("list-style-image", image);
+    }
+
+    /// <summary>
+    /// The parts of a <c>list-style</c>, which can come in any order, or null if it is invalid. A <c>none</c> stands
+    /// for the type or for the image, whichever has no other part, and by itself for both.
+    /// </summary>
+    private static (string Type, string Position, string Image)? SplitListStyle(string value)
+    {
+        string? type = null, position = null, image = null;
+        var parts = SplitCssValues(SeparateParts(value));
+        var nones = 0;
+        foreach (var part in parts)
+        {
+            if (IsKeyword(part, "none"))
+                nones++;
+            else if (position is null && (IsKeyword(part, "inside") || IsKeyword(part, "outside")))
+                position = part.ToLowerInvariant();
+            else if (type is null && IsCounterStyle(part))
+                type = part;
+            else if (image is null && IsImagePart(part))
+                image = part;
+            else
+                return null;
+        }
+
+        if (parts.Length == 0 || nones > (type is null ? 1 : 0) + (image is null ? 1 : 0))
+            return null;
+
+        return (type ?? (nones > 0 ? "none" : CssInitialValues["list-style-type"]),
+            position ?? CssInitialValues["list-style-position"],
+            image ?? CssInitialValues["list-style-image"]);
+
+        // A name can be that of an @counter-style, so any will do, even the `outside` in `inside outside`.
+        static bool IsCounterStyle(string part) => part[0] is '"' or '\'' ||
+            part.StartsWith("symbols(", StringComparison.OrdinalIgnoreCase) || IsCustomIdentifier(part);
+    }
+
     /// <summary>
     /// CSS Conditional 5 §container-shorthand: sets <c>container-name</c> and <c>container-type</c>, and
     /// always both. Otherwise a type declared earlier would survive <c>container: main</c>.
@@ -669,16 +726,27 @@ public sealed partial class CssStyleEngine
     }
 
     /// <summary>
-    /// Splits <paramref name="value"/> at the white space outside parentheses. With <paramref name="slash"/>,
-    /// a slash there is a part too, with white space around it or not: <c>center/cover</c> is three.
+    /// Splits <paramref name="value"/> at the white space outside parentheses and strings. With
+    /// <paramref name="slash"/>, a slash there is a part too, with white space around it or not:
+    /// <c>center/cover</c> is three.
     /// </summary>
     private static string[] SplitCssValues(string value, bool slash = false)
     {
         var parts = new List<string>();
         var sb = new StringBuilder();
         int depth = 0;
-        foreach (char c in value)
+        for (int i = 0; i < value.Length; i++)
         {
+            char c = value[i];
+            if (depth == 0 && c is '"' or '\'')
+            {
+                int start = i;
+                while (++i < value.Length && value[i] != c)
+                    i += value[i] == '\\' ? 1 : 0;
+                sb.Append(value, start, Math.Min(i + 1, value.Length) - start);
+                continue;
+            }
+
             if (c == '(') depth++;
             else if (c == ')' && depth > 0) depth--;
 

@@ -14,6 +14,7 @@ public sealed class CssComputedDefaultsTests
     [InlineData("border-bottom-left-radius", "0px")]
     [InlineData("overscroll-behavior", "auto")]
     [InlineData("overscroll-behavior-y", "auto")]
+    [InlineData("list-style-image", "none")]
     public void InitialValues_Exposes_Canonical_Defaults(string property, string expected)
     {
         Assert.True(CssComputedDefaults.InitialValues.TryGetValue(property, out var value));
@@ -33,6 +34,11 @@ public sealed class CssComputedDefaultsTests
     [InlineData("text-align-last", true)]
     [InlineData("writing-mode", true)]
     [InlineData("pointer-events", true)]
+    [InlineData("list-style-type", true)]
+    [InlineData("list-style-position", true)]
+    [InlineData("list-style-image", true)]
+    [InlineData("border-collapse", true)]
+    [InlineData("border-spacing", true)]
     [InlineData("width", false)]
     [InlineData("margin-top", false)]
     [InlineData("display", false)]

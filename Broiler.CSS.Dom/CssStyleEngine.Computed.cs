@@ -685,6 +685,43 @@ public sealed partial class CssStyleEngine
     private static string FormatPx(double value) =>
         $"{Math.Round(value).ToString(CultureInfo.InvariantCulture)}px";
 
+    // ---- What browsers reset -------------------------------------------------
+
+    /// <summary>
+    /// The inherited properties that the style sheet of every browser sets on <paramref name="element"/>: how the borders
+    /// of a table are drawn, and the markers of a list (HTML, Rendering). It does not take them from its parent, unless
+    /// it is told to.
+    /// </summary>
+    /// <remarks>
+    /// A host need not have that style sheet, and HtmlBridge has none. A table in a cell of another one would have the
+    /// borders of that, and a list in a menu without markers would have none either. They have the initial value instead.
+    /// </remarks>
+    private static string[] ResetByBrowsers(DomElement element) => !CssSelectorMatcher.IsHtmlElement(element) ? [] : TagLower(element) switch
+    {
+        "table" => TableResets,
+        "ul" or "ol" or "menu" or "dir" => ListResets,
+        _ => [],
+    };
+
+    private static readonly string[] TableResets = ["border-collapse", "border-spacing"];
+    private static readonly string[] ListResets = ["list-style-type"];
+
+    /// <summary>
+    /// Has <paramref name="computed"/> say for each of <paramref name="reset"/> whether it is inherited, before <c>all</c>
+    /// is gone. A revert keyword goes back to the style sheet of the browser and is no reason to inherit.
+    /// </summary>
+    private static void ResolveResets(Dictionary<string, string> computed, string[] reset)
+    {
+        foreach (var property in reset)
+        {
+            var keyword = computed.GetValueOrDefault(property) ?? computed.GetValueOrDefault(All);
+            if (IsKeyword(keyword, "inherit") || IsKeyword(keyword, "unset"))
+                computed[property] = keyword!;
+            else if (IsKeyword(keyword, "revert") || IsKeyword(keyword, "revert-layer"))
+                computed.Remove(property);
+        }
+    }
+
     // ---- Property metadata -------------------------------------------------
 
     // Canonical initial-value and inherited-property tables live in the shared
