@@ -554,14 +554,23 @@ public sealed class CssKernelTests
 
     /// <summary>
     /// <c>&amp;</c> is <c>:is()</c> around the parent's selector (CSS Nesting 1). The text of the selector alone
-    /// takes its place only where that means the same: at the start, or for a parent that is one compound. A name
-    /// right behind the <c>&amp;</c> is invalid, as only Sass makes a class name of <c>&amp;-primary</c>.
+    /// takes its place only where that means the same: at the start, also of a selector in an argument other than
+    /// that of <c>:has()</c>, or for a parent that is one compound. A name right behind the <c>&amp;</c> is
+    /// invalid, as only Sass makes a class name of <c>&amp;-primary</c>.
     /// </summary>
     [Theory]
     [InlineData(".nav .item", "&:hover", ".nav .item:hover")]
     [InlineData(".nav .item", "& + &", ".nav .item + :is(.nav .item)")]
     [InlineData(".nav .item", ".dark &", ".dark :is(.nav .item)")]
     [InlineData(".nav .item", ":has(&)", ":has(:is(.nav .item))")]
+    [InlineData(".nav .item", "p:has(> b, &)", "p:has(> b, :is(.nav .item))")]
+    [InlineData(".nav .item", "a:not(&)", "a:not(.nav .item)")]
+    [InlineData(".nav .item", ":is(.x, & > b)", ":is(.x, .nav .item > b)")]
+    [InlineData(".nav .item", "a:not(.x &)", "a:not(.x :is(.nav .item))")]
+    [InlineData(".nav .item", @".x\(&", @".x\(:is(.nav .item)")]
+    [InlineData(".wrap .btn", ".wrap &", ".wrap :is(.wrap .btn)")]
+    [InlineData(".wrap .btn", "&.x", ".wrap .btn.x")]
+    [InlineData(".wrap .btn", "& > .y", ".wrap .btn > .y")]
     [InlineData("li:nth-child(2n + 1)", ".dark &", ".dark li:nth-child(2n + 1)")]
     [InlineData("li", ".x&", ".x:is(li)")]
     [InlineData("li", @".a\31 &", @".a\31 :is(li)")]

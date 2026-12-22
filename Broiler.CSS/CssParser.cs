@@ -556,7 +556,7 @@ public sealed class CssParser
                     builder.Append(":is()");
                     index = nameEnd - 1;
                 }
-                else if (!needsWrapping && (index == 0 || MeansTheSameUnwrapped(parent, startsCompound)))
+                else if (!needsWrapping && (StartsSelector(selector, index) || MeansTheSameUnwrapped(parent, startsCompound)))
                     builder.Append(parent);
                 else
                     builder.Append(":is(").Append(parent).Append(')');
@@ -566,6 +566,17 @@ public sealed class CssParser
             startsCompound = character is '>' or '+' or '~' or '(' or ',' || char.IsWhiteSpace(character);
         }
         return builder.ToString();
+    }
+
+    // Whether nothing comes before the `&` at <paramref name="index"/> in its selector, which is the nested one
+    // or, as in `a:not(&)`, one in the argument of a pseudo-class. An `:is()` is not only needless there. It
+    // drops a parent that is invalid, and `a:not(:is(.nav :bogus))` matches every link. In a `:has()` something
+    // always comes before, the element it is on: `p:has(.nav .item)` needs the `.nav` inside the p too.
+    private static bool StartsSelector(string selector, int index)
+    {
+        var before = selector.AsSpan(0, index).TrimEnd();
+        return before.IsEmpty ||
+            (before is [.., not '\\', '(' or ','] && !before.Contains(":has(", StringComparison.OrdinalIgnoreCase));
     }
 
     // Whether the text of <paramref name="parent"/>, a single selector, means the same as `:is()` around it in the

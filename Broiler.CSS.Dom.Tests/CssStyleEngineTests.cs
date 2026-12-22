@@ -2298,11 +2298,16 @@ public sealed class CssStyleEngineTests
     // `&` stands for what the parent matches, not for its text. As text, the `& + &` of a rule for `.nav .item`
     // looked for a .nav beside an .item, the `.x&` of one for li for a class "xli", and `&-primary` found the class
     // that Sass would have made of it. A selector that starts with a combinator lost the `&` that it implies.
+    // Inside `:not()` the text is right, and an `:is()` around an invalid parent would match every element there.
     [Theory]
     [InlineData(".nav .item { & + & { color: red; } }", "two three")]
     [InlineData(".nav { .item { & ~ & { color: red; } } }", "two three")]
     [InlineData(".nav .item { @media all { & + & { color: red; } } }", "two three")]
     [InlineData(".nav .item { .dark & { color: red; } }", "one two three")]
+    [InlineData(".nav .item { .nav & { color: red; } }", "one two three")]
+    [InlineData(".item { body & { body & { color: red; } } }", "one two three")]
+    [InlineData(".nav .x { li:not(&) { color: red; } }", "two three")]
+    [InlineData(".nav :bogus { li:not(&) { color: red; } }", "")]
     [InlineData(".nav .item { ul:has(> &) { color: red; } }", "list")]
     [InlineData(".nav .item { .x& { color: red; } }", "one")]
     [InlineData("li { .x& { color: red; } }", "one")]
