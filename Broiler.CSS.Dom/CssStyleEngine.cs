@@ -535,7 +535,7 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
 
         // 3. Shorthand expansion, for what a var() hid from the cascade. It fills in every longhand that is
         // missing, so it comes before step 4, which removes those that a keyword resets to nothing.
-        ExpandCssShorthands(computed, cascaded: true);
+        ExpandCssShorthands(computed);
 
         // 4. CSS-wide keywords (initial/unset/revert resolved; inherit preserved here), and attr() length
         // substitution.
@@ -815,7 +815,7 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
             room: backfillInitials ? CssInitialValues.Count : CssInheritedProperties.Count);
 
         // 4. Shorthand expansion, before the CSS-wide keywords for the reason in ComputeCascadedStyle.
-        ExpandCssShorthands(computed, cascaded: true);
+        ExpandCssShorthands(computed);
 
         // 5. CSS-wide keywords (initial / unset / revert; inherit preserved), and attr() length
         // substitution.
