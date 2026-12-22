@@ -41,6 +41,10 @@ public sealed class CssStyleEngineLogicalSizeTests
         return (engine, element);
     }
 
+    /// <summary>What HtmlBridge copies of a style for a script.</summary>
+    private static IReadOnlyDictionary<string, string> Properties(CssComputedStyle style) =>
+        style.Properties.ToDictionary(StringComparer.OrdinalIgnoreCase);
+
     /// <summary>
     /// Asserts the size of an element everywhere it is read: by a script, by the layout code of HtmlBridge, which
     /// has the sparse styles, and by the renderer. Both names have it. The renderer gets only what is declared,
@@ -51,7 +55,7 @@ public sealed class CssStyleEngineLogicalSizeTests
     {
         foreach (var style in new[]
         {
-            engine.GetComputedStyle(element).AsMap(),
+            Properties(engine.GetComputedStyle(element)),
             engine.GetSparseComputedStyle(element),
             engine.GetSparseComputedStyle(element, sparseInheritance: true),
         })
@@ -154,7 +158,7 @@ public sealed class CssStyleEngineLogicalSizeTests
         var (sameAsWidth, sameAsHeight) = vertical ? ("block-size", "inline-size") : ("inline-size", "block-size");
         foreach (var style in new[]
         {
-            engine.GetComputedStyle(element, pseudoElement: pseudoElement).AsMap(),
+            Properties(engine.GetComputedStyle(element, pseudoElement: pseudoElement)),
             engine.GetSparseComputedStyle(element, pseudoElement),
         })
         {

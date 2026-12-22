@@ -678,6 +678,8 @@ public sealed class CssStyleEngineShadowTreeTests
     [InlineData("slotted", "margin-right", "3px", "p { margin-inline-start: 3px }", "div { direction: rtl }")]
     [InlineData("slotted", "margin-left", "3px", "x-host { direction: rtl } p { margin-inline-start: 3px }", "slot { direction: ltr }")]
     [InlineData("in inner", "margin-top", "3px", "x-host { writing-mode: vertical-rl }", "s { margin-inline-start: 3px }")]
+    [InlineData("slotted", "margin-inline-start", "3px", "p { margin-right: 3px }", "div { direction: rtl }")]
+    [InlineData("in inner", "margin-inline-start", "3px", "x-host { writing-mode: vertical-rl }", "s { margin-top: 3px }")]
     public void What_Is_Inherited_Comes_Through_The_Slot(string name, string property, string value, string pageCss, string componentCss)
     {
         var page = new Page();
