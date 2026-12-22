@@ -2158,12 +2158,14 @@ public sealed class CssStyleEngineTests
 
     // These sheets give Firefox its focus ring back. The matcher guessed that `:-moz-focusring` matches: with
     // Tailwind CSS every element had an outline, with normalize.css every button, and the text of a select
-    // was transparent with Bootstrap 4.
+    // was transparent with Bootstrap 4. The last is Bootstrap's color for a placeholder in Internet Explorer,
+    // which the text of every field had.
     [Theory]
     [InlineData(":-moz-focusring { outline: auto; }", "outline-style")]
     [InlineData("button:-moz-focusring, [type=\"button\"]:-moz-focusring { outline: 1px dotted ButtonText; }", "outline-style")]
     [InlineData("button:-moz-focusring { color: transparent; }", "color")]
-    public void A_Rule_For_Firefox_Styles_Nothing(string css, string property)
+    [InlineData("button:-ms-input-placeholder { color: #6c757d; opacity: 1; }", "color")]
+    public void A_Rule_For_Another_Browser_Styles_Nothing(string css, string property)
     {
         var (_, _, body) = NewDocument();
         var button = body.OwnerDocument.CreateElement("button");
