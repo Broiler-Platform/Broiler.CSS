@@ -499,6 +499,80 @@ public sealed class CssStyleEngineContainerQueryTests
     public void Unknown_Combines_By_Three_Valued_Logic(string query, bool? answer) =>
         AssertAnswer(query, answer);
 
+    // A condition is `not <query-in-parens>`, or <query-in-parens> joined by only `and` or only `or`.
+    // CSS drops a rule with any other, and reads one in parentheses as <general-enclosed>. The queries
+    // in it were evaluated from left to right all the same.
+    [Theory]
+    // An operator without a query before or behind it.
+    [InlineData("(min-width: 50px) and")]
+    [InlineData("(min-width: 500px) and")]
+    [InlineData("(min-width: 50px) or")]
+    [InlineData("and (min-width: 50px)")]
+    [InlineData("(min-width: 50px) and and (max-width: 150px)")]
+    // Two queries without an operator.
+    [InlineData("(min-width: 50px) (max-width: 150px)")]
+    [InlineData("(min-width: 500px) foo (max-width: 150px)")]
+    [InlineData("style(--flag: on) style(--flag: on)")]
+    // Both operators, without parentheses to say which goes first.
+    [InlineData("(min-width: 50px) and (max-width: 150px) or (min-width: 500px)")]
+    [InlineData("(min-width: 500px) or (min-width: 50px) and (max-width: 150px)")]
+    // `not` is for a single query, and that is the whole condition.
+    [InlineData("not (min-width: 500px) and (min-width: 50px)")]
+    [InlineData("not (min-width: 500px) or (min-width: 50px)")]
+    [InlineData("(min-width: 50px) and not (min-width: 500px)")]
+    [InlineData("not not (min-width: 500px)")]
+    [InlineData("(min-width: 50px) not")]
+    // What is not in parentheses is no query, rather than an unknown one that the others can outweigh.
+    [InlineData("(min-width: 50px) or width")]
+    [InlineData("(min-width: 500px) and width")]
+    [InlineData("(min-width: 500px) and [max-width:150px]")]
+    [InlineData("(min-width: 50px) or ,(max-width: 150px)")]
+    [InlineData("(min-width: 50px) or 5foo(width)")]
+    // A function has its parenthesis right behind its name.
+    [InlineData("style (--flag: on)")]
+    public void Condition_Outside_The_Grammar_Is_Unknown(string condition)
+    {
+        AssertAnswer(condition, null);
+        AssertAnswer($"({condition})", null);
+    }
+
+    // What the grammar does have must not be taken for a misfit.
+    [Theory]
+    [InlineData("(min-width: 50px) and (max-width: 150px) and (width)", true)]
+    [InlineData("(min-width: 50px) and (max-width: 150px) and (min-width: 500px)", false)]
+    [InlineData("(min-width: 500px) or (min-width: 400px) or (min-width: 50px)", true)]
+    [InlineData("(min-width: 500px) or (min-width: 400px) or (min-width: 300px)", false)]
+    [InlineData("(min-width: 500px) or ((min-width: 50px) and (max-width: 150px))", true)]
+    [InlineData("(min-width: 50px) and (not (min-width: 500px))", true)]
+    [InlineData("not ((min-width: 50px) and (min-width: 500px))", true)]
+    [InlineData("NOT (min-width: 500px)", true)]
+    [InlineData("(min-width: 50px) And (max-width: 150px) AND (width)", true)]
+    [InlineData("(min-width: 500px)or (min-width: 50px)", true)]
+    // A parenthesis in a string or an escape is not one of the condition's.
+    [InlineData("(min-width: 50px) or style(--flag: \")\")", true)]
+    [InlineData("style(--flag: \"(\") or (min-width: 50px)", true)]
+    [InlineData("not style(--flag: \") and (\")", true)]
+    [InlineData("not style(--flag: \\))", true)]
+    // Unknown, but a query: a function, which is what `not(` starts, and a condition outside the grammar.
+    [InlineData("(min-width: 50px) or not(min-width: 50px)", true)]
+    [InlineData("not(min-width: 500px)", null)]
+    [InlineData("(min-width: 50px) or ((min-width: 500px) and)", true)]
+    [InlineData("(min-width: 500px) and ((min-width: 50px) and)", false)]
+    public void Condition_In_The_Grammar_Has_Its_Answer(string condition, bool? answer)
+    {
+        Assert.Equal(answer == true, Applies(condition));
+        AssertAnswer($"({condition})", answer);
+    }
+
+    // The name of the container is no operand either: this is not `@media screen and (...)`.
+    [Theory]
+    [InlineData("main (min-width: 50px)", true)]
+    [InlineData("main not (min-width: 500px)", true)]
+    [InlineData("main and (min-width: 50px)", false)]
+    [InlineData("main (min-width: 50px) and", false)]
+    public void Condition_After_A_Container_Name_Follows_The_Grammar(string prelude, bool applies) =>
+        Assert.Equal(applies, Applies(prelude, "container-type: inline-size; container-name: main; width: 100px;"));
+
     // Nesting past the engine's limit is a condition it gives up on.
     [Theory]
     [InlineData(20, true)]
@@ -696,21 +770,23 @@ public sealed class CssStyleEngineContainerQueryTests
     public void Size_That_Needs_Layout_Fails_A_Bound_In_Viewport_Units() =>
         AssertAnswer("(min-width: 5vw)", false, "container-type: inline-size; width: auto;", Viewport);
 
-    private static void AssertAnswer(
-        string query, bool? answer, string container = "container-type: inline-size; width: 100px; --flag: on;",
-        CssEnvironment? viewport = null)
-    {
-        Assert.Equal(answer == true, Applies(query));
-        Assert.Equal(answer == false, Applies($"not {query}"));
+    private const string FlaggedContainer = "container-type: inline-size; width: 100px; --flag: on;";
 
-        bool Applies(string condition)
-        {
-            var (engine, target) = BuildStyleScoped(
-                $"div {{ color: rgb(9, 9, 9); }} @container {condition} {{ div {{ color: rgb(1, 2, 3); }} }}",
-                container);
-            engine.UpdateEnvironment(viewport ?? CssEnvironment.Headless);
-            return ColorOf(engine, target) == "rgb(1, 2, 3)";
-        }
+    private static void AssertAnswer(
+        string query, bool? answer, string container = FlaggedContainer, CssEnvironment? viewport = null)
+    {
+        Assert.Equal(answer == true, Applies(query, container, viewport));
+        Assert.Equal(answer == false, Applies($"not {query}", container, viewport));
+    }
+
+    private static bool Applies(
+        string prelude, string container = FlaggedContainer, CssEnvironment? viewport = null)
+    {
+        var (engine, target) = BuildStyleScoped(
+            $"div {{ color: rgb(9, 9, 9); }} @container {prelude} {{ div {{ color: rgb(1, 2, 3); }} }}",
+            container);
+        engine.UpdateEnvironment(viewport ?? CssEnvironment.Headless);
+        return ColorOf(engine, target) == "rgb(1, 2, 3)";
     }
 
     // A style() query grouped with a size query: the group's own parentheses are nesting, but
