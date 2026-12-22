@@ -10,17 +10,6 @@ namespace Broiler.CSS.Cssom;
 /// </summary>
 public static class CssLayerNameMetadata
 {
-    // The CSS-wide keywords. `default` is not one of them: only a <custom-ident> excludes it, and the name of
-    // a layer is made of <ident>s.
-    private static readonly HashSet<string> ReservedKeywords = new(StringComparer.OrdinalIgnoreCase)
-    {
-        "initial",
-        "inherit",
-        "unset",
-        "revert",
-        "revert-layer",
-    };
-
     /// <summary>
     /// Checks whether <paramref name="name"/> represents an anonymous layer (null, empty, or whitespace-only).
     /// </summary>
@@ -29,9 +18,14 @@ public static class CssLayerNameMetadata
     /// <summary>
     /// Checks whether <paramref name="name"/> is a valid CSS Cascade 5 &lt;layer-name&gt;.
     /// A layer name consists of one or more CSS identifiers separated by dots ('.'),
-    /// with no whitespace around the dots. None of the identifier segments may be a
-    /// CSS-wide keyword.
+    /// with no whitespace around the dots. Any identifier will do, <c>default</c> and the
+    /// CSS-wide keywords included.
     /// </summary>
+    /// <remarks>
+    /// CSS Cascade 5 reserves the CSS-wide keywords, and says that a rule with one for a name is
+    /// invalid. Chromium 159 takes them for names like any other. So does this, or a page with such
+    /// a layer would lose the styles in it.
+    /// </remarks>
     public static bool IsValidLayerName(string? name)
     {
         if (string.IsNullOrWhiteSpace(name))
@@ -42,8 +36,8 @@ public static class CssLayerNameMetadata
     }
 
     /// <summary>
-    /// Checks whether <paramref name="ident"/> is a valid single layer-name identifier segment.
-    /// It must be a valid CSS identifier and not a CSS-wide keyword.
+    /// Checks whether <paramref name="ident"/> is a valid single layer-name identifier segment,
+    /// which any CSS identifier is.
     /// </summary>
     public static bool IsValidSegment(string? ident)
     {
@@ -51,14 +45,7 @@ public static class CssLayerNameMetadata
             return false;
 
         var i = 0;
-        if (!TryConsumeIdent(ident, ref i))
-            return false;
-
-        if (i != ident.Length)
-            return false;
-
-        var unescaped = RendererStyleQueries.UnescapeIdentifier(ident);
-        return !ReservedKeywords.Contains(unescaped);
+        return TryConsumeIdent(ident, ref i) && i == ident.Length;
     }
 
     /// <summary>
@@ -67,8 +54,25 @@ public static class CssLayerNameMetadata
     /// keeps its backslash. Two segments are the same name if these texts are equal, case included.
     /// Returns an empty array if <paramref name="name"/> is not a valid layer name.
     /// </summary>
-    public static string[] GetSegments(string? name) =>
-        TryReadSegments(name, out var segments) && !segments.Exists(ReservedKeywords.Contains) ? [.. segments] : [];
+    public static string[] GetSegments(string? name)
+    {
+        var segments = new List<string>();
+        var text = CssSyntax.TrimPreservingEscapes(name ?? string.Empty);
+        var i = 0;
+        while (true)
+        {
+            var start = i;
+            if (!TryConsumeIdent(text, ref i))
+                return [];
+
+            segments.Add(SerializeIdentifier(RendererStyleQueries.UnescapeIdentifier(text[start..i])));
+            if (i == text.Length)
+                return [.. segments];
+
+            if (text[i++] != '.')
+                return [];
+        }
+    }
 
     /// <summary>
     /// Normalizes a layer name by joining its segments, as <see cref="GetSegments"/> writes them, with dots.
@@ -83,9 +87,7 @@ public static class CssLayerNameMetadata
     /// Returns them in declaration order, or an empty array if the statement is invalid.
     /// </summary>
     /// <remarks>
-    /// One malformed name, or none between two commas, makes the whole statement invalid. A reserved one is
-    /// only left out: Chromium 159 takes the CSS-wide keywords for names here, so the others in the statement
-    /// have their place there.
+    /// One invalid name, or none between two commas, makes the whole statement invalid.
     /// </remarks>
     public static string[] ParseStatementLayerNames(string? prelude)
     {
@@ -97,35 +99,13 @@ public static class CssLayerNameMetadata
 
         foreach (var part in CssSyntax.SplitTopLevel(cleaned, ','))
         {
-            if (!TryReadSegments(part, out var segments))
+            if (!IsValidLayerName(part))
                 return [];
 
-            if (!segments.Exists(ReservedKeywords.Contains))
-                result.Add(CssSyntax.TrimPreservingEscapes(part));
+            result.Add(CssSyntax.TrimPreservingEscapes(part));
         }
 
         return result.ToArray();
-    }
-
-    // Reads identifiers joined by dots, which is the form of a layer name, whether or not one is reserved.
-    private static bool TryReadSegments(string? name, out List<string> segments)
-    {
-        segments = [];
-        var text = CssSyntax.TrimPreservingEscapes(name ?? string.Empty);
-        var i = 0;
-        while (true)
-        {
-            var start = i;
-            if (!TryConsumeIdent(text, ref i))
-                return false;
-
-            segments.Add(SerializeIdentifier(RendererStyleQueries.UnescapeIdentifier(text[start..i])));
-            if (i == text.Length)
-                return true;
-
-            if (text[i++] != '.')
-                return false;
-        }
     }
 
     private static bool TryConsumeIdent(string text, ref int i)
