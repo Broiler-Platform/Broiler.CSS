@@ -181,7 +181,7 @@ public sealed partial class CssSelectorMatcher
             or "nth-child" or "nth-last-child" or "nth-of-type" or "nth-last-of-type"
             or "empty" or "root" or "scope" or "not" or "is" or "where" or "-webkit-any" or "has"
             or "lang" or "dir" or "open" or "enabled" or "disabled" or "checked" or "valid" or "invalid"
-            or "required" or "optional" or "link" or "any-link" or "placeholder-shown" => null,
+            or "required" or "optional" or "link" or "any-link" or "-webkit-any-link" or "placeholder-shown" => null,
         // The legacy single-colon pseudo-elements: the cascade styles them as pseudo-elements.
         "before" or "after" or "first-line" or "first-letter" => null,
         "matches" or "any" or "-moz-any" => CssSelectorGapKind.Invalid,

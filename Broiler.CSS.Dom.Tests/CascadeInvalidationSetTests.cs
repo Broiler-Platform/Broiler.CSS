@@ -105,6 +105,7 @@ public class CascadeInvalidationSetTests
     [InlineData("a:link{color:red}", "xlink:href")]
     [InlineData("a:visited{color:red}", "href")]
     [InlineData("a:any-link{color:red}", "href")]
+    [InlineData("a:-webkit-any-link{color:red}", "href")]
     [InlineData("details:open{color:red}", "open")]
     [InlineData("p:lang(en){color:red}", "lang")]
     [InlineData("p:lang(en){color:red}", "xml:lang")]

@@ -870,6 +870,7 @@ public sealed class CssSelectorMatcherTests
             Assert.True(matcher.Matches(fresh, ":link"));
             Assert.False(matcher.Matches(fresh, ":visited"));
             Assert.True(matcher.Matches(visited, ":any-link"));
+            Assert.True(matcher.Matches(visited, ":-webkit-any-link"));
 
             fresh.SetAttribute(CssElementStateMarkup.AttributeName, "visited");
             Assert.False(new CssSelectorMatcher().Matches(fresh, ":visited"));
@@ -880,6 +881,40 @@ public sealed class CssSelectorMatcherTests
         Assert.Equal(CssElementState.Target, CssElementStateMarkup.Parse("visited  target\tbogus"));
         Assert.Equal("target user-interacted user-edited",
             CssElementStateMarkup.Format(CssElementState.Target | CssElementState.UserInteracted | CssElementState.UserEdited | CssElementState.Visited));
+    }
+
+    // :-webkit-any-link is the older spelling of :any-link, and only a link matches either. The older one was
+    // guessed to match, like any other prefixed name: every element did, and TryMatch declined to answer. The
+    // answers are Chromium's.
+    [Theory]
+    [InlineData(":any-link", "a area")]
+    [InlineData(":-webkit-any-link", "a area")]
+    [InlineData("a:-WebKit-Any-Link", "a")]
+    [InlineData(":not(:any-link)", "form input label p link anchor")]
+    [InlineData(":not(:-webkit-any-link)", "form input label p link anchor")]
+    [InlineData("a:not(:-WebKit-Any-Link)", "anchor")]
+    public void Only_A_Link_Matches_Any_Link_In_Either_Spelling(string selector, string expected)
+    {
+        var (document, form) = NewForm();
+        form.Id = "form";
+        Control(document, form, "input", ("id", "input"));
+        Control(document, form, "label", ("id", "label"));
+        Control(document, form, "p", ("id", "p"));
+        Control(document, form, "a", ("id", "a"), ("href", "#"));
+        Control(document, form, "area", ("id", "area"), ("href", "#"));
+        // Neither is a link: it takes an <a> or an <area>, and an href on it.
+        Control(document, form, "link", ("id", "link"), ("href", "#"));
+        Control(document, form, "a", ("id", "anchor"));
+        var matcher = new CssSelectorMatcher();
+
+        var matched = document.Descendants().OfType<DomElement>().Where(element =>
+        {
+            Assert.True(matcher.TryMatch(element, selector, out var matches));
+            Assert.Equal(matches, matcher.Matches(element, selector));
+            return matches;
+        });
+
+        Assert.Equal(expected, string.Join(' ', matched.Select(element => element.Id)));
     }
 
     /// <summary>
