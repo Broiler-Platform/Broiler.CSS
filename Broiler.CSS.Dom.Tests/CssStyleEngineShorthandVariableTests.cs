@@ -325,6 +325,8 @@ public sealed class CssStyleEngineShorthandVariableTests
     [InlineData("div { padding-top: 5px !important; padding: 0 var(--w); }", "padding: 0 var(--w); padding-top: 5px")]
     [InlineData("div { margin: var(--w); margin-inline-start: 5px; }", "margin: var(--w); margin-inline-start: 5px; margin-left: 5px")]
     [InlineData("div { inset: 0 var(--w); inset: 5px; }", "bottom: 5px; inset: 5px; left: 5px; right: 5px; top: 5px")]
+    // What `all` gives a property is no part of its value but all of it, and the CSSOM has that too.
+    [InlineData("div { color: red; all: var(--c); }", "all: var(--c); color: var(--c)")]
     public void Declared_Values_Are_Not_Substituted(string css, string expected)
     {
         var declared = EngineWith(Variables + css).GetCascadedDeclaredValues(Box());
@@ -333,7 +335,10 @@ public sealed class CssStyleEngineShorthandVariableTests
             .Select(static property => $"{property.Key}: {property.Value}")));
     }
 
-    /// <summary>Asserts <paramref name="expected"/>, both for the computed style and for the renderer's cascade.</summary>
+    /// <summary>
+    /// Asserts <paramref name="expected"/>, both for the computed style and for the renderer's cascade. In that the
+    /// color of a border that has none is <c>currentcolor</c>.
+    /// </summary>
     private static void AssertStyle(string css, string expected)
     {
         var box = Box();
@@ -344,7 +349,7 @@ public sealed class CssStyleEngineShorthandVariableTests
         {
             var (property, value) = (part[..part.IndexOf(':')], part[(part.IndexOf(':') + 2)..]);
             Assert.Equal(value, computed.GetPropertyValue(property));
-            Assert.Equal(value, cascaded.GetValueOrDefault(property, string.Empty));
+            Assert.Equal(value, CssComputedStyle.Resolve(cascaded, property, cascaded.GetValueOrDefault(property, string.Empty)));
         }
     }
 

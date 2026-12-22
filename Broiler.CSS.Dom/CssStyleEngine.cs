@@ -157,8 +157,8 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
     /// <remarks>
     /// For a page without shadow trees, and for a sheet of the user agent or the user, which applies in every
     /// tree. A sheet of a page that has some needs <see cref="AddStyleSheet(CssStyleSheet, DomNode)"/>: without
-    /// its tree its rules apply to every element they match, its <c>:host</c> to any element at all, and its
-    /// <c>::slotted()</c> to none.
+    /// its tree its rules apply to every element they match, its <c>:host</c> to any element inside a shadow
+    /// tree and not to the host, and its <c>::slotted()</c> to none.
     /// </remarks>
     public void AddStyleSheet(CssStyleSheet sheet, CssOrigin origin = CssOrigin.Author)
     {
@@ -185,12 +185,35 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
     /// Once a sheet has come with its tree, every element inherits in the flat tree (§3.4): what is in a slot
     /// from the slot, and what is at the top of a shadow tree from the host.
     /// </para>
+    /// <para>
+    /// A sheet that comes from an element should come with that too, by
+    /// <see cref="AddStyleSheet(CssStyleSheet, DomElement, DomNode)"/>.
+    /// </para>
     /// </remarks>
     public void AddStyleSheet(CssStyleSheet sheet, DomNode tree)
     {
         ArgumentNullException.ThrowIfNull(sheet);
         ArgumentNullException.ThrowIfNull(tree);
         Register(new StyleSheetEntry(sheet, CssOrigin.Author, tree));
+    }
+
+    /// <summary>Registers the parsed stylesheet of a <c>&lt;style&gt;</c> or <c>&lt;link&gt;</c>.</summary>
+    /// <param name="sheet">The sheet, which counts as the author's.</param>
+    /// <param name="owner">
+    /// That element. Its parent is the root of an <c>@scope</c> that does not say where it starts (CSS Cascade 6
+    /// §"scope-limits"). In a sheet that comes without its owner, the rules of such an <c>@scope</c> apply to
+    /// nothing in a page, and to the host and its whole tree in a shadow tree. The element may move, as its
+    /// place is looked up when a style is asked for.
+    /// </param>
+    /// <param name="tree">
+    /// The root of the tree it is in, for which see <see cref="AddStyleSheet(CssStyleSheet, DomNode)"/>, or null
+    /// to have the rules apply to every element they match, as for a page without shadow trees.
+    /// </param>
+    public void AddStyleSheet(CssStyleSheet sheet, DomElement owner, DomNode? tree)
+    {
+        ArgumentNullException.ThrowIfNull(sheet);
+        ArgumentNullException.ThrowIfNull(owner);
+        Register(new StyleSheetEntry(sheet, CssOrigin.Author, tree, owner));
     }
 
     // Whether a sheet has come with its tree. A host that gives none, such as a renderer that draws no shadow
@@ -355,14 +378,25 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
         // also every descendant's inheritance source, so the caller gets a copy: handing out the
         // cached instance let a caller that owns its result, as documented, edit later answers.
         if (sparseInheritance && pseudoElement is null)
-            return new Dictionary<string, string>(GetSparseComputedStyleInternal(element, []), StringComparer.OrdinalIgnoreCase);
+            return ResolveColors(new(GetSparseComputedStyleInternal(element, []), StringComparer.OrdinalIgnoreCase));
 
-        return ComputeStyle(
+        return ResolveColors(ComputeStyle(
             element,
             NormalizePseudoElement(pseudoElement),
             [],
             backfillInitials: false,
-            sparseInheritance: sparseInheritance);
+            sparseInheritance: sparseInheritance));
+    }
+
+    /// <summary>
+    /// Gives each color in <paramref name="style"/> that is <c>currentcolor</c> the value that it reads as in a
+    /// <see cref="CssComputedStyle"/>.
+    /// </summary>
+    private static Dictionary<string, string> ResolveColors(Dictionary<string, string> style)
+    {
+        foreach (var (property, value) in SnapshotWhere(style, static (_, value) => IsKeyword(value, "currentcolor")))
+            style[property] = CssComputedStyle.Resolve(style, property, value);
+        return style;
     }
 
     /// <summary>
@@ -377,7 +411,8 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
     /// longhand such as <c>margin-inline-start</c> is there by its own name and by that of the
     /// physical one it stands for on this element, both with the value that wins. A shorthand with a
     /// <c>var()</c> is there by its own name only, and a longhand that it has won is absent: what it gets
-    /// shows when that is substituted, and not before.
+    /// shows when that is substituted, and not before. Where <c>all</c> wins, a property has the value of
+    /// that, which is the same for each, but one that nothing else declares is absent.
     /// </summary>
     public IReadOnlyDictionary<string, string> GetCascadedDeclaredValues(
         DomElement element,
@@ -422,6 +457,10 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
     /// A flow-relative longhand and the physical one that it stands for on this element are one property, and
     /// what wins in the cascade is there by the physical name. Only in vertical text a size that is declared by
     /// its flow-relative name alone keeps that, by which the renderer knows the axis.
+    /// </para>
+    /// <para>
+    /// The color of a border that is declared without one is <c>currentcolor</c>, for the renderer to resolve: the
+    /// color of the text can come from an attribute, which is not in the cascade.
     /// </para>
     /// </remarks>
     public IReadOnlyDictionary<string, string> GetCascadedStyle(
@@ -579,12 +618,13 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
 
         // 3. Shorthand expansion, for a shorthand with a vendor prefix. The cascade has set the longhands of
         // the others. It fills in every longhand that is missing, so it comes before step 4, which removes
-        // those that a keyword resets to nothing.
+        // those that a keyword resets to nothing. Then `all`, for the properties that nothing else sets.
         ExpandPhysicalShorthands(computed);
+        ExpandAll(computed, pseudoElement, parentProps, forRenderer: true);
 
         // 4. CSS-wide keywords (initial/unset/revert resolved; inherit preserved here), and attr() length
         // substitution.
-        ResolveCssWideKeywordProperties(computed, parentProps);
+        ResolveCssWideKeywordProperties(computed, parentProps, forRenderer: true);
         ResolveLengthAttrFunctions(computed, element, _attributesReadByAttr);
 
         // 5. Relative font-weight keywords need the inherited numeric weight.
@@ -595,7 +635,7 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
 
         // 6. Fold any remaining `inherit` to the parent's computed (used) value so the
         // renderer projects a concrete value. Drop it if the parent has none.
-        FoldInheritKeyword(computed, parentProps);
+        FoldInheritKeyword(computed, parentProps, forRenderer: true);
 
         // 7. Last, as what a size inherits is that of the same physical name.
         NameForRenderer(computed, GetCascadedDeclarationMap(element, pseudoElement, includeInlineStyle).Logical);
@@ -637,12 +677,16 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
 
     private static void FoldInheritKeyword(
         Dictionary<string, string> computed,
-        Lazy<IReadOnlyDictionary<string, string>?> parentProps)
+        Lazy<IReadOnlyDictionary<string, string>?> parentProps,
+        bool forRenderer)
     {
         foreach (var (key, _) in SnapshotWhere(computed, static (key, value) =>
             !IsCustomProperty(key) && IsKeyword(value, "inherit")))
         {
-            if (parentProps.Value is { } parent && parent.TryGetValue(key, out var inherited) && !string.IsNullOrWhiteSpace(inherited))
+            // The parent has not inherited what is left to the renderer. If it has the initial value, that may only be
+            // for want of another one.
+            if (parentProps.Value is { } parent && parent.TryGetValue(key, out var inherited) && !string.IsNullOrWhiteSpace(inherited) &&
+                !(forRenderer && InheritedByRenderer.GetValueOrDefault(key) == inherited))
                 computed[key] = inherited;
             else
                 computed.Remove(key);
@@ -867,10 +911,11 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
 
         // 4. Shorthand expansion, before the CSS-wide keywords for the reason in ComputeCascadedStyle.
         ExpandPhysicalShorthands(computed);
+        ExpandAll(computed, pseudoElement, parentStyle, forRenderer: false);
 
         // 5. CSS-wide keywords (initial / unset / revert; inherit preserved), and attr() length
         // substitution.
-        ResolveCssWideKeywordProperties(computed, parentStyle);
+        ResolveCssWideKeywordProperties(computed, parentStyle, forRenderer: false);
         ResolveLengthAttrFunctions(computed, element, _attributesReadByAttr);
 
         // 6. Relative font-weight keywords need the inherited numeric weight.
@@ -887,7 +932,7 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
         // bridge's own model, which folds `inherit` itself, and is left as it was.
         if (!sparseInheritance)
         {
-            FoldInheritKeyword(computed, parentStyle);
+            FoldInheritKeyword(computed, parentStyle, forRenderer: false);
             ResolveComputedFontSize(computed, parentElement, parentProps, ancestorsInProgress);
         }
 
@@ -935,7 +980,7 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
         int room = 0)
     {
         var cascade = GetCascadedDeclarationMap(element, pseudoElement, includeInlineStyle);
-        var (declared, pending, slots, _) = cascade;
+        var (declared, pending, slots, _, _) = cascade;
         var customProperties = GetResolvedCustomProperties(element, pseudoElement, cascade);
         var map = new Dictionary<string, string>(declared.Count + customProperties.Count + room, StringComparer.OrdinalIgnoreCase);
         PendingShorthand? substituted = null;
@@ -973,6 +1018,10 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
         // missing further up the tree.
         foreach (var kv in customProperties)
             Add(kv.Key, kv.Value);
+
+        // For the color itself, the keyword stands for the inherited one.
+        if (map.TryGetValue("color", out var color) && IsKeyword(color, "currentcolor"))
+            map["color"] = "inherit";
         return map;
 
         void Add(string name, string value) =>
@@ -1028,6 +1077,7 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
     /// </summary>
     private string? SubstitutedValueOf(DomElement element, CascadedDeclarations cascade, string property)
     {
+        property = cascade.NameFor(property);
         if (!cascade.Values.TryGetValue(property, out var value))
             return null;
 
@@ -1126,19 +1176,30 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
     /// <param name="Slots">
     /// The slots of the values that need more than their text when their functions are substituted. One may come
     /// to a revert keyword, and what is below it counts then (<see cref="CascadeSlot.MayRevert"/>). Another is
-    /// declared by a flow-relative name, by which it is checked and is found in a shorthand. Null if there are
-    /// none.
+    /// declared by a flow-relative name, by which it is checked and is found in a shorthand, or by <c>all</c>.
+    /// Null if there are none.
     /// </param>
     /// <param name="Logical">
     /// The flow-relative longhands that are declared. The others have them by the names of the physical ones
     /// they stand for. Null if there are none.
     /// </param>
+    /// <param name="DeclaresAll">
+    /// Whether <c>all</c> is among them. The properties that have other declarations too have its value where it wins.
+    /// The rest are not there: see <see cref="NameFor"/>.
+    /// </param>
     private sealed record CascadedDeclarations(
         IReadOnlyDictionary<string, string> Values,
         IReadOnlyDictionary<string, PendingShorthand>? Pending,
         IReadOnlyDictionary<string, CascadeSlot>? Slots,
-        IReadOnlyList<LogicalName>? Logical)
+        IReadOnlyList<LogicalName>? Logical,
+        bool DeclaresAll)
     {
+        /// <summary>
+        /// The name by which <paramref name="property"/> has its value: its own, or <c>all</c> if nothing else sets it.
+        /// </summary>
+        public string NameFor(string property) =>
+            DeclaresAll && !Values.ContainsKey(property) && IsSetByAll(property) ? All : property;
+
         /// <summary>
         /// The size container that the declarations make of the element, or null if no container query has
         /// found it to be one yet.
@@ -1297,7 +1358,7 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
                     continue;
 
                 var layerOrder = layerOrders[(entry.Origin, entry.Tree)];
-                CollectFromRules(entry.Sheet.Rules, source, layerOrder, CssCascadeLayerOrder.UnlayeredIndex, scope: null, scopes, element, pseudoElement, winners, ref order);
+                CollectFromRules(entry.Sheet.Rules, source, entry.Owner, layerOrder, CssCascadeLayerOrder.UnlayeredIndex, scope: null, scopes, element, pseudoElement, winners, ref order);
             }
         }
 
@@ -1308,6 +1369,7 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
             AddDeclarations(winners, declarations, pseudoElement, CssRuleSource.WithoutTree(CssOrigin.Author), CssCascadeLayerOrder.UnlayeredIndex, match, ref order);
         }
 
+        SpreadAll(winners);
         var logical = FileLogicalDeclarations(element, pseudoElement, inline, winners);
         return DeclarationsOf(winners, logical);
     }
@@ -1323,17 +1385,18 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
         var map = new Dictionary<string, string>(winners.Count, StringComparer.OrdinalIgnoreCase);
         Dictionary<string, PendingShorthand>? pending = null;
         Dictionary<string, CascadeSlot>? slots = null;
+        var declaresAll = winners.ContainsKey(All);
         foreach (var (prop, head) in winners)
         {
             var current = head.RollBack();
             map[prop] = current.Value;
             if (current.Shorthand is { } shorthand)
                 (pending ??= new(StringComparer.OrdinalIgnoreCase)).Add(prop, shorthand);
-            if (current.MayRevert || (logical is not null && current.IsSubstitutedByAnotherNameThan(prop)))
+            if (current.MayRevert || ((logical is not null || declaresAll) && current.IsSubstitutedByAnotherNameThan(prop)))
                 (slots ??= new(StringComparer.OrdinalIgnoreCase)).Add(prop, current);
         }
 
-        return new CascadedDeclarations(map, pending, slots, logical);
+        return new CascadedDeclarations(map, pending, slots, logical, declaresAll);
     }
 
     /// <summary>
@@ -1534,6 +1597,7 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
     private void CollectFromRules(
         IReadOnlyList<CssRule> rules,
         CssRuleSource source,
+        DomElement? owner,
         CssCascadeLayerOrder layerOrder,
         int layerIndex,
         CssCascadeScope? scope,
@@ -1554,12 +1618,12 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
 
                 case CssAtRule atRule when atRule.Name.Equals("media", StringComparison.OrdinalIgnoreCase):
                     if (MediaApplies(atRule.Prelude))
-                        CollectFromRules(atRule.Rules, source, layerOrder, layerIndex, scope, scopes, element, pseudoElement, winners, ref order);
+                        CollectFromRules(atRule.Rules, source, owner, layerOrder, layerIndex, scope, scopes, element, pseudoElement, winners, ref order);
                     break;
 
                 case CssAtRule atRule when atRule.Name.Equals("supports", StringComparison.OrdinalIgnoreCase):
                     if (SupportsApplies(atRule.Prelude))
-                        CollectFromRules(atRule.Rules, source, layerOrder, layerIndex, scope, scopes, element, pseudoElement, winners, ref order);
+                        CollectFromRules(atRule.Rules, source, owner, layerOrder, layerIndex, scope, scopes, element, pseudoElement, winners, ref order);
                     break;
 
                 case CssAtRule atRule when atRule.Name.Equals("container", StringComparison.OrdinalIgnoreCase):
@@ -1567,12 +1631,12 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
                     // satisfies the size condition. An unresolved container/size evaluates to false,
                     // matching the prior behaviour of ignoring the rule (see CssStyleEngine.ContainerQueries).
                     if (EvaluateContainerQuery(atRule.Prelude, element, pseudoElement))
-                        CollectFromRules(atRule.Rules, source, layerOrder, layerIndex, scope, scopes, element, pseudoElement, winners, ref order);
+                        CollectFromRules(atRule.Rules, source, owner, layerOrder, layerIndex, scope, scopes, element, pseudoElement, winners, ref order);
                     break;
 
                 case CssAtRule atRule when atRule.Name.Equals("scope", StringComparison.OrdinalIgnoreCase):
-                    if (CssCascadeScope.Create(atRule, scope, source.Tree) is { } innerScope)
-                        CollectFromRules(atRule.Rules, source, layerOrder, layerIndex, innerScope, scopes, element, pseudoElement, winners, ref order);
+                    if (CssCascadeScope.Create(atRule, scope, source.Tree, owner) is { } innerScope)
+                        CollectFromRules(atRule.Rules, source, owner, layerOrder, layerIndex, innerScope, scopes, element, pseudoElement, winners, ref order);
                     break;
 
                 case CssAtRule atRule when atRule.Name.Equals("layer", StringComparison.OrdinalIgnoreCase):
@@ -1581,7 +1645,7 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
                         // A block without an index has an invalid name, and nothing in it applies.
                         var nestedLayerIndex = layerOrder.GetLayerIndex(atRule);
                         if (nestedLayerIndex >= 0)
-                            CollectFromRules(atRule.Rules, source, layerOrder, nestedLayerIndex, scope, scopes, element, pseudoElement, winners, ref order);
+                            CollectFromRules(atRule.Rules, source, owner, layerOrder, nestedLayerIndex, scope, scopes, element, pseudoElement, winners, ref order);
                     }
                     break;
             }
@@ -1875,7 +1939,7 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
 
     private sealed class CascadeSlot(string name, string value, PendingShorthand? shorthand, int rank, int layerIndex, int specificity, int proximity, int order)
     {
-        public string Name { get; set; } = name; // By which it is declared. It can be a flow-relative one of the property.
+        public string Name { get; set; } = name; // By which it is declared. It can be a flow-relative one of the property, or `all`.
         public string Value { get; set; } = value;
         public PendingShorthand? Shorthand { get; set; } = shorthand; // What the value is pending on, if it is.
         public int Rank { get; } = rank;
@@ -1985,8 +2049,12 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
         }
     }
 
-    /// <summary>A registered style sheet, its origin, and the root of the tree it belongs to, if it was given one.</summary>
-    internal readonly record struct StyleSheetEntry(CssStyleSheet Sheet, CssOrigin Origin, DomNode? Tree = null);
+    /// <summary>
+    /// A registered style sheet, its origin, and the root of the tree it belongs to and the element it comes
+    /// from, if it was given them.
+    /// </summary>
+    internal readonly record struct StyleSheetEntry(
+        CssStyleSheet Sheet, CssOrigin Origin, DomNode? Tree = null, DomElement? Owner = null);
 
     // ---- Pseudo-element targeting -----------------------------------------
 
@@ -2127,7 +2195,8 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
 
     private static bool IsFirstLineOrLetterProperty(string propertyName) =>
         propertyName.StartsWith("--", StringComparison.Ordinal)
-        || propertyName is "color"
+        || propertyName is "all"
+        or "color"
         or "background-color"
         or "font"
         or "font-family"

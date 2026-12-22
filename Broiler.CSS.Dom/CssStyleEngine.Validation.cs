@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Frozen;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
@@ -17,12 +18,12 @@ public sealed partial class CssStyleEngine
     /// CSS error recovery: returns <c>false</c> for values that are clearly
     /// invalid for the given property, so an invalid declaration is dropped and a
     /// previously cascaded valid value wins (CSS Syntax §4 / CSS 2.1 §4.1.8). Only
-    /// properties with a closed set of keyword values are validated, and the
-    /// flow-relative ones; everything else accepts any non-empty value, and a
-    /// custom property an empty one too.
-    /// Nothing is valid for <c>-ms-</c>, <c>-moz-</c> and <c>-o-writing-mode</c>,
-    /// and a <c>{}</c> block (<see cref="CssParser.HasStrayBlock"/>) only for a
-    /// custom property.
+    /// properties with a closed set of keyword values are validated, the sizes with
+    /// their limits, and the flow-relative ones; everything else accepts nearly any
+    /// non-empty value, and a custom property an empty one too.
+    /// Nothing is valid for <c>-ms-</c>, <c>-moz-</c> and <c>-o-writing-mode</c>, nor
+    /// for <c>all</c> with a prefix, and a <c>{}</c> block
+    /// (<see cref="CssParser.HasStrayBlock"/>) only for a custom property.
     /// The supplied value must already have its <c>!important</c> flag stripped (the
     /// engine tracks importance separately).
     /// </summary>
@@ -38,10 +39,11 @@ public sealed partial class CssStyleEngine
 
         // Chromium ignores these names, whatever they are given. Here they would count for writing-mode, as
         // the cascade and its consumers file each prefixed name under the plain one: pages carry
-        // `-ms-writing-mode: tb-rl` for old Internet Explorer next to the standard property. Every
-        // declaration is asked, and few start like that.
+        // `-ms-writing-mode: tb-rl` for old Internet Explorer next to the standard property. And `-webkit-all`
+        // would count for `all`. Every declaration is asked, and few start like that.
         if (property.StartsWith('-') && (IsKeyword(property, "-ms-writing-mode") ||
-            IsKeyword(property, "-moz-writing-mode") || IsKeyword(property, "-o-writing-mode")))
+            IsKeyword(property, "-moz-writing-mode") || IsKeyword(property, "-o-writing-mode") ||
+            (property.EndsWith("-all", StringComparison.OrdinalIgnoreCase) && !IsCustomProperty(property))))
         {
             return false;
         }
@@ -61,6 +63,10 @@ public sealed partial class CssStyleEngine
         if (ContainsSubstitutionFunction(v))
             return true;
 
+        // It takes nothing but these keywords.
+        if (IsKeyword(property, All))
+            return false;
+
         // A flow-relative property is checked in full. It wins over a physical one that it comes after, and an invalid
         // `padding-inline-start` would take the place of a valid `padding-left`, which itself still takes nearly any
         // value. In quirks mode, too, it has no length without a unit.
@@ -73,13 +79,12 @@ public sealed partial class CssStyleEngine
             property = CssFlow.Initial.PhysicalNameOf(property) ?? property;
         }
 
-        // A width and a height have a grammar of their own, and the checks of other lengths would find nothing
-        // more. Acid2 has one of them: its `width: 200` must yield to the earlier `width: 2em`, and honouring the
-        // bare number stretched the bottom line of the face nearly three times its width. In quirks mode a unit can
-        // be missing.
-        var isLengthPercentage = IsLengthPercentageProperty(property);
-        if (isLengthPercentage && (IsKeyword(property, "width") || IsKeyword(property, "height")))
-            return IsSizeValue(v) || (CssDocumentMode.QuirksMode && IsUnitlessSize(v));
+        // A width, a height and the limits of both have a grammar of their own, and the checks of other lengths would
+        // find nothing more. Acid2 has one of them: its `width: 200` must yield to the earlier `width: 2em`, and
+        // honouring the bare number stretched the bottom line of the face nearly three times its width. In quirks
+        // mode a unit can be missing.
+        if (InitialSizes.TryGetValue(property, out var initial))
+            return v == initial || IsSizeValue(v) || (CssDocumentMode.QuirksMode && IsUnitlessSize(v));
 
         // CSS Values 4 §10 (calc-type-checking): inside a min()/max()/clamp() used
         // in a <length-percentage> context every argument must itself resolve to a
@@ -91,6 +96,7 @@ public sealed partial class CssStyleEngine
         // yields to the earlier `height: min(100%)`). calc() is intentionally not
         // checked: a <number> is a valid operand there (e.g. `calc(100% / 3)`), and
         // that number can come from a comparison (e.g. `calc(10px * max(1, 2))`).
+        var isLengthPercentage = IsLengthPercentageProperty(property);
         if (isLengthPercentage && ComparisonMathFunctionHasBareNumberArgument(v) &&
             !Array.TrueForAll(SplitCssValues(v), CssLengthParser.IsValidLength))
         {
@@ -419,29 +425,41 @@ public sealed partial class CssStyleEngine
         if (isIntrinsic)
             return part == "none" || (part is not ("thin" or "medium" or "thick") && IsLineWidth(part));
 
-        return property switch
-        {
-            "inline-size" or "block-size" => true, // Checked in full by the physical name, too.
-            "min-inline-size" or "min-block-size" => IsSizeValue(part),
-            "max-inline-size" or "max-block-size" => part == "none" || (part != "auto" && IsSizeValue(part)),
+        // A size, or a limit of one, is checked in full by its physical name.
+        if (property.EndsWith("-size", StringComparison.Ordinal))
+            return true;
 
-            // The start and the end of an axis take what the shorthand for the two takes once.
-            _ => FitsShorthand(property.Replace("-start", "").Replace("-end", ""), part),
-        };
+        // The start and the end of an axis take what the shorthand for the two takes once.
+        return FitsShorthand(property.Replace("-start", "").Replace("-end", ""), part);
     }
 
     /// <summary>
-    /// CSS Sizing 4: <c>auto | &lt;length-percentage [0,∞]&gt; | min-content | max-content | fit-content |
-    /// stretch</c>, and the older names that Chromium has for the last four. The arguments of <c>calc-size()</c>
-    /// are not checked.
+    /// A width, a height and the limits of both, each with its initial value. That is the only keyword in which
+    /// their grammars differ, and <see cref="IsSizeValue"/> has the rest.
+    /// </summary>
+    private static readonly FrozenDictionary<string, string> InitialSizes = new Dictionary<string, string>
+    {
+        ["width"] = "auto",
+        ["height"] = "auto",
+        ["min-width"] = "auto",
+        ["min-height"] = "auto",
+        ["max-width"] = "none",
+        ["max-height"] = "none",
+    }.ToFrozenDictionary(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// CSS Sizing 4, without <see cref="InitialSizes"/>: <c>&lt;length-percentage [0,∞]&gt; | min-content |
+    /// max-content | fit-content | stretch</c>, and the older names that Chromium has for the last four. The
+    /// arguments of <c>calc-size()</c> are not checked.
     /// </summary>
     /// <remarks>
     /// An invalid size has to be dropped here, in the cascade. It would win over the valid one before it, and
-    /// layout gives a box no width at all if it cannot read the one it gets. It cannot read all of the valid
-    /// ones either, such as <c>stretch</c>, but those are up to layout.
+    /// layout takes most of those that it cannot read for 0. A box with such a width has none, and neither has one
+    /// with such a maximum, whatever its width is. Layout cannot read all of the valid ones either, such as
+    /// <c>stretch</c>, but those are up to layout.
     /// </remarks>
     private static bool IsSizeValue(string value) =>
-        value is "auto" or "min-content" or "max-content" or "fit-content" or "stretch"
+        value is "min-content" or "max-content" or "fit-content" or "stretch"
             or "-webkit-min-content" or "-webkit-max-content" or "-webkit-fit-content" or "-webkit-fill-available" ||
         (CssLengthParser.IsLengthPercentage(value) && !IsBelowZero(value)) ||
         (value.StartsWith("calc-size(", StringComparison.Ordinal) && IsFunctionToken(value));
@@ -601,15 +619,13 @@ public sealed partial class CssStyleEngine
 
     // Properties whose grammar takes a <length-percentage> (optionally alongside
     // keywords such as auto/none), where a min()/max()/clamp() argument may never
-    // be a bare <number>. Kept deliberately conservative — the core sizing, inset,
+    // be a bare <number>. Kept deliberately conservative — the core inset,
     // margin, padding, gap and text-indent/flex-basis families — so the
     // calc-type-checking rejection in IsAcceptableDeclarationValue can only drop a
     // value that is genuinely invalid, never one the renderer would have honoured. A flow-relative
-    // longhand is asked for by its physical name.
+    // longhand is asked for by its physical name, and InitialSizes are checked in full.
     private static readonly HashSet<string> LengthPercentageProperties = new(StringComparer.OrdinalIgnoreCase)
     {
-        "width", "height",
-        "min-width", "min-height", "max-width", "max-height",
         "top", "right", "bottom", "left",
         "inset", "inset-block", "inset-inline",
         "margin", "margin-top", "margin-right", "margin-bottom", "margin-left",

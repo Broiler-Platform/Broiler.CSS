@@ -177,6 +177,7 @@ public sealed partial class CssStyleEngine
     // by IsKnownCssProperty without appearing here.
     private static readonly HashSet<string> KnownProperties = new(StringComparer.OrdinalIgnoreCase)
     {
+        "all",
         // Boxes / positioning
         "display", "position", "top", "right", "bottom", "left", "inset",
         "inset-block", "inset-inline", "inset-block-start", "inset-block-end",

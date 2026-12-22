@@ -26,52 +26,66 @@ internal sealed class CssCascadeScope
 
     private readonly CssCascadeScope? _outer;
     private readonly DomNode? _tree;
-    private readonly CssSelectorMatcher.ParsedSelector[] _start;
+
+    // One of these is null: without a <scope-start> the root is up to the element that the sheet comes from.
+    private readonly DomElement? _owner;
+    private readonly CssSelectorMatcher.ParsedSelector[]? _start;
     private readonly CssSelectorMatcher.ParsedSelector[] _end;
 
     private CssCascadeScope(
         CssCascadeScope? outer,
         DomNode? tree,
-        CssSelectorMatcher.ParsedSelector[] start,
+        DomElement? owner,
+        CssSelectorMatcher.ParsedSelector[]? start,
         CssSelectorMatcher.ParsedSelector[] end,
         CssSelectorKey[] rootKeys)
     {
         _outer = outer;
         _tree = tree;
+        _owner = owner;
         _start = start;
         _end = end;
         RootKeys = rootKeys;
     }
 
-    /// <summary>The keys of the <c>&lt;scope-start&gt;</c>'s selectors. Every scoping root has one of them.</summary>
+    /// <summary>
+    /// The keys of the <c>&lt;scope-start&gt;</c>'s selectors. Every scoping root has one of them. Without a
+    /// <c>&lt;scope-start&gt;</c> there is no telling: the element of the sheet can move.
+    /// </summary>
     internal IReadOnlyList<CssSelectorKey> RootKeys { get; }
 
     /// <summary>
     /// Reads the prelude of <paramref name="rule"/>, an <c>@scope</c> that is itself in <paramref name="outer"/>
     /// or in none, in a sheet of <paramref name="tree"/> or of the page. Null if its rules apply to nothing: the
-    /// prelude is not valid, or has no <c>&lt;scope-start&gt;</c> in a sheet of the page.
+    /// prelude is not valid, or has no <c>&lt;scope-start&gt;</c> in a sheet of the page that came without its
+    /// <paramref name="owner"/>.
     /// </summary>
     /// <remarks>
-    /// Without one the root is the parent of the <c>style</c> or <c>link</c> element that the sheet comes from,
-    /// which the engine is not told. In a shadow tree it takes the host, which is right for a sheet at the top of
-    /// the tree and for a constructed one. In a page the whole document would be wrong for nearly every sheet: it
-    /// is written for the few elements around it, and would style all of them.
+    /// Without a <c>&lt;scope-start&gt;</c> the root is the parent of the owner, the <c>style</c> or <c>link</c>
+    /// element that the sheet comes from. When that is not known, a sheet of a shadow tree has the host for its
+    /// root, which is right for one at the top of the tree and for a constructed one. In a page the whole
+    /// document would be wrong for nearly every sheet: it is written for the few elements around it, and would
+    /// style all of them.
     /// </remarks>
-    internal static CssCascadeScope? Create(CssAtRule rule, CssCascadeScope? outer, DomNode? tree)
+    internal static CssCascadeScope? Create(CssAtRule rule, CssCascadeScope? outer, DomNode? tree, DomElement? owner)
     {
-        if (!TryReadPrelude(rule.Prelude, isNested: outer is not null, out var start, out var end) ||
-            (start is null && tree is not DomShadowRoot))
-        {
+        if (!TryReadPrelude(rule.Prelude, isNested: outer is not null, out var start, out var end))
             return null;
-        }
+
+        var limits = Array.ConvertAll(end, static selector => new CssSelectorMatcher.ParsedSelector(SpellOutRoot(selector)));
+        if (start is null && owner is not null)
+            return new CssCascadeScope(outer, tree, owner, start: null, limits, [CssSelectorKey.Universal]);
+        if (start is null && tree is not DomShadowRoot)
+            return null;
 
         var isRelative = outer is not null && start is not null;
         start ??= [":host"];
         return new CssCascadeScope(
             outer,
             tree,
+            owner: null,
             Array.ConvertAll(start, selector => new CssSelectorMatcher.ParsedSelector(isRelative ? SpellOutRoot(selector) : selector)),
-            Array.ConvertAll(end, static selector => new CssSelectorMatcher.ParsedSelector(SpellOutRoot(selector))),
+            limits,
             Array.ConvertAll(start, CssSelectorParser.GetKey));
     }
 
@@ -164,12 +178,16 @@ internal sealed class CssCascadeScope
     private Root[] FindRoots(CssSelectorMatcher matcher, DomElement element, Root[] outerRoots)
     {
         List<Root>? roots = null;
+        var aroundOwner = _owner is null ? null : ElementAround(_owner);
         var candidate = element;
         for (var proximity = 0; candidate is not null; proximity++, candidate = ParentOf(candidate))
         {
             foreach (var outer in outerRoots)
             {
-                if (proximity <= outer.Proximity && MatchesAny(_start, matcher, candidate, outer.Element))
+                if (proximity <= outer.Proximity &&
+                    (_start is null
+                        ? ReferenceEquals(candidate, aroundOwner)
+                        : MatchesAny(_start, matcher, candidate, outer.Element)))
                 {
                     if (!IsBeyondLimit(matcher, element, candidate))
                         (roots ??= []).Add(new Root(candidate, proximity));
@@ -180,6 +198,13 @@ internal sealed class CssCascadeScope
 
         return roots is null ? [] : [.. roots];
     }
+
+    /// <summary>
+    /// The parent of <paramref name="owner"/>, or the host of the shadow tree that it is at the top of. Asked for
+    /// each time, as the owner can have moved: that clears the styles, but not the rule index with the scopes.
+    /// </summary>
+    private static DomElement? ElementAround(DomElement owner) =>
+        owner.ParentElement ?? (owner.ParentNode as DomShadowRoot)?.Host;
 
     /// <summary>Whether a limit of the scope of <paramref name="root"/> is <paramref name="element"/> or above it.</summary>
     /// <remarks>

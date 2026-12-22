@@ -389,6 +389,7 @@ public sealed class CssKernelTests
     [InlineData("@media all { a { color: rgb(1, 2, 3", "@media all { a { color: rgb(1, 2, 3); } }")]
     [InlineData("a { @media all { color: rgb(1, 2, 3", "a { } @media all { a { color: rgb(1, 2, 3); } }")]
     [InlineData("@font-face { font-family: A; src: url(a.woff2", "@font-face { font-family: A; src: url(a.woff2); }")]
+    [InlineData("@page { @top-left { } size: calc(1in + 2in", "@page { size: calc(1in + 2in); }")]
     [InlineData("a { content: \"x", "a { content: \"x\"; }")]
     [InlineData("@import url(a.css", "@import url(a.css);")]
     [InlineData("@import \"a.css", "@import \"a.css\";")]
@@ -397,7 +398,7 @@ public sealed class CssKernelTests
     [InlineData("a { width: 1px !important /* c", "a { width: 1px !important; }")]
     // Invalid, and still so: the brace is in the function, and a newline does not go in a string. Nor does a
     // space go in a url, whose `/*` opens no comment. Closed at that, it was a valid one for something else.
-    [InlineData("a { width: calc(1px }", "a { width: calc(1px }; }")]
+    [InlineData("a { width: calc(1px }", "a { }")]
     [InlineData("a { content: \"x\n", "a { content: \"x; }")]
     [InlineData("a { cursor: url(http://x.test/a/*b.cur; }", "a { cursor: url(http://x.test/a; }")]
     public void The_End_Of_The_Sheet_Closes_What_Is_Open_In_A_Value(string css, string expected)
@@ -419,6 +420,7 @@ public sealed class CssKernelTests
     [InlineData("a { --p: f(1", "f(1")]
     [InlineData("a { --p: \"x", "\"x")]
     [InlineData("a { --p: f(1 !important", "f(1 !important")]
+    [InlineData("a { --p: f(\"}\" \\}", "f(\"}\" \\}")]
     public void A_Custom_Property_Keeps_Its_Text_Open(string css, string expected)
     {
         var rule = Assert.IsType<CssStyleRule>(Assert.Single(new CssParser().ParseStyleSheet(css).Rules));
@@ -436,6 +438,35 @@ public sealed class CssKernelTests
         var property = Assert.IsType<CssAtRule>(Assert.Single(sheet.Rules));
         Assert.Equal("f(1", property.Declarations!.GetPropertyValue("initial-value"));
     }
+
+    /// <summary>
+    /// What is left open takes in the braces of the rules around it. They close nothing in there, which is invalid
+    /// in any property, also in a custom one (CSS Variables 1 §2). They were kept in the value.
+    /// </summary>
+    [Theory]
+    [InlineData("a { opacity: 0; opacity: calc(1 / 2 }", "a { opacity: 0; }")]
+    [InlineData("@media all { a { color: red; color: rgb(1, 2, 3 } }", "@media all { a { color: red; } }")]
+    [InlineData("a { @media all { top: 1px; top: max(2px, (3px) } }", "a { } @media all { a { top: 1px; } }")]
+    [InlineData("@font-face { font-family: A; src: url(\"a.woff2\" }", "@font-face { font-family: A; }")]
+    [InlineData("a { width: 1px; --p: calc(1px }", "a { width: 1px; }")]
+    [InlineData("a { --p: 1; --p: [(b) }", "a { --p: 1; }")]
+    [InlineData("a { b { width: 1px; --p: (c; d } }", "a { } a b { width: 1px; }")]
+    [InlineData("@media all { a { width: 1px; \\--p: url(\"b\" } }", "@media all { a { width: 1px; } }")]
+    public void A_Declaration_With_The_Brace_Of_Its_Rule_In_It_Is_Dropped(string css, string expected)
+    {
+        var sheet = new CssParser().ParseStyleSheet(css);
+
+        Assert.Equal(expected, OneLine(sheet));
+        Assert.Contains("CSS2001", sheet.Diagnostics.Select(static diagnostic => diagnostic.Code));
+    }
+
+    // No rule is around a style attribute, but a brace at its end closes nothing either.
+    [Theory]
+    [InlineData("width: 1px; width: calc(2px}", "width: 1px;")]
+    [InlineData("width: 1px; --p: (a}", "width: 1px;")]
+    [InlineData("--p: 1; --p: [a }} ", "--p: 1;")]
+    public void So_Is_One_With_A_Brace_At_The_End_Of_A_Style_Attribute(string block, string expected) =>
+        Assert.Equal(expected, OneLine(CssSerializer.Serialize(new CssParser().ParseDeclarations(block))));
 
     // What is closed at the end takes no room in the source.
     [Theory]
@@ -1058,6 +1089,162 @@ public sealed class CssKernelTests
     }
 
     /// <summary>
+    /// An at-rule in a block of declarations, such as a margin box of an <c>@page</c>, ends behind its own block or at
+    /// its <c>;</c>, and what follows is read by itself (CSS Syntax 3, "consume a block's contents"). It is ignored,
+    /// but took the declaration behind its block along, up to the next <c>;</c>. The declarations are Chromium's.
+    /// </summary>
+    [Theory]
+    [InlineData("@page { @top-left { content: \"x\" } margin: 1px; size: 3in }", "@page { margin: 1px; size: 3in; }")]
+    [InlineData("@page { margin: 1px; @top-left { content: \"x\" } size: 3in }", "@page { margin: 1px; size: 3in; }")]
+    [InlineData(
+        "@page { size: 3in; @bottom-center { content: counter(page) } @top-left { color: red } margin: 1px !important }",
+        "@page { size: 3in; margin: 1px !important; }")]
+    [InlineData("@page{@top-left{content:\"x\"}margin:1px}", "@page { margin: 1px; }")]
+    [InlineData("@font-face { @foo { a: b } font-family: a; src: url(b) }", "@font-face { font-family: a; src: url(b); }")]
+    [InlineData("@property --x { syntax: \"*\"; @foo { a: b } inherits: false }", "@property --x { syntax: \"*\"; inherits: false; }")]
+    [InlineData("@counter-style x { @foo { a: b } system: cyclic; symbols: a }", "@counter-style x { system: cyclic; symbols: a; }")]
+    [InlineData(
+        "@font-palette-values --x { font-family: a; @foo { a: b } base-palette: 1 }",
+        "@font-palette-values --x { font-family: a; base-palette: 1; }")]
+    // The blocks in a value are still a part of it.
+    [InlineData(
+        "@property --x { @foo { } initial-value: { a: b }; @foo { } syntax: \"*\"; inherits: false }",
+        "@property --x { initial-value: { a: b }; syntax: \"*\"; inherits: false; }")]
+    [InlineData(
+        "@property --x { syntax: \"*\"; initial-value: @foo { a: b } c; inherits: false }",
+        "@property --x { syntax: \"*\"; initial-value: @foo { a: b } c; inherits: false; }")]
+    [InlineData("@page { @foo { } --x: { @foo { a: b } c: d } e; size: 3in }", "@page { --x: { @foo { a: b } c: d } e; size: 3in; }")]
+    [InlineData("@page { --x: @foo { a: b } c: d; size: 3in }", "@page { --x: @foo { a: b } c: d; size: 3in; }")]
+    public void An_At_Rule_In_A_Block_Of_Declarations_Leaves_The_Next_One(string css, string expected) =>
+        Assert.Equal(expected, OneLine(new CssParser().ParseStyleSheet(css)));
+
+    [Theory]
+    [InlineData("@foo { a: b }")]
+    [InlineData("@media print { p { top: 1px } top: 1px; }")]
+    [InlineData("@foo { '}' \"}\" /* } */ \\} url(}) ( } ) [ } ] }")]
+    [InlineData("@foo '{;' /* {; */ \\{ \\; url({;) ({ a: b; }) [{;}] { a: b }")]
+    // A stray closer in front of the block does not make it longer.
+    [InlineData("@foo ) ] { a: b }")]
+    // Without a block the semicolon ends it.
+    [InlineData("@foo;")]
+    [InlineData("@foo a: b;")]
+    // What a name can start with
+    [InlineData("@FOO { a: b }")]
+    [InlineData("@-foo { a: b }")]
+    [InlineData("@--1 { a: b }")]
+    [InlineData("@_ { a: b }")]
+    [InlineData("@\u00e9 { a: b }")]
+    [InlineData(@"@\66oo { a: b }")]
+    [InlineData(@"@-\66oo { a: b }")]
+    public void An_At_Rule_In_A_Block_Of_Declarations_Is_Ignored_Alone(string atRule)
+    {
+        foreach (var block in new[]
+        {
+            "# top: 1px; color: red",
+            "top: 1px; # color: red",
+            "top: 1px;#color: red",
+            "top: 1px; # # /* c */ # color: red",
+            "/* c */ # ; ; # ; top: 1px; color: red; #",
+        })
+        {
+            var text = block.Replace("#", atRule);
+            var css = $"@media all {{ @page {{ {text} }} p {{ left: 1px }} }}";
+            var sheet = new CssParser().ParseStyleSheet(css);
+
+            Assert.Equal("@media all { @page { top: 1px; color: red; } p { left: 1px; } }", OneLine(sheet));
+            Assert.Equal(block.Count(static character => character == '#'), sheet.Diagnostics.Count);
+            Assert.All(sheet.Diagnostics, diagnostic =>
+            {
+                Assert.Equal("CSS1007", diagnostic.Code);
+                Assert.Equal(CssDiagnosticSeverity.Warning, diagnostic.Severity);
+                Assert.Equal(atRule.TrimEnd(';'), css.Substring(diagnostic.Range.Start, diagnostic.Range.Length));
+            });
+
+            // A style attribute is such a block, too.
+            Assert.Equal("top: 1px; color: red;", OneLine(CssSerializer.Serialize(new CssParser().ParseDeclarations(text))));
+        }
+    }
+
+    /// <summary>
+    /// Anything else that is not valid goes on to the <c>;</c>, whatever blocks are in it, and so it does in Chromium:
+    /// a nested rule, an <c>@</c> that has no name right behind it, or an at-rule that something is in front of.
+    /// </summary>
+    [Theory]
+    [InlineData("a { top: 1px } left: 1px")]
+    [InlineData("{ top: 1px } left: 1px")]
+    [InlineData("@ { top: 1px } left: 1px")]
+    [InlineData("@ foo { top: 1px } left: 1px")]
+    [InlineData("@/**/foo { top: 1px } left: 1px")]
+    [InlineData("@1 { top: 1px } left: 1px")]
+    [InlineData("@- { top: 1px } left: 1px")]
+    [InlineData("@-1 { top: 1px } left: 1px")]
+    [InlineData("@'foo' { top: 1px } left: 1px")]
+    [InlineData("a @foo { top: 1px } left: 1px")]
+    public void Only_An_At_Rule_Ends_With_Its_Block(string faulty)
+    {
+        foreach (var (block, expected) in new[]
+        {
+            ($"top: 1px; {faulty}; color: red", "top: 1px; color: red;"),
+            ($"@foo {{ }} {faulty}; color: red", "color: red;"),
+        })
+        {
+            Assert.Equal($"@page {{ {expected} }}", OneLine(new CssParser().ParseStyleSheet($"@page {{ {block} }}")));
+            Assert.Equal(expected, OneLine(CssSerializer.Serialize(new CssParser().ParseDeclarations(block))));
+        }
+    }
+
+    // The end of the sheet closes it, as it does the block around it.
+    [Theory]
+    [InlineData("@page { size: 3in; @foo { a: b")]
+    [InlineData("@page { size: 3in; @foo { a: b }")]
+    [InlineData("@page { size: 3in; @foo {")]
+    [InlineData("@page { size: 3in; @foo a: b")]
+    [InlineData("@page { size: 3in; @foo")]
+    // What it leaves open takes in the rest.
+    [InlineData("@page { size: 3in; @foo ( { a: b } top: 1px; } p { left: 1px }")]
+    [InlineData("@page { size: 3in; @foo { ( } top: 1px; } p { left: 1px }")]
+    public void An_At_Rule_In_A_Block_Of_Declarations_May_Be_Left_Open(string css)
+    {
+        var sheet = new CssParser().ParseStyleSheet(css);
+
+        Assert.Equal("@page { size: 3in; }", OneLine(sheet));
+        var start = css.IndexOf("@foo", StringComparison.Ordinal);
+        Assert.Equal(
+            [("CSS1004", new CssSourceRange(0, css.Length)), ("CSS1007", new CssSourceRange(start, css.Length - start))],
+            CodesAndRanges(sheet));
+    }
+
+    // Whoever makes something of the margin boxes reads them there.
+    [Fact]
+    public void The_Margin_Boxes_Of_A_Page_Are_Only_In_Its_Text()
+    {
+        const string text = " @top-left { content: \"x\" } margin: 1px; @top-right { content: \"y\" } ";
+        var page = Assert.IsType<CssAtRule>(Assert.Single(new CssParser().ParseStyleSheet($"@page {{{text}}}").Rules));
+
+        Assert.Equal(text, page.BlockText);
+        Assert.Equal("margin", Assert.Single(page.Declarations!.Declarations).Name);
+        Assert.Empty(page.Rules);
+    }
+
+    [Fact]
+    public void What_Is_Wrong_Behind_An_At_Rule_In_A_Block_Of_Declarations_Has_Its_Source_Range()
+    {
+        const string css = "p { top: 1px } @media all { @page { size: 3in; @top-left { } nonsense; @foo; @top-right { } /* c */ a: ; b } }";
+        var sheet = new CssParser().ParseStyleSheet(css);
+
+        Assert.Equal(
+            [
+                ("CSS1007", "@top-left { }"),
+                ("CSS2001", "nonsense"),
+                ("CSS1007", "@foo"),
+                ("CSS1007", "@top-right { }"),
+                ("CSS2002", "a:"),
+                ("CSS2001", "b"),
+            ],
+            CodesAndRanges(sheet).Select(static item => (item.Item1, css.Substring(item.Item2.Start, item.Item2.Length))));
+    }
+
+    /// <summary>
     /// A list of rules holds no declarations, be it a sheet, a group at its top level or <c>@keyframes</c>. There
     /// a <c>;</c> is part of the selector of the next rule, which is dropped for it (CSS Syntax 3 §5.4.2).
     /// </summary>
@@ -1169,6 +1356,47 @@ public sealed class CssKernelTests
         Assert.Empty(sheet.Diagnostics);
         Assert.Equal(3, sheet.Rules.Count);
     }
+
+    /// <summary>
+    /// A <c>)</c> or <c>]</c> that closes nothing makes the selectors or the declaration it is in invalid, and what
+    /// comes after that is read as ever, on any level. The brackets were counted, and with one closer too many no
+    /// <c>{</c> and no <c>;</c> was found any more. <see cref="CssStrayCloserTests"/> has the details.
+    /// </summary>
+    [Theory]
+    [InlineData(".b) { color: blue } .b { color: red }", "^.b { color: red; }", "CSS1001", ".b) { color: blue }")]
+    [InlineData(
+        ".b { color: red } .x] { top: 0 } .b { color: lime }",
+        "^.b { color: red; } ^.b { color: lime; }", "CSS1001", ".x] { top: 0 }")]
+    [InlineData(
+        ".b { width: a); color: red } .c { margin: 0 }",
+        "^.b { color: red; } ^.c { margin: 0; }", "CSS2001", "width: a)")]
+    public void A_Closer_Too_Many_Spoils_Only_What_It_Is_In(string rules, string expected, string code, string faulty)
+    {
+        foreach (var (around, expectedAround, parent) in new[]
+        {
+            ("#", "#", ""),
+            ("@media all { # }", "@media all { # }", ""),
+            (".a { # }", ".a { } #", ".a "),
+            (".a { @media all { # } }", ".a { } @media all { # }", ".a "),
+        })
+        {
+            var source = around.Replace("#", rules);
+            var sheet = new CssParser().ParseStyleSheet(source);
+
+            Assert.Equal(expectedAround.Replace("#", expected.Replace("^", parent)), OneLine(sheet));
+            var diagnostic = Assert.Single(sheet.Diagnostics);
+            Assert.Equal(code, diagnostic.Code);
+            Assert.Equal(faulty, source.Substring(diagnostic.Range.Start, diagnostic.Range.Length));
+        }
+    }
+
+    [Theory]
+    [InlineData("color: green; color: blue) ; width: 5px", "color: green; width: 5px;")]
+    // The ) closes nothing in the [, and not the ( in front of that either. So the first ; is in the parentheses.
+    [InlineData("color: green; --p: ( [ ) ] ; ) ; width: 5px", "color: green; width: 5px;")]
+    [InlineData("color: green; --p: ( [ ) ] ; width: 5px", "color: green;")]
+    public void So_Does_One_In_A_Style_Attribute(string block, string expected) =>
+        Assert.Equal(expected, OneLine(CssSerializer.Serialize(new CssParser().ParseDeclarations(block))));
 
     /// <summary>
     /// Old pages have <c>&lt;!--</c> and <c>--&gt;</c> around the content of a <c>&lt;style&gt;</c>, to hide it from

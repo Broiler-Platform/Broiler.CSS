@@ -43,14 +43,15 @@ public sealed partial class CssStyleEngine
             return null;
 
         CssFlow flow;
-        if (pseudoElement is null && inline is null && MayDeclareFlow(InlineStyleOf(element)))
+        if (pseudoElement is null && inline is null && InlineStyleOf(element) is { } leftOut &&
+            (MayDeclareFlow(leftOut) || leftOut.Contains(All, StringComparison.OrdinalIgnoreCase)))
         {
             // The inline style is left out of the cascade, but it counts for where the sides are.
             flow = FlowOf(element);
         }
         else
         {
-            var declared = winners.ContainsKey("writing-mode") || winners.ContainsKey("direction")
+            var declared = winners.ContainsKey("writing-mode") || winners.ContainsKey("direction") || winners.ContainsKey(All)
                 ? DeclarationsOf(winners, null)
                 : null;
             flow = DeclaredFlow(element, pseudoElement, declared, FlowOf(InheritanceParent(element, pseudoElement)));
@@ -67,7 +68,7 @@ public sealed partial class CssStyleEngine
             for (; !isAlone && slot is not null; slot = slot.NextTier)
             {
                 AddSlot(winners, physical, slot.Value, slot.Shorthand,
-                    slot.Rank, slot.LayerIndex, slot.Specificity, slot.Proximity, slot.Order, name);
+                    slot.Rank, slot.LayerIndex, slot.Specificity, slot.Proximity, slot.Order, slot.Name);
             }
         }
 
@@ -162,8 +163,9 @@ public sealed partial class CssStyleEngine
 
             // Where no rule declares a writing mode or a direction, only an inline style can. The cascade of an
             // ancestor may not be known yet, and to compute it for all of them, only to find none, took a single
-            // GetCascadedDeclaredValues 28 times as long, 40 elements deep.
-            var declared = inSheets || MayDeclareFlow(InlineStyleOf(current))
+            // GetCascadedDeclaredValues 28 times as long, 40 elements deep. Inside of vertical text it is needed all
+            // the same: an `all` in a rule can end that.
+            var declared = inSheets || flow.IsVertical || MayDeclareFlow(InlineStyleOf(current))
                 ? GetCascadedDeclarationMap(current, null, includeInlineStyle: true)
                 : null;
             flow = DeclaredFlow(current, null, declared, flow);
@@ -203,7 +205,8 @@ public sealed partial class CssStyleEngine
 
         string? ValueOf(string property)
         {
-            var value = declared?.Values.GetValueOrDefault(property);
+            var name = declared?.NameFor(property) ?? property;
+            var value = declared?.Values.GetValueOrDefault(name);
             if (ContainsSubstitutionFunction(value))
             {
                 // Its own custom properties are resolved from this cascade, which may not be the memoized one yet.
@@ -212,9 +215,9 @@ public sealed partial class CssStyleEngine
                     ? GetResolvedCustomProperties(parent, registrations)
                     : EmptyReadOnlyMap;
                 var customProperties = ResolveCustomProperties(declared!, parentResolved, registrations);
-                value = declared!.Slots?.GetValueOrDefault(property) is { } slot
+                value = declared!.Slots?.GetValueOrDefault(name) is { } slot
                     ? ResolveSlot(slot, customProperties)
-                    : ResolveLonghand(property, value!, customProperties);
+                    : ResolveLonghand(name, value!, customProperties);
             }
 
             return !IsKeyword(value, "initial") ? value : property == "direction" ? "ltr" : "horizontal-tb";

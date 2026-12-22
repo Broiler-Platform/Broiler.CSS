@@ -1398,6 +1398,61 @@ public sealed class CssStyleEngineTests
         Assert.Equal("green", engine.GetComputedStyle(link).GetPropertyValue("color"));
     }
 
+    // What comes after the broken rule or declaration applies, and that itself does not, on any level.
+    [Theory]
+    [InlineData(".b) { color: blue } .b { color: red; width: 5px }", "red")]
+    [InlineData(".b { color: red } .x] { top: 0 } .b { color: lime; width: 5px }", "lime")]
+    [InlineData(".b { width: 5px; width: a); color: red } .c { margin: 0 }", "red")]
+    public void What_Comes_After_A_Stray_Closer_Applies(string rules, string color)
+    {
+        var (_, _, body) = NewDocument();
+        var paragraph = body.OwnerDocument.CreateElement("p");
+        paragraph.ClassName = "b";
+        body.AppendChild(paragraph);
+
+        foreach (var around in new[] { "#", "@media screen { # }", "body { # }", "body { @media screen { # } }" })
+        {
+            var style = EngineWith(around.Replace("#", rules)).GetComputedStyle(paragraph);
+
+            Assert.Equal(color, style.GetPropertyValue("color"));
+            Assert.Equal("5px", style.GetPropertyValue("width"));
+        }
+    }
+
+    [Theory]
+    [InlineData("color: green; color: blue) ; width: 5px")]
+    // At the end it hides nothing, but the declaration with it counted.
+    [InlineData("width: 5px; color: green; color: rgb(0, 0, 255}")]
+    [InlineData("color: green; width: var(--w, 5px); --w: calc(9px}")]
+    public void A_Stray_Closer_In_A_Style_Attribute_Spoils_Only_Its_Own_Declaration(string declarations)
+    {
+        var (_, _, body) = NewDocument();
+        body.SetAttribute("style", declarations);
+
+        var style = new CssStyleEngine().GetComputedStyle(body);
+
+        Assert.Equal("green", style.GetPropertyValue("color"));
+        Assert.Equal("5px", style.GetPropertyValue("width"));
+    }
+
+    // Nothing closes the function, so the brace of the rule is in it. That is invalid, and what the declaration was
+    // to replace counts: the one before it, or the fallback for a custom property.
+    [Theory]
+    [InlineData("width: 5px; color: green; color: rgb(0, 0, 255")]
+    [InlineData("color: green; width: var(--w, 5px); --w: calc(9px")]
+    public void A_Declaration_With_The_Brace_Of_Its_Rule_In_It_Does_Not_Apply(string declarations)
+    {
+        var (_, _, body) = NewDocument();
+
+        foreach (var css in new[] { $"body {{ {declarations} }}", $"@media screen {{ body {{ {declarations} }} }}" })
+        {
+            var style = EngineWith(css).GetComputedStyle(body);
+
+            Assert.Equal("green", style.GetPropertyValue("color"));
+            Assert.Equal("5px", style.GetPropertyValue("width"));
+        }
+    }
+
     // HTML's comment marks are passed over between the rules of a sheet, where old pages have them. Anywhere else
     // they make the rule they are in invalid.
     [Theory]
@@ -2240,11 +2295,12 @@ public sealed class CssStyleEngineTests
 
     /// <summary>
     /// REGRESSION GUARD: an invalid size won over the valid one before it, and layout gave the box no width at all.
-    /// These are hacks and mistakes that pages contain.
+    /// With an invalid maximum it did so even if there was no other one, whatever the width of the box was. These
+    /// are hacks and mistakes that pages contain.
     /// </summary>
     [Theory]
     [InlineData("bogus")]
-    [InlineData("none")]
+    [InlineData("0 px")]
     [InlineData("-5px")]
     [InlineData("100px\\9")]
     [InlineData("expression(document.body.clientWidth / 2)")]
@@ -2256,7 +2312,11 @@ public sealed class CssStyleEngineTests
     [InlineData("undefinedpx")]
     public void An_Invalid_Size_Yields_To_The_Earlier_One(string invalid)
     {
-        foreach (var property in new[] { "width", "height" })
+        foreach (var (property, initial) in new[]
+        {
+            ("width", "auto"), ("min-width", "0px"), ("max-width", "none"),
+            ("height", "auto"), ("min-height", "0px"), ("max-height", "none"),
+        })
         {
             var (_, _, body) = NewDocument();
             var div = body.OwnerDocument.CreateElement("div");
@@ -2279,7 +2339,7 @@ public sealed class CssStyleEngineTests
             // Without another one, nothing is declared.
             div.SetAttribute("style", $"{property}: {invalid}");
             var other = EngineWith("");
-            Assert.Equal("auto", other.GetComputedStyle(div).GetPropertyValue(property));
+            Assert.Equal(initial, other.GetComputedStyle(div).GetPropertyValue(property));
             Assert.False(other.GetCascadedStyle(div, includeInlineStyle: true).ContainsKey(property));
         }
     }
@@ -2794,6 +2854,29 @@ public sealed class CssStyleEngineTests
         body.AppendChild(button);
 
         Assert.DoesNotContain(property, EngineWith(css).GetCascadedStyle(button).Keys);
+    }
+
+    // Pico CSS has its variables on `:root, :host` and its base styles on `:where(:root), :where(:host)`, for use
+    // in a component as well. In a page the second of each is for nothing. It was guessed to match: every element
+    // had the background of the page and the variables of the root, whatever a weaker rule said for it, and a
+    // button that is blue in browsers was white.
+    [Fact]
+    public void A_Rule_For_The_Host_Of_A_Component_Styles_Nothing_In_A_Page()
+    {
+        var (_, html, body) = NewDocument();
+        var button = body.OwnerDocument.CreateElement("button");
+        body.AppendChild(button);
+
+        var engine = EngineWith(
+            ":root, :host { --background: white; --width: 1px; } " +
+            ":where(:root), :where(:host) { background-color: var(--background); outline-width: var(--width); } " +
+            "button { --background: blue; --width: 3px; } :where(button) { border-top-width: var(--width); }");
+
+        Assert.Equal("white", engine.GetComputedStyle(html).GetPropertyValue("background-color"));
+        Assert.Equal("1px", engine.GetComputedStyle(html).GetPropertyValue("outline-width"));
+        Assert.Equal("3px", engine.GetComputedStyle(button).GetPropertyValue("border-top-width"));
+        Assert.DoesNotContain("background-color", engine.GetCascadedStyle(button).Keys);
+        Assert.DoesNotContain("outline-width", engine.GetCascadedStyle(button).Keys);
     }
 
     // Nothing fills a form in here, so no field is autofilled, in the older spelling as in the standard one. The
@@ -3337,7 +3420,7 @@ public sealed class CssStyleEngineTests
         Assert.Equal("1px", cascaded["border-top-width"]);
         Assert.Equal("solid", cascaded["border-top-style"]);
         // Omitted color is reset to the initial, not left as the prior red.
-        Assert.Equal("rgb(0, 0, 0)", cascaded["border-top-color"]);
+        Assert.Equal("currentcolor", cascaded["border-top-color"]);
     }
 
     [Fact]
@@ -3350,8 +3433,10 @@ public sealed class CssStyleEngineTests
         body.AppendChild(div);
 
         var engine = EngineWith("");
-        var rejected = new List<(string Property, string Value)>();
-        CssEngineDiagnostics.DeclarationRejected = (p, v) => rejected.Add((p, v));
+        // There is one handler for the process. Test classes that run meanwhile call it too, and a list can lose
+        // one of two items that are added at once.
+        var rejected = new System.Collections.Concurrent.ConcurrentQueue<(string Property, string Value)>();
+        CssEngineDiagnostics.DeclarationRejected = (p, v) => rejected.Enqueue((p, v));
         try
         {
             engine.GetComputedStyle(div);

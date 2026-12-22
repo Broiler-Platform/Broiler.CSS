@@ -149,6 +149,8 @@ public sealed class CssStyleEngineLogicalPropertyTests
     [InlineData("max-inline-size: 1px; block-size: auto;", "height: auto; max-width: 1px")]
     [InlineData("min-inline-size: 1px; min-width: 2px;", "min-width: 2px")]
     [InlineData("min-width: 2px; min-inline-size: 1px;", "min-width: 1px")]
+    [InlineData("min-inline-size: 1px; min-width: bogus;", "min-width: 1px")]
+    [InlineData("max-inline-size: 1px; max-width: calc(100%-10px);", "max-width: 1px")]
     [InlineData("writing-mode: vertical-rl; min-inline-size: 1px; min-width: 2px;", "min-inline-size: 1px; min-width: 2px")]
     [InlineData("writing-mode: vertical-rl; min-height: 2px; min-inline-size: 1px;", "min-height: 1px")]
     [InlineData("writing-mode: vertical-rl; max-block-size: 1px;", "max-block-size: 1px")]

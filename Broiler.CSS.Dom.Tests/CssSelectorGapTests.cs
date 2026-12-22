@@ -136,6 +136,9 @@ public sealed class CssSelectorGapTests
         div.SetAttribute("lang", "en");
         document.AppendChild(div);
         div.AppendChild(document.CreateElement("span"));
+        // Where `:host` is a guess: inside a shadow tree. The text does not tell where it is from.
+        var inside = document.CreateElement("div");
+        div.AttachShadow(DomShadowRootMode.Open).AppendChild(inside);
         var matcher = new CssSelectorMatcher();
 
         var names = CssSelectorMatcher.RecognizedPseudoClassNames
@@ -158,7 +161,7 @@ public sealed class CssSelectorGapTests
             }
 
             var selector = "div:" + name + Argument(name);
-            var answered = matcher.TryMatch(div, selector, out var matches);
+            var answered = matcher.TryMatch(name is "host" or "host-context" ? inside : div, selector, out var matches);
             var expected = kind switch
             {
                 CssSelectorGapKind.Guessed => !answered,

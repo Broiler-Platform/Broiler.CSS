@@ -40,7 +40,6 @@ public sealed class CssSelectorMatcherStrictTests
     [Theory]
     [InlineData(":defined")]
     [InlineData("div:defined")]
-    [InlineData(":host")]
     [InlineData(":-webkit-whatever")]
     [InlineData("div:-webkit-whatever")]
     [InlineData(":not(:defined)")]
@@ -59,13 +58,54 @@ public sealed class CssSelectorMatcherStrictTests
     /// </summary>
     [Theory]
     [InlineData(":defined")]
-    [InlineData(":host")]
     [InlineData(":-webkit-whatever")]
     public void The_Lenient_Default_Still_Matches_Everything(string selector)
     {
         var (matcher, div, _) = CreateTree();
 
         Assert.True(matcher.Matches(div, selector));
+    }
+
+    /// <summary>
+    /// <c>:host</c> matches nothing in a page, as only a component has a host for it (CSS Scoping 1 §3.2.1). The
+    /// answers are Chromium's.
+    /// </summary>
+    [Theory]
+    [InlineData(":host", false)]
+    [InlineData("div:host", false)]
+    [InlineData(":host(.item)", false)]
+    [InlineData(":host-context(section)", false)]
+    [InlineData(":where(:host)", false)]
+    [InlineData(":host > div", false)]
+    [InlineData("div:is(:host, .item)", true)]
+    [InlineData("div:not(:host)", true)]
+    [InlineData("div:not(:host(.item))", true)]
+    public void A_Host_Is_A_Strict_No_Match_In_A_Page(string selector, bool expected)
+    {
+        var (matcher, div, _) = CreateTree();
+
+        Assert.True(matcher.TryMatch(div, selector, out var matches));
+        Assert.Equal(expected, matches);
+    }
+
+    /// <summary>
+    /// The matcher is not told whether a selector is from inside a component. For an element in there <c>:host</c>
+    /// is therefore a guess. The host itself is an element of the page around it.
+    /// </summary>
+    [Theory]
+    [InlineData(":host")]
+    [InlineData(":host(.item)")]
+    [InlineData(":host-context(section)")]
+    public void A_Host_Is_A_Guess_Inside_A_Shadow_Tree(string selector)
+    {
+        var (matcher, host, _) = CreateTree();
+        var inside = host.OwnerDocument.CreateElement("b");
+        host.AttachShadow(DomShadowRootMode.Open).AppendChild(inside);
+
+        Assert.True(matcher.Matches(inside, selector));
+        Assert.False(matcher.TryMatch(inside, selector, out _));
+        Assert.True(matcher.TryMatch(host, selector, out var matches));
+        Assert.False(matches);
     }
 
     /// <summary>
