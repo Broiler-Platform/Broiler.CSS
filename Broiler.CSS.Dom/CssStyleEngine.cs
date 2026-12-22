@@ -984,6 +984,36 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
         /// when the cascade is. Any thread may set it, to one that is the same as any other's.
         /// </remarks>
         public ContainerBox? Container { get; set; }
+
+        /// <summary>
+        /// The declarations that <see cref="Values"/> has the winners of. Only they tell which of two
+        /// properties comes later in the cascade. Kept for a container that declares a logical size, and null
+        /// for any other element.
+        /// </summary>
+        public Dictionary<string, CascadeSlot>? Slots { get; init; }
+
+        /// <summary>
+        /// The value of <paramref name="physical"/> where <paramref name="logical"/> is another name for it,
+        /// as <c>inline-size</c> is for <c>width</c> in a horizontal writing mode.
+        /// </summary>
+        /// <remarks>
+        /// The declarations of both then compete as if they were of one property, by every criterion of the
+        /// cascade. A <c>width: revert-layer</c> can roll back to an <c>inline-size</c>. Chromium does the same.
+        /// </remarks>
+        public string? ValueOf(string physical, string logical)
+        {
+            if (Slots is null)
+                return Values.GetValueOrDefault(physical);
+
+            var winners = new Dictionary<string, CascadeSlot>(1);
+            foreach (var property in new[] { physical, logical })
+            {
+                for (var slot = Slots.GetValueOrDefault(property); slot is not null; slot = slot.NextTier)
+                    AddSlot(winners, physical, slot.Value, slot.Shorthand, slot.Rank, slot.LayerIndex, slot.Specificity, slot.Order);
+            }
+
+            return winners.GetValueOrDefault(physical)?.RollBack().Value;
+        }
     }
 
     /// <summary>
@@ -1137,18 +1167,16 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
         Dictionary<string, PendingShorthand>? pending = null;
         foreach (var (prop, head) in winners)
         {
-            var current = head;
-            while (string.Equals(current.Value, "revert-layer", StringComparison.OrdinalIgnoreCase) &&
-                   current.NextLowerLayer() is { } lower)
-            {
-                current = lower;
-            }
+            var current = head.RollBack();
             map[prop] = current.Value;
             if (current.Shorthand is { } shorthand)
                 (pending ??= new(StringComparer.OrdinalIgnoreCase)).Add(prop, shorthand);
         }
 
-        return new CascadedDeclarations(map, pending);
+        // Nobody asks for the slots of any other element, so that they can go.
+        var isSizedLogically = map.ContainsKey("container-type") &&
+            (map.ContainsKey("inline-size") || map.ContainsKey("block-size"));
+        return new CascadedDeclarations(map, pending) { Slots = isSizedLogically ? winners : null };
     }
 
     /// <summary>
@@ -1652,6 +1680,22 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
                 return Specificity > other.Specificity;
 
             return Order >= other.Order;
+        }
+
+        /// <summary>
+        /// The slot whose value counts when this one wins: this one, or for <c>revert-layer</c> the one that
+        /// it rolls back to, if there is one.
+        /// </summary>
+        public CascadeSlot RollBack()
+        {
+            var current = this;
+            while (string.Equals(current.Value, "revert-layer", StringComparison.OrdinalIgnoreCase) &&
+                   current.NextLowerLayer() is { } lower)
+            {
+                current = lower;
+            }
+
+            return current;
         }
 
         /// <summary>
