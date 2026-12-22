@@ -317,10 +317,12 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
     }
 
     /// <summary>
-    /// Whether <paramref name="pseudo"/> makes the selector it is in invalid, so that nothing matches it.
-    /// No pseudo-class takes a pseudo-element, modeled here or not. <c>:not()</c>, <c>:has()</c> and the
-    /// <c>of S</c> of <c>:nth-child()</c> take a list that has to be valid as a whole (Selectors 4 §4.3,
-    /// §4.5), and <c>:not()</c> and <c>:has()</c> need a selector in it.
+    /// Whether <paramref name="pseudo"/> makes the selector it is in invalid, so that nothing matches it. An
+    /// unknown name does, or one of Mozilla's or Microsoft's, also in the argument of another:
+    /// <c>:not(:bogus)</c> is as invalid as <c>:bogus</c>. No pseudo-class takes a pseudo-element, modeled
+    /// here or not. <c>:not()</c>, <c>:has()</c> and the <c>of S</c> of <c>:nth-child()</c> take a list that
+    /// has to be valid as a whole (Selectors 4 §4.3, §4.5), and <c>:not()</c> and <c>:has()</c> need a
+    /// selector in it.
     /// </summary>
     /// <remarks>
     /// <c>:is()</c> and <c>:where()</c> never do: their list is forgiving, so
@@ -331,6 +333,8 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
     private static bool MakesSelectorInvalid(Pseudo pseudo, int depth)
     {
         var name = pseudo.Name.ToLowerInvariant();
+        if (ClassifyPseudoClass(name) is CssSelectorGapKind.Invalid)
+            return true;
         if (pseudo.Argument is not { } argument || TakesForgivingList(name))
             return false;
 
@@ -350,23 +354,16 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
 
     /// <summary>
     /// Whether <paramref name="selector"/> is valid in the argument of a pseudo-class: it names no
-    /// pseudo-element, in either spelling, nor a pseudo-class of Mozilla's or Microsoft's, and nothing in it
-    /// is invalid.
+    /// pseudo-element, in either spelling, and nothing in it is invalid.
     /// </summary>
     /// <remarks>
-    /// <para>
-    /// A pseudo-class that is merely unknown here does not count. A browser may know it, as Chromium does
-    /// <c>:target-current</c>, and <c>:not(:target-current)</c> is then right to match.
-    /// </para>
-    /// <para>
     /// As in <see cref="DescribeGaps(string?)"/>, a page's selectors do not nest deeply and a hostile one is
     /// cut off: followed all the way down, it would overflow the stack.
-    /// </para>
     /// </remarks>
     private static bool IsValidArgument(string selector, int depth) =>
         PseudoElementStart(selector) < 0 &&
-        (depth >= 32 || !SplitParts(selector).Any(part => ExtractPseudos(part.Compound).Exists(pseudo =>
-            IsForeignPseudoClass(pseudo.Name) || MakesSelectorInvalid(pseudo, depth + 1))));
+        (depth >= 32 || !SplitParts(selector).Any(part =>
+            ExtractPseudos(part.Compound).Exists(pseudo => MakesSelectorInvalid(pseudo, depth + 1))));
 
     /// <summary>
     /// The list <c>:is()</c> and <c>:where()</c> match against: <paramref name="list"/> without the
@@ -616,7 +613,7 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
     private static bool MatchesUnmodeledPseudo(string name)
     {
         // An unknown name is not a guess: it is an invalid selector, and matching nothing is what
-        // the specs ask for.
+        // the specs ask for. Nor is one of NeverMatchedPseudoClasses, which nothing here can match.
         if (!IsGuessed(name))
             return false;
 
@@ -1502,9 +1499,9 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
     // :first-letter, which reach the pseudo-class switch because only "::" forms
     // are stripped upstream). Names the matcher already models explicitly are
     // included too so the set doubles as the full "is this a real selector"
-    // vocabulary. A pseudo-class outside this set (and not vendor-prefixed, or
-    // prefixed by Mozilla or Microsoft) is an invalid selector and its rule must
-    // be ignored rather than matched.
+    // vocabulary, with NeverMatchedPseudoClasses. A pseudo-class outside both (and not
+    // vendor-prefixed, or prefixed by Mozilla or Microsoft) is an invalid selector and its
+    // rule must be ignored rather than matched.
     private static readonly HashSet<string> RecognizedPseudoClasses = new(StringComparer.Ordinal)
     {
         // Structural
@@ -1538,6 +1535,20 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
         // Legacy single-colon pseudo-elements (kept lenient where they end a compound; none is valid in
         // an argument, see IsValidArgument).
         "before", "after", "first-line", "first-letter",
+    };
+
+    // Pseudo-classes browsers know that need something no document has here, such as a view transition, a
+    // scroll marker, a WebXR session or a scrollbar drawn from ::-webkit-scrollbar rules. They match nothing,
+    // as an unknown name does, but they are valid: `:not(:active-view-transition)` matches every element and
+    // `:not(:bogus)` none.
+    private static readonly HashSet<string> NeverMatchedPseudoClasses = new(StringComparer.Ordinal)
+    {
+        "active-view-transition", "active-view-transition-type",
+        "target-current", "target-before", "target-after",
+        "interest-source", "interest-target",
+        "navigation-source", "granted", "unbounded", "xr-overlay",
+        "horizontal", "vertical", "start", "end", "increment", "decrement",
+        "single-button", "double-button", "no-button", "corner-present", "window-inactive",
     };
 
     private readonly record struct SelectorPart(char Combinator, string Compound);

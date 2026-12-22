@@ -2217,6 +2217,17 @@ public sealed class CssStyleEngineTests
         Assert.False(EngineWith(selector + " { color: red; }")
             .GetCascadedDeclaredValues(LinkTitledWithTwoColons(), pseudoElement).ContainsKey("color"));
 
+    // A browser drops the rule of a selector with a pseudo-class it does not know, also where that is inside
+    // :not(). The matcher's "no" for it came out of the :not() as a match of every element.
+    [Theory]
+    [InlineData("a:not(:bogus)", false)]
+    [InlineData("a:not(b, b:bogus)", false)]
+    [InlineData("a:not(:is(:bogus))", true)]
+    [InlineData("a:not(:target-current)", true)]
+    public void An_Unknown_Pseudo_Class_Costs_The_Rule_Inside_Not_Too(string selector, bool applies) =>
+        Assert.Equal(applies, EngineWith(selector + " { color: red; }")
+            .GetCascadedDeclaredValues(LinkTitledWithTwoColons()).ContainsKey("color"));
+
     // What a ::before query takes: a selector that ends in the first pseudo-element it names. One in an
     // argument or a value does not count. A second one makes the rule one for something else, which is not
     // styled here: `::part(label)::before` is for the ::before of an element in a shadow tree, and gave
@@ -2266,6 +2277,23 @@ public sealed class CssStyleEngineTests
     [InlineData(".btn, .btn::before { &::after { color: red; } } .btn::after { color: green; }", "::after")]
     public void A_Pseudo_Element_In_A_List_Adds_No_Weight_To_A_Nested_Rule(string css, string? pseudoElement) =>
         Assert.Equal("green", EngineWith(css).GetComputedStyle(LinkTitledWithTwoColons(), null, pseudoElement).GetPropertyValue("color"));
+
+    // `&` cannot stand for a pseudo-element, so a rule nested in one for a ::before does not style the box. It
+    // did where the nested selector ended in the `&`. A selector that also has a match of its own keeps that.
+    [Theory]
+    [InlineData("a::before { & { color: red; } }", "::before", false)]
+    [InlineData("a::before { body & { color: red; } }", "::before", false)]
+    [InlineData("a:before { body & { color: red; } }", "::before", false)]
+    [InlineData("a::before { @media all { body & { color: red; } } }", "::before", false)]
+    [InlineData("a { &::before { body & { color: red; } } }", "::before", false)]
+    [InlineData("a::before { &::before { color: red; } }", "::before", false)]
+    [InlineData("a::before { &.x::after { color: red; } }", "::after", false)]
+    [InlineData("a::before { a:not(&) { color: red; } }", null, true)]
+    [InlineData("a::before { :is(&, .btn)::before { color: red; } }", "::before", true)]
+    [InlineData("a { body &::before { color: red; } }", "::before", true)]
+    public void The_Nesting_Selector_Cannot_Stand_For_A_Pseudo_Element(string css, string? pseudoElement, bool applies) =>
+        Assert.Equal(applies, EngineWith(css)
+            .GetCascadedDeclaredValues(LinkTitledWithTwoColons(), pseudoElement).ContainsKey("color"));
 
     // An escaped colon is part of the name it is in and starts no pseudo-element: `.x\:before` is the
     // class "x:before", and `#\:r1\::before` the id ":r1:", as React makes them, and a one-colon :before.
