@@ -185,12 +185,35 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
     /// Once a sheet has come with its tree, every element inherits in the flat tree (§3.4): what is in a slot
     /// from the slot, and what is at the top of a shadow tree from the host.
     /// </para>
+    /// <para>
+    /// A sheet that comes from an element should come with that too, by
+    /// <see cref="AddStyleSheet(CssStyleSheet, DomElement, DomNode)"/>.
+    /// </para>
     /// </remarks>
     public void AddStyleSheet(CssStyleSheet sheet, DomNode tree)
     {
         ArgumentNullException.ThrowIfNull(sheet);
         ArgumentNullException.ThrowIfNull(tree);
         Register(new StyleSheetEntry(sheet, CssOrigin.Author, tree));
+    }
+
+    /// <summary>Registers the parsed stylesheet of a <c>&lt;style&gt;</c> or <c>&lt;link&gt;</c>.</summary>
+    /// <param name="sheet">The sheet, which counts as the author's.</param>
+    /// <param name="owner">
+    /// That element. Its parent is the root of an <c>@scope</c> that does not say where it starts (CSS Cascade 6
+    /// §"scope-limits"). In a sheet that comes without its owner, the rules of such an <c>@scope</c> apply to
+    /// nothing in a page, and to the host and its whole tree in a shadow tree. The element may move, as its
+    /// place is looked up when a style is asked for.
+    /// </param>
+    /// <param name="tree">
+    /// The root of the tree it is in, for which see <see cref="AddStyleSheet(CssStyleSheet, DomNode)"/>, or null
+    /// to have the rules apply to every element they match, as for a page without shadow trees.
+    /// </param>
+    public void AddStyleSheet(CssStyleSheet sheet, DomElement owner, DomNode? tree)
+    {
+        ArgumentNullException.ThrowIfNull(sheet);
+        ArgumentNullException.ThrowIfNull(owner);
+        Register(new StyleSheetEntry(sheet, CssOrigin.Author, tree, owner));
     }
 
     // Whether a sheet has come with its tree. A host that gives none, such as a renderer that draws no shadow
@@ -1295,7 +1318,7 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
                     continue;
 
                 var layerOrder = layerOrders[(entry.Origin, entry.Tree)];
-                CollectFromRules(entry.Sheet.Rules, source, layerOrder, CssCascadeLayerOrder.UnlayeredIndex, scope: null, scopes, element, pseudoElement, winners, ref order);
+                CollectFromRules(entry.Sheet.Rules, source, entry.Owner, layerOrder, CssCascadeLayerOrder.UnlayeredIndex, scope: null, scopes, element, pseudoElement, winners, ref order);
             }
         }
 
@@ -1532,6 +1555,7 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
     private void CollectFromRules(
         IReadOnlyList<CssRule> rules,
         CssRuleSource source,
+        DomElement? owner,
         CssCascadeLayerOrder layerOrder,
         int layerIndex,
         CssCascadeScope? scope,
@@ -1552,12 +1576,12 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
 
                 case CssAtRule atRule when atRule.Name.Equals("media", StringComparison.OrdinalIgnoreCase):
                     if (MediaApplies(atRule.Prelude))
-                        CollectFromRules(atRule.Rules, source, layerOrder, layerIndex, scope, scopes, element, pseudoElement, winners, ref order);
+                        CollectFromRules(atRule.Rules, source, owner, layerOrder, layerIndex, scope, scopes, element, pseudoElement, winners, ref order);
                     break;
 
                 case CssAtRule atRule when atRule.Name.Equals("supports", StringComparison.OrdinalIgnoreCase):
                     if (SupportsApplies(atRule.Prelude))
-                        CollectFromRules(atRule.Rules, source, layerOrder, layerIndex, scope, scopes, element, pseudoElement, winners, ref order);
+                        CollectFromRules(atRule.Rules, source, owner, layerOrder, layerIndex, scope, scopes, element, pseudoElement, winners, ref order);
                     break;
 
                 case CssAtRule atRule when atRule.Name.Equals("container", StringComparison.OrdinalIgnoreCase):
@@ -1565,12 +1589,12 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
                     // satisfies the size condition. An unresolved container/size evaluates to false,
                     // matching the prior behaviour of ignoring the rule (see CssStyleEngine.ContainerQueries).
                     if (EvaluateContainerQuery(atRule.Prelude, element, pseudoElement))
-                        CollectFromRules(atRule.Rules, source, layerOrder, layerIndex, scope, scopes, element, pseudoElement, winners, ref order);
+                        CollectFromRules(atRule.Rules, source, owner, layerOrder, layerIndex, scope, scopes, element, pseudoElement, winners, ref order);
                     break;
 
                 case CssAtRule atRule when atRule.Name.Equals("scope", StringComparison.OrdinalIgnoreCase):
-                    if (CssCascadeScope.Create(atRule, scope, source.Tree) is { } innerScope)
-                        CollectFromRules(atRule.Rules, source, layerOrder, layerIndex, innerScope, scopes, element, pseudoElement, winners, ref order);
+                    if (CssCascadeScope.Create(atRule, scope, source.Tree, owner) is { } innerScope)
+                        CollectFromRules(atRule.Rules, source, owner, layerOrder, layerIndex, innerScope, scopes, element, pseudoElement, winners, ref order);
                     break;
 
                 case CssAtRule atRule when atRule.Name.Equals("layer", StringComparison.OrdinalIgnoreCase):
@@ -1579,7 +1603,7 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
                         // A block without an index has an invalid name, and nothing in it applies.
                         var nestedLayerIndex = layerOrder.GetLayerIndex(atRule);
                         if (nestedLayerIndex >= 0)
-                            CollectFromRules(atRule.Rules, source, layerOrder, nestedLayerIndex, scope, scopes, element, pseudoElement, winners, ref order);
+                            CollectFromRules(atRule.Rules, source, owner, layerOrder, nestedLayerIndex, scope, scopes, element, pseudoElement, winners, ref order);
                     }
                     break;
             }
@@ -1985,8 +2009,12 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
         }
     }
 
-    /// <summary>A registered style sheet, its origin, and the root of the tree it belongs to, if it was given one.</summary>
-    internal readonly record struct StyleSheetEntry(CssStyleSheet Sheet, CssOrigin Origin, DomNode? Tree = null);
+    /// <summary>
+    /// A registered style sheet, its origin, and the root of the tree it belongs to and the element it comes
+    /// from, if it was given them.
+    /// </summary>
+    internal readonly record struct StyleSheetEntry(
+        CssStyleSheet Sheet, CssOrigin Origin, DomNode? Tree = null, DomElement? Owner = null);
 
     // ---- Pseudo-element targeting -----------------------------------------
 

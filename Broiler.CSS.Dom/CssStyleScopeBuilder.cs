@@ -72,6 +72,13 @@ public sealed class CssStyleScopeBuilder(CssStyleEngine engine, ICssStyleSheetLo
         /// <c>null</c>, applies to every element.
         /// </summary>
         public DomNode? Tree { get; init; }
+
+        /// <summary>
+        /// The <c>&lt;style&gt;</c> or <c>&lt;link&gt;</c> the sheet comes from, which makes it an author's too. Its
+        /// parent is the root of an <c>@scope</c> that does not say where it starts, as
+        /// <see cref="CssStyleEngine.AddStyleSheet(CssStyleSheet, DomElement, DomNode)"/> describes.
+        /// </summary>
+        public DomElement? Owner { get; init; }
     }
 
     /// <summary>
@@ -104,7 +111,9 @@ public sealed class CssStyleScopeBuilder(CssStyleEngine engine, ICssStyleSheetLo
                     var sheet = new CssParser().ParseStyleSheet(source.CssText);
                     if (_loader is not null)
                         sheet = CssImportResolver.ResolveImports(sheet, _loader, source.BaseUrl);
-                    if (source.Tree is { } tree)
+                    if (source.Owner is { } owner)
+                        _engine.AddStyleSheet(sheet, owner, source.Tree);
+                    else if (source.Tree is { } tree)
                         _engine.AddStyleSheet(sheet, tree);
                     else
                         _engine.AddStyleSheet(sheet, source.Origin);
@@ -119,7 +128,7 @@ public sealed class CssStyleScopeBuilder(CssStyleEngine engine, ICssStyleSheetLo
         return _engine;
     }
 
-    // Identity of the media-filtered source set: order-sensitive over (text, origin, baseUrl, tree)
+    // Identity of the media-filtered source set: order-sensitive over (text, origin, baseUrl, tree, owner)
     // and loader reference. The media gate already ran, so a viewport change that does not flip
     // any media match leaves this unchanged and skips the (re-parse) resync; one that flips a
     // match changes the included set and therefore the hash.
@@ -137,6 +146,8 @@ public sealed class CssStyleScopeBuilder(CssStyleEngine engine, ICssStyleSheetLo
                 hash.Add(source.BaseUrl, StringComparer.Ordinal);
             if (source.Tree is not null)
                 hash.Add(RuntimeHelpers.GetHashCode(source.Tree));
+            if (source.Owner is not null)
+                hash.Add(RuntimeHelpers.GetHashCode(source.Owner));
         }
         return hash.ToHashCode();
     }

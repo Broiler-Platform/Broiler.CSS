@@ -3433,8 +3433,10 @@ public sealed class CssStyleEngineTests
         body.AppendChild(div);
 
         var engine = EngineWith("");
-        var rejected = new List<(string Property, string Value)>();
-        CssEngineDiagnostics.DeclarationRejected = (p, v) => rejected.Add((p, v));
+        // There is one handler for the process. Test classes that run meanwhile call it too, and a list can lose
+        // one of two items that are added at once.
+        var rejected = new System.Collections.Concurrent.ConcurrentQueue<(string Property, string Value)>();
+        CssEngineDiagnostics.DeclarationRejected = (p, v) => rejected.Enqueue((p, v));
         try
         {
             engine.GetComputedStyle(div);
