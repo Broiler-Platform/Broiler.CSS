@@ -108,7 +108,7 @@ public static class CssLayerNameMetadata
         return result.ToArray();
     }
 
-    private static bool TryConsumeIdent(string text, ref int i)
+    internal static bool TryConsumeIdent(string text, ref int i)
     {
         if (i >= text.Length)
             return false;
