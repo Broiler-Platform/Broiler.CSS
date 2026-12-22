@@ -186,15 +186,12 @@ public static class CssSyntax
     /// level or in another bracket: <c>1px)</c>, <c>calc(1px])</c>. One in a string, an escape, a comment or the
     /// address of a url is no bracket.
     /// </summary>
-    /// <param name="exceptLastBraces">
-    /// Whether to pass over the braces that a bracket left open takes in at the end of a sheet. They are those of
-    /// the rules around the text, as in <c>a { width: calc(1px }</c>.
-    /// </param>
     /// <remarks>
     /// No declaration is valid with one, not even that of a custom property, whose value may be nearly anything
-    /// else (CSS Syntax 3 §8.2, <c>&lt;declaration-value&gt;</c>).
+    /// else (CSS Syntax 3 §8.2, <c>&lt;declaration-value&gt;</c>). The brace of a rule is one too where a function in
+    /// front of it is left open, as in <c>a { width: calc(1px }</c>, and takes it in.
     /// </remarks>
-    internal static bool HasStrayCloser(string text, bool exceptLastBraces = true)
+    internal static bool HasStrayCloser(string text)
     {
         if (!text.AsSpan().ContainsAny(')', ']', '}'))
             return false;
@@ -227,12 +224,9 @@ public static class CssSyntax
                 case '[': closers.Push(']'); break;
                 case '(': closers.Push(')'); index = SkipUrlAddress(text, index); break;
                 case '}' or ']' or ')':
-                    if (closers.TryPop(out var closer) && closer == character)
-                        break;
-
-                    // A bracket that is left open goes on to the end of the sheet. If nothing is there but the
-                    // braces of the rules around it, it is the open bracket that is wrong, and no brace is stray.
-                    return closer == '\0' || !exceptLastBraces || !text.AsSpan(index).Trim("} \t\r\n\f").IsEmpty;
+                    if (!closers.TryPop(out var closer) || closer != character)
+                        return true;
+                    break;
             }
         }
         return false;

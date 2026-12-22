@@ -397,7 +397,7 @@ public sealed class CssKernelTests
     [InlineData("a { width: 1px !important /* c", "a { width: 1px !important; }")]
     // Invalid, and still so: the brace is in the function, and a newline does not go in a string. Nor does a
     // space go in a url, whose `/*` opens no comment. Closed at that, it was a valid one for something else.
-    [InlineData("a { width: calc(1px }", "a { width: calc(1px }; }")]
+    [InlineData("a { width: calc(1px }", "a { }")]
     [InlineData("a { content: \"x\n", "a { content: \"x; }")]
     [InlineData("a { cursor: url(http://x.test/a/*b.cur; }", "a { cursor: url(http://x.test/a; }")]
     public void The_End_Of_The_Sheet_Closes_What_Is_Open_In_A_Value(string css, string expected)
@@ -439,15 +439,19 @@ public sealed class CssKernelTests
     }
 
     /// <summary>
-    /// What is left open takes in the braces of the rules around it. They close nothing in there, and that makes a
-    /// custom property invalid (CSS Variables 1 §2). It had them in its value.
+    /// What is left open takes in the braces of the rules around it. They close nothing in there, which is invalid
+    /// in any property, also in a custom one (CSS Variables 1 §2). They were kept in the value.
     /// </summary>
     [Theory]
+    [InlineData("a { opacity: 0; opacity: calc(1 / 2 }", "a { opacity: 0; }")]
+    [InlineData("@media all { a { color: red; color: rgb(1, 2, 3 } }", "@media all { a { color: red; } }")]
+    [InlineData("a { @media all { top: 1px; top: max(2px, (3px) } }", "a { } @media all { a { top: 1px; } }")]
+    [InlineData("@font-face { font-family: A; src: url(\"a.woff2\" }", "@font-face { font-family: A; }")]
     [InlineData("a { width: 1px; --p: calc(1px }", "a { width: 1px; }")]
     [InlineData("a { --p: 1; --p: [(b) }", "a { --p: 1; }")]
     [InlineData("a { b { width: 1px; --p: (c; d } }", "a { } a b { width: 1px; }")]
     [InlineData("@media all { a { width: 1px; \\--p: url(\"b\" } }", "@media all { a { width: 1px; } }")]
-    public void A_Custom_Property_With_The_Brace_Of_Its_Rule_In_It_Is_Dropped(string css, string expected)
+    public void A_Declaration_With_The_Brace_Of_Its_Rule_In_It_Is_Dropped(string css, string expected)
     {
         var sheet = new CssParser().ParseStyleSheet(css);
 
@@ -455,12 +459,12 @@ public sealed class CssKernelTests
         Assert.Contains("CSS2001", sheet.Diagnostics.Select(static diagnostic => diagnostic.Code));
     }
 
-    // No rule is around a style attribute, and a brace at its end is one too many for any property.
+    // No rule is around a style attribute, but a brace at its end closes nothing either.
     [Theory]
     [InlineData("width: 1px; width: calc(2px}", "width: 1px;")]
     [InlineData("width: 1px; --p: (a}", "width: 1px;")]
     [InlineData("--p: 1; --p: [a }} ", "--p: 1;")]
-    public void So_Is_Any_Declaration_With_A_Brace_At_The_End_Of_A_Style_Attribute(string block, string expected) =>
+    public void So_Is_One_With_A_Brace_At_The_End_Of_A_Style_Attribute(string block, string expected) =>
         Assert.Equal(expected, OneLine(CssSerializer.Serialize(new CssParser().ParseDeclarations(block))));
 
     // What is closed at the end takes no room in the source.

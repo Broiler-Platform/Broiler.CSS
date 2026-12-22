@@ -1435,15 +1435,22 @@ public sealed class CssStyleEngineTests
         Assert.Equal("5px", style.GetPropertyValue("width"));
     }
 
-    // Nothing closes the function, so the brace is in it, and the custom property is invalid. The fallback counts.
+    // Nothing closes the function, so the brace of the rule is in it. That is invalid, and what the declaration was
+    // to replace counts: the one before it, or the fallback for a custom property.
     [Theory]
-    [InlineData("body { width: var(--w, 5px); --w: calc(9px }")]
-    [InlineData("@media screen { body { width: var(--w, 5px); --w: calc(9px } }")]
-    public void A_Custom_Property_With_The_Brace_Of_Its_Rule_In_It_Is_Not_Set(string css)
+    [InlineData("width: 5px; color: green; color: rgb(0, 0, 255")]
+    [InlineData("color: green; width: var(--w, 5px); --w: calc(9px")]
+    public void A_Declaration_With_The_Brace_Of_Its_Rule_In_It_Does_Not_Apply(string declarations)
     {
         var (_, _, body) = NewDocument();
 
-        Assert.Equal("5px", EngineWith(css).GetComputedStyle(body).GetPropertyValue("width"));
+        foreach (var css in new[] { $"body {{ {declarations} }}", $"@media screen {{ body {{ {declarations} }} }}" })
+        {
+            var style = EngineWith(css).GetComputedStyle(body);
+
+            Assert.Equal("green", style.GetPropertyValue("color"));
+            Assert.Equal("5px", style.GetPropertyValue("width"));
+        }
     }
 
     // HTML's comment marks are passed over between the rules of a sheet, where old pages have them. Anywhere else

@@ -120,12 +120,12 @@ public sealed class CssStyleEngineCalculationTests
         Assert.Equal(value, ValueOf(property, $"{property}: {value}"));
 
     /// <summary>
-    /// A function that is not closed goes on to the end of the sheet. The brace of the rule is in it then,
-    /// and Chromium drops the declaration.
+    /// A function that is not closed goes on to the end of the sheet. The brace of the rule is in it then, which
+    /// is invalid, and the declaration before it counts.
     /// </summary>
     [Fact]
-    public void So_Does_A_Function_That_Is_Not_Closed() =>
-        Assert.Equal("calc(1 / 2 }", ValueOf("opacity", "opacity: calc(1 / 2"));
+    public void A_Function_That_Is_Not_Closed_Is_Dropped() =>
+        Assert.Equal("0.3", ValueOf("opacity", "opacity: 0.3; opacity: calc(1 / 2"));
 
     [Fact]
     public void A_Font_Shorthand_Takes_Calculated_Numbers_Apart()
