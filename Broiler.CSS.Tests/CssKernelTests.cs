@@ -411,4 +411,28 @@ public sealed class CssKernelTests
         var rule = Assert.IsType<CssStyleRule>(sheet.Rules[^1]);
         Assert.Equal(expected, Assert.Single(rule.Selectors.Selectors).Text);
     }
+
+    /// <summary>
+    /// <c>&amp;</c> is <c>:is()</c> around the parent's selector (CSS Nesting 1). The text of the selector alone
+    /// takes its place only where that means the same: at the start, or for a parent that is one compound. A name
+    /// right behind the <c>&amp;</c> is invalid, as only Sass makes a class name of <c>&amp;-primary</c>.
+    /// </summary>
+    [Theory]
+    [InlineData(".nav .item", "&:hover", ".nav .item:hover")]
+    [InlineData(".nav .item", "& + &", ".nav .item + :is(.nav .item)")]
+    [InlineData(".nav .item", ".dark &", ".dark :is(.nav .item)")]
+    [InlineData(".nav .item", ":has(&)", ":has(:is(.nav .item))")]
+    [InlineData("li:nth-child(2n + 1)", ".dark &", ".dark li:nth-child(2n + 1)")]
+    [InlineData("li", ".x&", ".x:is(li)")]
+    [InlineData("li", @".a\31 &", @".a\31 :is(li)")]
+    [InlineData(".item", ".x&", ".x.item")]
+    [InlineData(".item", "+ &", ".item + .item")]
+    [InlineData(".item", "&-primary", ":is()")]
+    public void Nested_Selector_Reads_The_Nesting_Selector_As_Is_Around_The_Parent(string parent, string nested, string expected)
+    {
+        var sheet = new CssParser().ParseStyleSheet(parent + " { " + nested + " { color: red; } }");
+
+        var rule = Assert.IsType<CssStyleRule>(sheet.Rules[^1]);
+        Assert.Equal(expected, Assert.Single(rule.Selectors.Selectors).Text);
+    }
 }
