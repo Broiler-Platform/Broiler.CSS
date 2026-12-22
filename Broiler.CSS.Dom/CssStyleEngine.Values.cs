@@ -42,9 +42,8 @@ public sealed partial class CssStyleEngine
         IDictionary<string, string> computed,
         Lazy<IReadOnlyDictionary<string, string>?> parentProps)
     {
-        // "inherit" is preserved here: it is folded to the parent's computed value
-        // after shorthand expansion (FoldInheritKeyword), which is the only point
-        // at which a `font: inherit` has become the longhands it stands for.
+        // "inherit" is preserved here: FoldInheritKeyword folds it to the parent's
+        // computed value, which the sparse-inheritance projection leaves to its consumer.
         foreach (var (key, value) in SnapshotWhere(computed, static (key, value) =>
             !IsCustomProperty(key) && IsCssWideKeyword(value) && !IsKeyword(value, "inherit")))
         {
