@@ -916,6 +916,30 @@ public sealed class CssSelectorMatcherTests
         Assert.Equal(expected, string.Join(' ', matched.Select(element => element.Id)));
     }
 
+    // An SVG <a> is a link through xlink:href as well as href. :link knew, and :any-link, which is every link,
+    // only looked for href. The answers are Chromium's.
+    [Theory]
+    [InlineData(":link")]
+    [InlineData(":any-link")]
+    [InlineData(":-webkit-any-link")]
+    public void An_Svg_Link_Is_One_Through_Either_Attribute(string selector)
+    {
+        var document = new DomDocument();
+        var link = document.CreateElementNS("http://www.w3.org/2000/svg", "a");
+        document.AppendChild(link);
+        var matcher = new CssSelectorMatcher();
+
+        Assert.False(matcher.Matches(link, selector));
+
+        link.SetAttribute("href", "#");
+        Assert.True(matcher.Matches(link, selector));
+
+        link.SetAttributeNS(DomNamespaces.XLink, "xlink:href", "#");
+        link.RemoveAttributeByQualifiedName("href");
+        Assert.True(matcher.Matches(link, selector));
+        Assert.False(matcher.Matches(link, $":not({selector})"));
+    }
+
     /// <summary>
     /// :disabled is HTML's "actually disabled", as Chromium matches it (measured): a disabled fieldset
     /// disables the controls and fieldsets in it except in its first legend, and a disabled optgroup its
