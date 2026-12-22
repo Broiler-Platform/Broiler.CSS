@@ -145,52 +145,6 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
         InvalidateAll();
     }
 
-    /// <summary>
-    /// Clears all memoized cascade/computed-style results. The HtmlBridge calls this when
-    /// it mutates the inline source supplied via <see cref="SetInlineStyleSource"/> — a
-    /// change the engine's DOM-mutation subscription does not observe.
-    /// </summary>
-    public void InvalidateComputedStyleCaches() => InvalidateAll();
-
-    /// <summary>
-    /// Clears the memoized results of <paramref name="elements"/>, and of no other element: for a host
-    /// that knows how far a change reaches. Every element whose style can depend on the change must be
-    /// in the set — those a selector reaches through it, and those that inherit from them.
-    /// </summary>
-    /// <remarks>
-    /// A pointer that moves from one table row to the next changes the state of a few elements, and a
-    /// sheet that styles <c>tr:hover &gt; td</c> restyles them and their descendants. Clearing every
-    /// element's results for it made the next query of any element in the document resolve it again.
-    /// The generation still moves, so a result being computed while the change happened is not stored.
-    /// </remarks>
-    public void InvalidateComputedStyleCaches(IReadOnlySet<DomElement> elements)
-    {
-        ArgumentNullException.ThrowIfNull(elements);
-        if (elements.Count == 0)
-            return;
-
-        lock (_sync)
-        {
-            _cacheGeneration++;
-            Remove(_cache, elements, static key => key.Element);
-            Remove(_sparseCache, elements, static key => key.Element);
-            Remove(_declaredCascadeCache, elements, static key => key.Element);
-            Remove(_cascadedStyleCache, elements, static key => key.Element);
-            Remove(_customPropertyCache, elements, static key => key.Element);
-        }
-
-        static void Remove<TKey, TValue>(ConcurrentDictionary<TKey, TValue> cache, IReadOnlySet<DomElement> elements,
-            Func<TKey, DomElement> elementOf)
-            where TKey : notnull
-        {
-            foreach (var entry in cache)
-            {
-                if (elements.Contains(elementOf(entry.Key)))
-                    cache.TryRemove(entry.Key, out _);
-            }
-        }
-    }
-
     /// <summary>Registers a parsed stylesheet under the given cascade origin.</summary>
     public void AddStyleSheet(CssStyleSheet sheet, CssOrigin origin = CssOrigin.Author)
     {
@@ -530,30 +484,6 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
 
     private static readonly IReadOnlyDictionary<string, string> EmptyReadOnlyMap =
         new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-
-    // The generation guard every memo in this engine publishes through (see the _sync note at the
-    // top): capture _cacheGeneration before computing, and store only if no InvalidateAll ran in
-    // between. The compare and the store take _sync, the lock InvalidateAll bumps and clears under,
-    // so an invalidation lands either before the store (which then rejects the result) or after it
-    // (which then clears the entry), never between the two.
-    private int CaptureCacheGeneration()
-    {
-        lock (_sync)
-            return _cacheGeneration;
-    }
-
-    private void StoreIfCurrent<TKey, TValue>(ConcurrentDictionary<TKey, TValue> cache, TKey key, TValue value, int generation)
-        where TKey : notnull
-    {
-        lock (_sync)
-        {
-            if (generation != _cacheGeneration)
-                return;
-
-            cache[key] = value;
-            _hasMemoizedResults = true;
-        }
-    }
 
     private Dictionary<string, string> ComputeCascadedStyle(
         DomElement element,

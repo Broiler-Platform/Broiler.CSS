@@ -10,8 +10,7 @@ using Broiler.Dom;
 namespace Broiler.CSS.Dom;
 
 // Property metadata tables, custom-property resolution, attr() substitution,
-// form-control sizing, logical-size aliases, and mutation-driven cache
-// invalidation for the computed-style engine.
+// form-control sizing and logical-size aliases for the computed-style engine.
 public sealed partial class CssStyleEngine
 {
     private sealed class CustomPropertyRegistration
@@ -526,49 +525,6 @@ public sealed partial class CssStyleEngine
 
     private static string FormatPx(double value) =>
         $"{Math.Round(value).ToString(CultureInfo.InvariantCulture)}px";
-
-    // ---- Mutation-driven invalidation -------------------------------------
-
-    private void ObserveDocument(DomElement element)
-    {
-        if (element.OwnerDocument is not { } document)
-            return;
-
-        bool firstObservation;
-        lock (_sync)
-            firstObservation = _observedDocuments.Add(document);
-
-        // Subscribe outside the lock (event add is itself synchronized); the Add guard ensures
-        // exactly one subscription per document even under concurrent first-time observation.
-        if (firstObservation)
-            document.Mutated += OnDocumentMutated;
-    }
-
-    private void OnDocumentMutated(DomMutationRecord record) => InvalidateAll();
-
-    private void InvalidateAll()
-    {
-        // The generation bump and _registrations reset are under _sync (reentrant: callers such as
-        // AddStyleSheet already hold it). Bump first, inside the lock, and clear the memos inside
-        // it too: the caches are concurrent now and would not need the lock for their own sake,
-        // but the generation-guarded stores in GetCascadedStyle / GetCascadedDeclarationMap
-        // compare and publish under this same lock, and a clear that slipped between their
-        // compare and their store would leave a stale entry behind for good.
-        lock (_sync)
-        {
-            _cacheGeneration++;
-            _registrations = null;
-            if (!_hasMemoizedResults)
-                return;
-
-            _hasMemoizedResults = false;
-            _cache.Clear();
-            _declaredCascadeCache.Clear();
-            _cascadedStyleCache.Clear();
-            _sparseCache.Clear();
-            _customPropertyCache.Clear();
-        }
-    }
 
     // ---- Property metadata -------------------------------------------------
 
