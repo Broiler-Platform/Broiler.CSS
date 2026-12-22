@@ -632,11 +632,10 @@ public sealed partial class CssStyleEngine
             if (!map.ContainsKey(logical) || (!map.ContainsKey(physical) && !Inherits(logical)))
                 return;
 
-            // By the logical name, for which a value is checked again once a var() is substituted.
             var value = cascade.ValueOf(physical, logical, out var slot)!;
             map[physical] = slot is null
-                ? ResolveLonghand(logical, value, customProperties)
-                : ResolveSlot(logical, slot, customProperties);
+                ? ResolveLonghand(physical, value, customProperties)
+                : ResolveSlot(physical, slot, customProperties);
             map.Remove(logical);
         }
     }

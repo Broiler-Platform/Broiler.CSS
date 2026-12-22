@@ -2075,6 +2075,52 @@ public sealed class CssStyleEngineTests
         Assert.Equal(valid, engine.GetComputedStyle(div).GetPropertyValue(property));
     }
 
+    /// <summary>
+    /// REGRESSION GUARD: an invalid size won over the valid one before it, and layout gave the box no width at all.
+    /// These are hacks and mistakes that pages contain.
+    /// </summary>
+    [Theory]
+    [InlineData("bogus")]
+    [InlineData("none")]
+    [InlineData("-5px")]
+    [InlineData("100px\\9")]
+    [InlineData("expression(document.body.clientWidth / 2)")]
+    [InlineData("-moz-available")]
+    [InlineData("-moz-calc(100% - 10px)")]
+    [InlineData("100% - 10px")]
+    [InlineData("calc(100%-10px)")]
+    [InlineData("calc(100% - 0)")]
+    [InlineData("undefinedpx")]
+    public void An_Invalid_Size_Yields_To_The_Earlier_One(string invalid)
+    {
+        foreach (var property in new[] { "width", "height" })
+        {
+            var (_, _, body) = NewDocument();
+            var div = body.OwnerDocument.CreateElement("div");
+            body.AppendChild(div);
+
+            foreach (var (css, inline) in new[]
+            {
+                ($"div {{ {property}: 300px; {property}: {invalid}; }}", ""),
+                ($"div {{ {property}: 300px; }} div {{ {property}: {invalid} !important; }}", ""),
+                ($"div {{ {property}: 300px; }}", $"{property}: {invalid}"),
+                ("", $"{property}: 300px; {property}: {invalid}"),
+            })
+            {
+                div.SetAttribute("style", inline);
+                var engine = EngineWith(css);
+                Assert.Equal("300px", engine.GetComputedStyle(div).GetPropertyValue(property));
+                Assert.Equal("300px", engine.GetCascadedStyle(div, includeInlineStyle: true)[property]);
+            }
+
+            // Without another one, nothing is declared.
+            div.SetAttribute("style", $"{property}: {invalid}");
+            var other = EngineWith("");
+            Assert.Equal("auto", other.GetComputedStyle(div).GetPropertyValue(property));
+            Assert.False(other.GetCascadedStyle(div, includeInlineStyle: true).ContainsKey(property));
+        }
+    }
+
     [Theory]
     // CSS Text 4: white-space is a shorthand for white-space-collapse and
     // text-wrap-mode. The modern single keywords and the two-longhand form are

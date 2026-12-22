@@ -24,7 +24,7 @@ public sealed class CssDeclarationValidatorTests
     [InlineData("display", "grid-lanes", false)]         // experimental, deliberately rejected
     // Open properties accept any non-empty value.
     [InlineData("color", "rebeccapurple", true)]
-    [InlineData("width", "42px", true)]
+    [InlineData("min-width", "42px", true)]
     [InlineData("--custom", "anything goes", true)]
     // CSS-wide keywords and deferred substitutions are always valid.
     [InlineData("display", "inherit", true)]
@@ -212,8 +212,8 @@ public sealed class CssDeclarationValidatorTests
         Assert.Equal(expected, CssDeclarationValidator.IsAcceptableDeclarationValue(property, value));
     }
 
-    // A logical size can win over a physical one that comes before it, so it has to be a size. The answers are
-    // those of CSS.supports() in Chromium 159.
+    // An invalid size would win over the valid one before it, and a box with such a width has none. The answers
+    // are those of CSS.supports() in Chromium 159. CssLengthPercentageTests has more about calculations.
     [Theory]
     [InlineData("auto", true)]
     [InlineData("Min-Content", true)]
@@ -222,10 +222,13 @@ public sealed class CssDeclarationValidatorTests
     [InlineData("stretch", true)]
     [InlineData("-webkit-fill-available", true)]
     [InlineData("-webkit-fit-content", true)]
+    [InlineData("-webkit-min-content", true)]
+    [InlineData("-webkit-max-content", true)]
     [InlineData("-moz-available", false)]
     [InlineData("-moz-fit-content", false)]
     [InlineData("fill-available", false)]
     [InlineData("-webkit-stretch", false)]
+    [InlineData("intrinsic", false)]
     [InlineData("none", false)]
     [InlineData("normal", false)]
     [InlineData("medium", false)]
@@ -235,15 +238,19 @@ public sealed class CssDeclarationValidatorTests
     [InlineData("auto auto", false)]
     [InlineData("10px 20px", false)]
     [InlineData("10 px", false)]
+    [InlineData("0 px", false)]
     // Lengths and percentages, but none below zero.
     [InlineData("0", true)]
     [InlineData("-0px", true)]
+    [InlineData("-0.00cqw", true)]
     [InlineData("1e2px", true)]
     [InlineData("50%", true)]
     [InlineData("10DVH", true)]
     [InlineData("10", false)]
     [InlineData("-5px", false)]
     [InlineData("-5%", false)]
+    [InlineData("-.05cqw", false)]
+    [InlineData("-0.0e1xp", false)]
     [InlineData("10deg", false)]
     [InlineData("1fr", false)]
     [InlineData("10xp", false)]
@@ -251,37 +258,67 @@ public sealed class CssDeclarationValidatorTests
     [InlineData("10cqw", true)]
     [InlineData("1.5cqmin", true)]
     [InlineData("2rcap", true)]
-    [InlineData("-10cqw", false)]
     [InlineData("cqw", false)]
     [InlineData("10xcqw", false)]
-    // A calculation is brought into range, and a function that the engine does not know passes.
+    // A calculation is brought into range.
     [InlineData("calc(-10px)", true)]
     [InlineData("calc(10px + 5%)", true)]
-    [InlineData("calc(1)", false)]
     [InlineData("min(10px, 5%)", true)]
-    [InlineData("calc-size(auto, size * 2)", true)]
+    [InlineData("-webkit-calc(100% - 10px)", true)]
+    [InlineData("round(up, 50%, 10px)", true)]
     [InlineData("anchor-size(--a width)", true)]
+    [InlineData("calc-size(auto, size * 2)", true)]
     [InlineData("calc-size(auto, size) 10px", false)]
+    [InlineData("calc(1)", false)]
+    [InlineData("calc(100% - 0)", false)]
+    [InlineData("calc(100%-10px)", false)]
+    [InlineData("100% - 10px", false)]
+    [InlineData("anchor(--a right)", false)]
+    [InlineData("fit-content(10px)", false)]
     [InlineData("url(a.png)", false)]
+    // Hacks for old browsers, and what is left of a template without its value.
+    [InlineData("100px\\9", false)]
+    [InlineData("auto\\9", false)]
+    [InlineData("expression(document.body.clientWidth > 800 ? '800px' : 'auto')", false)]
+    [InlineData("-moz-calc(100% - 10px)", false)]
+    [InlineData("undefinedpx", false)]
+    [InlineData("NaNpx", false)]
+    [InlineData("px", false)]
+    [InlineData("%", false)]
+    // What is only known later.
     [InlineData("var(--w)", true)]
+    [InlineData("attr(data-w px)", true)]
     [InlineData("inherit", true)]
-    public void A_Logical_Size_Has_To_Be_A_Size(string value, bool acceptable)
+    [InlineData("Revert-Layer", true)]
+    public void A_Width_And_A_Height_Have_To_Be_Sizes(string value, bool acceptable)
     {
-        Assert.Equal(acceptable, CssDeclarationValidator.IsAcceptableDeclarationValue("inline-size", value));
-        Assert.Equal(acceptable, CssDeclarationValidator.IsAcceptableDeclarationValue("block-size", value));
-        Assert.Equal(acceptable, CssStyleEngine.EvaluatesSupportsCondition($"(inline-size: {value})"));
+        foreach (var property in new[] { "width", "height", "inline-size", "block-size" })
+        {
+            Assert.Equal(acceptable, CssDeclarationValidator.IsAcceptableDeclarationValue(property, value));
+            Assert.Equal(acceptable, CssStyleEngine.EvaluatesSupportsCondition($"({property}: {value})"));
+        }
     }
 
-    // In quirks mode a length needs no unit.
-    [Fact]
-    public void A_Logical_Size_Is_Read_In_Quirks_Mode_Without_A_Unit()
+    // As in Chromium, a unit can be missing in quirks mode, but not by the names that quirks mode is older than.
+    [Theory]
+    [InlineData("width", "10", true)]
+    [InlineData("Height", "+1.5", true)]
+    [InlineData("width", "0", true)]
+    [InlineData("width", "-10", false)]
+    [InlineData("width", "10 px", false)]
+    [InlineData("width", "10deg", false)]
+    [InlineData("width", "calc(10)", false)]
+    [InlineData("height", "bogus", false)]
+    [InlineData("inline-size", "10", false)]
+    [InlineData("block-size", "10", false)]
+    [InlineData("inline-size", "10px", true)]
+    public void A_Size_In_Quirks_Mode(string property, string value, bool acceptable)
     {
         var before = CssDocumentMode.QuirksMode;
         try
         {
             CssDocumentMode.QuirksMode = true;
-            Assert.True(CssDeclarationValidator.IsAcceptableDeclarationValue("inline-size", "10"));
-            Assert.False(CssDeclarationValidator.IsAcceptableDeclarationValue("inline-size", "-10"));
+            Assert.Equal(acceptable, CssDeclarationValidator.IsAcceptableDeclarationValue(property, value));
         }
         finally
         {

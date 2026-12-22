@@ -54,6 +54,19 @@ public sealed partial class CssStyleEngine
         if (ContainsSubstitutionFunction(v))
             return true;
 
+        // A width and a height have a grammar of their own, by either name, and the checks of other lengths
+        // would find nothing more. Acid2 has one of them: its `width: 200` must yield to the earlier `width: 2em`,
+        // and honouring the bare number stretched the bottom line of the face nearly three times its width. In
+        // quirks mode a unit can be missing, but only by the physical names.
+        var isLengthPercentage = IsLengthPercentageProperty(property);
+        if (isLengthPercentage)
+        {
+            if (IsKeyword(property, "width") || IsKeyword(property, "height"))
+                return IsSizeValue(v) || (CssDocumentMode.QuirksMode && IsUnitlessSize(v));
+            if (IsKeyword(property, "inline-size") || IsKeyword(property, "block-size"))
+                return IsSizeValue(v);
+        }
+
         // CSS Values 4 §10 (calc-type-checking): inside a min()/max()/clamp() used
         // in a <length-percentage> context every argument must itself resolve to a
         // <length-percentage>. A bare <number> — including a unitless 0, which is
@@ -64,18 +77,16 @@ public sealed partial class CssStyleEngine
         // yields to the earlier `height: min(100%)`). calc() is intentionally not
         // checked: a <number> is a valid operand there (e.g. `calc(100% / 3)`), and
         // that number can come from a comparison (e.g. `calc(10px * max(1, 2))`).
-        if (IsLengthPercentageProperty(property) && ComparisonMathFunctionHasBareNumberArgument(v) &&
+        if (isLengthPercentage && ComparisonMathFunctionHasBareNumberArgument(v) &&
             !Array.TrueForAll(SplitCssValues(v), CssLengthParser.IsValidLength))
         {
             return false;
         }
 
         // CSS2.1 §4.3.2: outside quirks mode the unit identifier may only be omitted for a
-        // zero length, so `width: 200` is a parse error and the declaration is dropped.
-        // Acid2 checks it — `.parser { width: 200 }` must yield to the earlier `width: 2em`,
-        // and honouring the bare number stretched the bottom line of the face nearly three
-        // times its width. In quirks mode the unitless-length quirk keeps it valid.
-        if (IsLengthPercentageProperty(property)
+        // zero length, so `margin-left: 200` is a parse error and the declaration is dropped.
+        // In quirks mode the unitless-length quirk keeps it valid.
+        if (isLengthPercentage
             && !CssDocumentMode.QuirksMode
             && HasUnitlessNonZeroLength(v))
         {
@@ -237,12 +248,6 @@ public sealed partial class CssStyleEngine
             case "background":
                 return IsAcceptableBackgroundShorthand(v);
 
-            // Not yet width and height, which take any value. These two win over them if they come later, so
-            // that an invalid one took the place of a valid width.
-            case "inline-size":
-            case "block-size":
-                return IsSizeValue(v);
-
             case "container":
                 return IsContainerShorthand(v);
 
@@ -370,36 +375,30 @@ public sealed partial class CssStyleEngine
 
     /// <summary>
     /// CSS Sizing 4: <c>auto | &lt;length-percentage [0,∞]&gt; | min-content | max-content | fit-content |
-    /// stretch</c>, and the older names that Chromium has for the last four. A function passes if the engine does
-    /// not know it, such as <c>calc-size()</c> and <c>anchor-size()</c>.
+    /// stretch</c>, and the older names that Chromium has for the last four. The arguments of <c>calc-size()</c>
+    /// are not checked.
     /// </summary>
-    private static bool IsSizeValue(string value)
-    {
-        if (value is "auto" or "min-content" or "max-content" or "fit-content" or "stretch"
-            or "-webkit-min-content" or "-webkit-max-content" or "-webkit-fit-content" or "-webkit-fill-available")
-        {
-            return true;
-        }
-
-        return KindOf(value) switch
-        {
-            PartKind.Zero or PartKind.Length or PartKind.Percentage => !IsNegative(value),
-            PartKind.Number => CssDocumentMode.QuirksMode && !IsNegative(value),
-            PartKind.Unknown => IsFunctionToken(value) || (!IsNegative(value) && HasUnitForLayout(value)),
-            _ => false,
-        };
-    }
+    /// <remarks>
+    /// An invalid size has to be dropped here, in the cascade. It would win over the valid one before it, and
+    /// layout gives a box no width at all if it cannot read the one it gets. It cannot read all of the valid
+    /// ones either, such as <c>stretch</c>, but those are up to layout.
+    /// </remarks>
+    private static bool IsSizeValue(string value) =>
+        value is "auto" or "min-content" or "max-content" or "fit-content" or "stretch"
+            or "-webkit-min-content" or "-webkit-max-content" or "-webkit-fit-content" or "-webkit-fill-available" ||
+        (CssLengthParser.IsLengthPercentage(value) && !IsBelowZero(value)) ||
+        (value.StartsWith("calc-size(", StringComparison.Ordinal) && IsFunctionToken(value));
 
     /// <summary>
-    /// Whether <paramref name="value"/> is a number with one of the units that <see cref="CssLengthParser"/>
-    /// does not know: those of a container's size and of some measures of a font.
+    /// Whether <paramref name="length"/> is written as a number below 0, which <c>-0px</c> is not. A calculation
+    /// is brought into range.
     /// </summary>
-    private static bool HasUnitForLayout(string value) =>
-        Array.Exists(UnitsForLayout, unit => value.EndsWith(unit, StringComparison.Ordinal) &&
-            CssValueParser.TryParseNumeric(value[..^unit.Length], out var number) && number.Unit == CssUnit.None);
+    private static bool IsBelowZero(string length) =>
+        length.StartsWith('-') && length.AsSpan(1).TrimStart("0.") is [>= '1' and <= '9', ..];
 
-    private static readonly string[] UnitsForLayout =
-        ["cqw", "cqh", "cqi", "cqb", "cqmin", "cqmax", "cap", "rcap", "rex", "rch", "ric"];
+    /// <summary>A number by itself, which quirks mode reads as pixels. A calculation is none.</summary>
+    private static bool IsUnitlessSize(string value) =>
+        CssValueParser.TryParseNumeric(value, out var number) && number is { Unit: CssUnit.None, Number: >= 0 };
 
     /// <summary>
     /// CSS Conditional 5 §container-shorthand:
