@@ -18,8 +18,10 @@ public static class CssDeclarationValidator
 {
     /// <summary>
     /// Returns <c>false</c> for values that are clearly invalid for the given
-    /// property. Only properties with a closed set of keyword values are
-    /// validated; every other property accepts any non-empty value, and a custom
+    /// property. Properties with a closed set of keyword values are validated,
+    /// and so are <c>width</c>, <c>height</c>, <c>inline-size</c> and
+    /// <c>block-size</c>. Of other lengths only some mistakes are found. Most
+    /// other properties accept any non-empty value, and a custom
     /// property an empty one too. CSS-wide keywords
     /// (<c>inherit</c>/<c>initial</c>/<c>unset</c>/<c>revert</c>) and deferred
     /// substitutions (<c>var()</c>/<c>env()</c>) are always accepted and resolved

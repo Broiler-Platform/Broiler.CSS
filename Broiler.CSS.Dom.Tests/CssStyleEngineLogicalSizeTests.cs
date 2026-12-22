@@ -211,6 +211,8 @@ public sealed class CssStyleEngineLogicalSizeTests
     [InlineData("width: 300px; block-size: 200px", "width: 300px; block-size: 200px")]
     [InlineData("width: 300px; inline-size: 100px; block-size: 200px", "width: 100px; block-size: 200px")]
     [InlineData("inline-size: auto", "inline-size: auto")]
+    [InlineData("inline-size: 100px; width: bogus", "inline-size: 100px")]
+    [InlineData("width: bogus", "")]
     [InlineData("color: red", "")]
     public void The_Renderer_Gets_The_Names_That_Are_Declared(string inline, string expected)
     {
@@ -314,6 +316,29 @@ public sealed class CssStyleEngineLogicalSizeTests
                 engine.InvalidateComputedStyleCaches(new HashSet<DomElement> { parent, element });
             else
                 parent.SetAttribute("style", style);
+        }
+    }
+
+    // In quirks mode a size can go without a unit, and has none here, where Chromium has pixels. By its logical
+    // name that is invalid, unless it comes out of a variable: it is read as the physical size by then.
+    [Theory]
+    [InlineData("inline-size: 50px; width: 100", "100", "auto")]
+    [InlineData("width: 50px; inline-size: 100", "50px", "auto")]
+    [InlineData("--w: 100; inline-size: 50px; width: var(--w)", "100", "auto")]
+    [InlineData("--w: 100; width: 50px; inline-size: var(--w)", "100", "auto")]
+    [InlineData("--w: 100; inline-size: var(--w); block-size: var(--w)", "100", "100")]
+    [InlineData("--w: -100; inline-size: 50px; width: var(--w)", "auto", "auto")]
+    public void A_Unit_Can_Be_Missing_In_Quirks_Mode(string inline, string width, string height)
+    {
+        CssDocumentMode.QuirksMode = true;
+        try
+        {
+            var (engine, element) = Build("", inline);
+            AssertSizes(width, height, engine, element, vertical: false);
+        }
+        finally
+        {
+            CssDocumentMode.QuirksMode = false;
         }
     }
 

@@ -1794,6 +1794,8 @@ public sealed class CssStyleEngineContainerQueryTests
     [InlineData("", "logical: 100px; physical: unset;", null)]
     [InlineData("", "physical: 300px; logical: 100;", 300)]
     [InlineData("", "physical: 300px; logical: bogus;", 300)]
+    [InlineData("", "logical: 100px; physical: bogus;", 100)]
+    [InlineData("", "physical: 300px; physical: 100% - 10px;", 300)]
     // A variable has won by the time that it turns out to be invalid.
     [InlineData("", "--w: 100px; physical: 300px; logical: var(--w);", 100)]
     [InlineData("", "--w: 100px; logical: var(--w); physical: 300px;", 300)]

@@ -1080,7 +1080,11 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
         // either end.
         value = ResolveKnownCustomProperties(value,
             name => customProperties.GetValueOrDefault(name, CustomPropertyInvalidMarker)).Trim();
-        return value != CustomPropertyInvalidMarker && IsAcceptableDeclarationValue(property, value)
+
+        // A logical size is read as the physical one that it stands for by now. In quirks mode those can go
+        // without a unit, the width and the height alike.
+        var readAs = IsKeyword(property, "inline-size") || IsKeyword(property, "block-size") ? "width" : property;
+        return value != CustomPropertyInvalidMarker && IsAcceptableDeclarationValue(readAs, value)
             ? Calculate(property, value)
             : null;
     }
