@@ -23,9 +23,9 @@ public sealed partial class CssStyleEngine
         !property.EndsWith("user-modify", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>
-    /// The inherited properties of lists, tables, line breaking and the like that the engine leaves to the renderer: they
-    /// are not in <see cref="CssInheritedProperties"/>. The renderer inherits what it is not told about, so it needs the
-    /// initial value where that counts.
+    /// The inherited properties of lists, tables, line breaking and the like that the engine leaves to the renderer. Most
+    /// of them are not in <see cref="CssInheritedProperties"/>. The renderer inherits what it is not told about, so it
+    /// needs the initial value where that counts.
     /// </summary>
     private static readonly Dictionary<string, string> InheritedByRenderer = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -100,13 +100,8 @@ public sealed partial class CssStyleEngine
 
             foreach (var property in InheritedByRenderer.Keys)
             {
-                // The renderer takes these two names apart. What they say counts, unless `all` has set them too.
-                var otherName = property switch
-                {
-                    "list-style-image" or "list-style-position" or "list-style-type" => "list-style",
-                    "overflow-wrap" => "word-wrap",
-                    _ => property,
-                };
+                // The renderer knows both names of this one. What the other says counts, unless `all` has set it too.
+                var otherName = property == "overflow-wrap" ? "word-wrap" : property;
                 if (IsKeyword(computed.GetValueOrDefault(otherName, "initial"), "initial"))
                     Add(property);
             }
