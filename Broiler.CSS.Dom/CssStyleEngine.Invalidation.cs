@@ -47,6 +47,11 @@ public sealed partial class CssStyleEngine
             Remove(_declaredCascadeCache, elements, static key => key.Element);
             Remove(_cascadedStyleCache, elements, static key => key.Element);
             Remove(_customPropertyCache, elements, static key => key.Element);
+            foreach (var axes in _inheritedInlineAxes.Values)
+            {
+                foreach (var element in elements)
+                    axes.Remove(element);
+            }
         }
 
         static void Remove<TKey, TValue>(ConcurrentDictionary<TKey, TValue> cache, IReadOnlySet<DomElement> elements,
@@ -235,16 +240,15 @@ public sealed partial class CssStyleEngine
 
     private void InvalidateAll()
     {
-        // The generation bump and _registrations reset are under _sync (reentrant: callers such as
-        // AddStyleSheet already hold it). Bump first, inside the lock, and clear the memos inside
-        // it too: the caches are concurrent now and would not need the lock for their own sake,
-        // but the generation-guarded stores in GetCascadedStyle / GetCascadedDeclarationMap
-        // compare and publish under this same lock, and a clear that slipped between their
-        // compare and their store would leave a stale entry behind for good.
+        // The generation bump is under _sync (reentrant: callers such as AddStyleSheet already hold
+        // it). Bump first, inside the lock, and clear the memos inside it too: the caches are
+        // concurrent now and would not need the lock for their own sake, but the generation-guarded
+        // stores in GetCascadedStyle / GetCascadedDeclarationMap compare and publish under this same
+        // lock, and a clear that slipped between their compare and their store would leave a stale
+        // entry behind for good.
         lock (_sync)
         {
             _cacheGeneration++;
-            _registrations = null;
             if (!_hasMemoizedResults)
                 return;
 
@@ -254,6 +258,8 @@ public sealed partial class CssStyleEngine
             _cascadedStyleCache.Clear();
             _sparseCache.Clear();
             _customPropertyCache.Clear();
+            foreach (var axes in _inheritedInlineAxes.Values)
+                axes.Clear();
         }
     }
 
@@ -270,7 +276,7 @@ public sealed partial class CssStyleEngine
             return _cacheGeneration;
     }
 
-    private void StoreIfCurrent<TKey, TValue>(ConcurrentDictionary<TKey, TValue> cache, TKey key, TValue value, int generation)
+    private void StoreIfCurrent<TKey, TValue>(IDictionary<TKey, TValue> cache, TKey key, TValue value, int generation)
         where TKey : notnull
     {
         lock (_sync)

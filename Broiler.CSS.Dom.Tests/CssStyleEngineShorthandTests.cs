@@ -73,6 +73,26 @@ public sealed class CssStyleEngineShorthandTests
     public void Shorthand_Fills_In_Its_Longhands(string declarations, string added) =>
         Assert.Equal(added, Expand(declarations));
 
+    // The slash before the size of a background needs no space around it, and few style sheets have any.
+    // `center/cover` was taken for the color, and the image had neither position nor size.
+    [Theory]
+    [InlineData("url(a/b.png) center/cover no-repeat", "transparent", "center", "cover")]
+    [InlineData("url(a/b.png) center / cover no-repeat", "transparent", "center", "cover")]
+    [InlineData("url(a/b.png) 0 0 /10px 20px", "transparent", "0 0", "10px 20px")]
+    [InlineData("url(a/b.png) left top/ 50% auto red", "red", "left top", "50% auto")]
+    [InlineData("url(a/b.png) center/contain, url(a/b.png) 0 0/auto 4px red", "red", "center, 0 0", "contain, auto 4px")]
+    public void The_Slash_In_A_Background_Needs_No_Space(string value, string color, string position, string size)
+    {
+        var expanded = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { ["background"] = value };
+
+        CssStyleEngine.ExpandShorthands(expanded);
+
+        Assert.Equal(color, expanded["background-color"]);
+        Assert.Equal(position, expanded["background-position"]);
+        Assert.Equal(size, expanded["background-size"]);
+        Assert.StartsWith("url(a/b.png)", expanded["background-image"]);
+    }
+
     // CSS Cascade §7.3. The keywords are matched without regard to case, and written in lower case.
     [Theory]
     [InlineData("font: inherit",

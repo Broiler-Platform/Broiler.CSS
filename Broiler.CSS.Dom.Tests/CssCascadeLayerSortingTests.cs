@@ -24,6 +24,23 @@ public sealed class CssCascadeLayerSortingTests
         return engine;
     }
 
+    /// <summary>Asserts that a link is green, through the rule index and through the linear scan.</summary>
+    private static void AssertLinkIsGreen(string css)
+    {
+        var (_, _, body) = NewDocument();
+        var link = body.OwnerDocument.CreateElement("a");
+        body.AppendChild(link);
+
+        foreach (var useRuleIndex in new[] { true, false })
+        {
+            var engine = EngineWith(css);
+            engine.UseRuleIndex = useRuleIndex;
+
+            var color = engine.GetCascadedStyle(link).GetValueOrDefault("color");
+            Assert.True(color == "green", $"With UseRuleIndex = {useRuleIndex} it is {color ?? "unset"}: {css}");
+        }
+    }
+
     // ---- 1. Normal Author Cascade ------------------------------------------
 
     [Fact]
@@ -220,6 +237,21 @@ public sealed class CssCascadeLayerSortingTests
         var cascaded = engine.GetCascadedStyle(div);
         Assert.Equal("green", cascaded["color"]);
     }
+
+    // Checked against Chromium 159, like the blocks with an invalid name below.
+    [Theory]
+    [InlineData("@layer { a { color: green } @layer l { a { color: red } } }")]
+    [InlineData("@layer { @layer l { a { color: red } } a { color: green } }")]
+    [InlineData("@layer { a { color: green } @layer { a { color: red } } }")]
+    [InlineData("@layer m { @layer { a { color: green } @layer l { a { color: red } } } }")]
+    [InlineData("@layer m { a { color: green } @layer l { a { color: red } } }")]
+    // !important turns the order around.
+    [InlineData("@layer { a { color: red !important } @layer l { a { color: green !important } } }")]
+    // The l in an unnamed layer is neither the one in the next unnamed layer nor the one at the top level.
+    [InlineData("@layer { @layer l { body a { color: red } } } @layer { @layer l { a { color: green } } }")]
+    [InlineData("@layer { @layer l { } } @layer x { a { color: red } } @layer l { a { color: green } }")]
+    [InlineData("@layer { @layer l; } @layer x { a { color: red } } @layer l { a { color: green } }")]
+    public void Layers_Inside_An_Anonymous_Layer_Are_Its_Sublayers(string css) => AssertLinkIsGreen(css);
 
     // ---- 5. revert-layer Rollback -------------------------------------------
 
@@ -422,13 +454,18 @@ public sealed class CssCascadeLayerSortingTests
     }
 
     // ---- 7. Important revert-layer Rollback ---------------------------------
+    //
+    // An important revert-layer takes back the normal declarations of its layer as well, and everything
+    // between the two, so it goes on where a normal one does: below the layer. The outcomes in this section
+    // are Chromium's.
 
     [Fact]
-    public void Important_Revert_Layer_Rolls_Back_To_Later_Important_Layer()
+    public void Important_Revert_Layer_Skips_Later_Important_Layer()
     {
-        // In !important, layer 'a' has higher priority than layer 'b'.
-        // If 'a' declares revert-layer !important, it rolls back to 'b'.
+        // In !important, layer 'a' has higher priority than layer 'b'. But 'b' is the higher layer, and
+        // nothing is below 'a', so color is inherited.
         var (_, _, body) = NewDocument();
+        body.SetAttribute("style", "color: rgb(10, 20, 30);");
         var div = body.OwnerDocument.CreateElement("div");
         body.AppendChild(div);
 
@@ -443,15 +480,15 @@ public sealed class CssCascadeLayerSortingTests
             """);
 
         var cascaded = engine.GetCascadedStyle(div);
-        Assert.Equal("green", cascaded["color"]);
+        Assert.Equal("rgb(10, 20, 30)", cascaded["color"]);
     }
 
     [Fact]
-    public void Important_Revert_Layer_Rolls_Back_To_Unlayered_Important()
+    public void Important_Revert_Layer_Skips_Unlayered_Important()
     {
-        // Layered !important beats unlayered !important.
-        // Rolling back from layered !important reaches unlayered !important.
+        // Layered !important beats unlayered !important, but what is unlayered is above every layer.
         var (_, _, body) = NewDocument();
+        body.SetAttribute("style", "color: rgb(10, 20, 30);");
         var div = body.OwnerDocument.CreateElement("div");
         body.AppendChild(div);
 
@@ -465,13 +502,14 @@ public sealed class CssCascadeLayerSortingTests
             """);
 
         var cascaded = engine.GetCascadedStyle(div);
-        Assert.Equal("blue", cascaded["color"]);
+        Assert.Equal("rgb(10, 20, 30)", cascaded["color"]);
     }
 
     [Fact]
-    public void Important_Revert_Layer_Rolls_Back_To_Normal_Author_When_No_Other_Important()
+    public void Important_Revert_Layer_Skips_Unlayered_Normal()
     {
         var (_, _, body) = NewDocument();
+        body.SetAttribute("style", "color: rgb(10, 20, 30);");
         var div = body.OwnerDocument.CreateElement("div");
         body.AppendChild(div);
 
@@ -485,7 +523,94 @@ public sealed class CssCascadeLayerSortingTests
             """);
 
         var cascaded = engine.GetCascadedStyle(div);
-        Assert.Equal("blue", cascaded["color"]);
+        Assert.Equal("rgb(10, 20, 30)", cascaded["color"]);
+    }
+
+    /// <summary>
+    /// The computed <c>order</c> of an element with the id "i" and this style attribute, which has to be the
+    /// same with the rule index and without. The engine has no initial value for it: 0 is one that is not set.
+    /// </summary>
+    private static string OrderOf(string author, string inline = "", string user = "", string userAgent = "")
+    {
+        var (_, _, body) = NewDocument();
+        var element = body.OwnerDocument.CreateElement("div");
+        element.Id = "i";
+        element.SetAttribute("style", inline);
+        body.AppendChild(element);
+
+        string With(bool useRuleIndex)
+        {
+            var engine = new CssStyleEngine { UseRuleIndex = useRuleIndex };
+            engine.AddStyleSheet(new CssParser().ParseStyleSheet(userAgent), CssOrigin.UserAgent);
+            engine.AddStyleSheet(new CssParser().ParseStyleSheet(user), CssOrigin.User);
+            engine.AddStyleSheet(new CssParser().ParseStyleSheet(author), CssOrigin.Author);
+            return engine.GetComputedStyle(element).GetPropertyValue("order") is { Length: > 0 } order ? order : "0";
+        }
+
+        var indexed = With(useRuleIndex: true);
+        Assert.Equal(With(useRuleIndex: false), indexed);
+        return indexed;
+    }
+
+    [Theory]
+    [InlineData("@layer z { #i { order: 1 } } @layer a { #i { order: revert-layer !important } } #i { order: 2 }", "1")]
+    [InlineData("#i { order: 1 } #i { order: revert-layer !important }", "0")]
+    [InlineData("@layer a, b; @layer a { #i { order: revert-layer !important } } @layer b { #i { order: 2 !important } }", "0")]
+    [InlineData("@layer a { #i { order: revert-layer !important } } #i { order: 2 !important }", "0")]
+    [InlineData("@layer z { #i { order: 1 } } @layer a { #i { order: 3 } #i { order: revert-layer !important } } @layer b { #i { order: 4 } #i { order: 5 !important } }", "1")]
+    // What a layer below declares may be the keyword again.
+    [InlineData("@layer y { #i { order: 1 } } @layer z { #i { order: revert-layer } } #i { order: 2 } #i { order: revert-layer !important }", "1")]
+    // The layers in a layer are below its own rules.
+    [InlineData("@layer a { @layer x { #i { order: 1 } } #i { order: 3 } #i { order: revert-layer !important } } #i { order: 2 }", "1")]
+    [InlineData("@layer a { @layer x { #i { order: revert-layer !important } } #i { order: 3 } }", "0")]
+    // It is no different for a custom property.
+    [InlineData("@layer z { #i { --c: 1 } } #i { --c: 2; order: var(--c) } #i { --c: revert-layer !important }", "1")]
+    public void Important_Revert_Layer_Goes_On_Below_The_Normal_Declarations_Of_Its_Layer(string css, string expected) =>
+        Assert.Equal(expected, OrderOf(css));
+
+    // The style attribute is above the sheets for important declarations as well. What they declare important
+    // is between the two levels of the attribute, but it is in a lower layer, and so not skipped.
+    [Theory]
+    [InlineData("#i { order: 1 } #i { order: 2 !important }", "2")]
+    [InlineData("@layer a { #i { order: 3 !important } } #i { order: 2 !important }", "3")]
+    [InlineData("@layer a { #i { order: 3 } } #i { order: 1 }", "1")]
+    [InlineData("@layer a { #i { order: 3 } } #i { order: 1 } #i { order: revert-layer !important }", "3")]
+    [InlineData("", "0")]
+    public void Important_Revert_Layer_In_The_Style_Attribute_Rolls_Back_To_The_Sheets(string css, string expected)
+    {
+        Assert.Equal(expected, OrderOf(css, "order: revert-layer !important"));
+        Assert.Equal(expected, OrderOf(css, "order: 5; order: revert-layer !important"));
+    }
+
+    // A normal declaration in the style attribute is one of those that a sheet's keyword skips.
+    [Theory]
+    [InlineData("#i { order: 1 } #i { order: revert-layer !important }", "0")]
+    [InlineData("@layer a { #i { order: 3 } } #i { order: 1 } #i { order: revert-layer !important }", "3")]
+    [InlineData("@layer z { #i { order: 3 } } @layer a { #i { order: revert-layer !important } } #i { order: 1 }", "3")]
+    public void Important_Revert_Layer_In_A_Sheet_Skips_The_Style_Attribute(string css, string expected) =>
+        Assert.Equal(expected, OrderOf(css, "order: 5"));
+
+    // Important declarations of the user, and of the user agent, beat the author's. Their keyword skips all
+    // that the author declares, important or not, and in the style attribute too.
+    [Theory]
+    [InlineData("#i { order: 1 }", "#i { order: 2 } #i { order: revert-layer !important }", "1")]
+    [InlineData("#i { order: 1 }", "@layer a { #i { order: 3 } } #i { order: 2 } #i { order: revert-layer !important }", "3")]
+    [InlineData("#i { order: 1 }", "@layer a { #i { order: revert-layer !important } } #i { order: 2 !important }", "1")]
+    [InlineData("", "#i { order: 2 } #i { order: revert-layer !important }", "0")]
+    [InlineData("#i { order: 1 } #i { order: revert-layer !important }", "#i { order: 2 } #i { order: 3 !important }", "0")]
+    public void Important_Revert_Layer_Of_The_User_Or_The_User_Agent_Skips_The_Author(string userAgent, string user, string expected) =>
+        Assert.Equal(expected, OrderOf("#i { order: 6 } #i { order: 7 !important }", "order: 8 !important", user, userAgent));
+
+    // The author's goes on with the normal declarations of the user, and then the user agent's.
+    [Theory]
+    [InlineData("#i { order: 1 }", "#i { order: 2 }", "2")]
+    [InlineData("#i { order: 1 }", "@layer a { #i { order: 2 } }", "2")]
+    [InlineData("#i { order: 1 }", "#i { order: revert-layer }", "1")]
+    [InlineData("#i { order: 1 }", "", "1")]
+    public void Important_Revert_Layer_Of_The_Author_Rolls_Back_To_The_Origins_Below(string userAgent, string user, string expected)
+    {
+        Assert.Equal(expected, OrderOf("#i { order: 6 } #i { order: revert-layer !important }", "order: 8", user, userAgent));
+        Assert.Equal(expected, OrderOf("", "order: revert-layer !important", user, userAgent));
     }
 
     // ---- 8. Shorthand revert-layer -----------------------------------------
@@ -503,6 +628,33 @@ public sealed class CssCascadeLayerSortingTests
             }
             @layer overrides {
                 div { margin: revert-layer; }
+            }
+            """);
+
+        var cascaded = engine.GetCascadedStyle(div);
+        Assert.Equal("10px", cascaded["margin-top"]);
+        Assert.Equal("20px", cascaded["margin-right"]);
+        Assert.Equal("10px", cascaded["margin-bottom"]);
+        Assert.Equal("20px", cascaded["margin-left"]);
+    }
+
+    [Fact]
+    public void Important_Shorthand_Revert_Layer_Skips_Longhands_Of_Its_Layer_And_Above()
+    {
+        var (_, _, body) = NewDocument();
+        var div = body.OwnerDocument.CreateElement("div");
+        body.AppendChild(div);
+
+        var engine = EngineWith("""
+            @layer base {
+                div { margin: 10px 20px; }
+            }
+            @layer overrides {
+                div { margin-top: 1px; margin: revert-layer !important; }
+            }
+            div {
+                margin-left: 2px;
+                margin-bottom: 3px !important;
             }
             """);
 
@@ -618,4 +770,211 @@ public sealed class CssCascadeLayerSortingTests
         Assert.Equal(expected, OrderOf(useRuleIndex: true));
         Assert.Equal(expected, OrderOf(useRuleIndex: false));
     }
+
+    // ---- 11. Blocks With An Invalid Name -----------------------------------
+
+    [Theory]
+    [InlineData("1x")]
+    [InlineData("a, b")]
+    [InlineData("\"x\"")]
+    [InlineData("a..b")]
+    [InlineData(",")]
+    public void Block_With_An_Invalid_Name_Does_Not_Apply(string name)
+    {
+        const string Red = "a { color: red !important }";
+
+        AssertLinkIsGreen($$"""a { color: green } @layer {{name}} { {{Red}} }""");
+        AssertLinkIsGreen($$"""@layer {{name}} { {{Red}} } a { color: green }""");
+
+        // Nor do the groups and the layers in it.
+        AssertLinkIsGreen($$"""a { color: green } @layer {{name}} { @media all { {{Red}} } }""");
+        AssertLinkIsGreen($$"""a { color: green } @layer {{name}} { @layer l { {{Red}} } @layer { {{Red}} } }""");
+
+        // It is no part of the group or the layer that it stands in.
+        AssertLinkIsGreen($$"""a { color: green } @media all { @layer {{name}} { {{Red}} } }""");
+        AssertLinkIsGreen($$"""@layer m { a { color: green } @layer {{name}} { {{Red}} } }""");
+        AssertLinkIsGreen($$"""@layer { a { color: green } @layer {{name}} { {{Red}} } }""");
+    }
+
+    [Theory]
+    [InlineData("@layer 1x { a { color: red } } @layer l { a { color: green } }")]
+    // The layers in the block are not declared: b would come before c.
+    [InlineData("@layer 1x { @layer b, c; } @layer c { a { color: red } } @layer b { a { color: green } }")]
+    // A statement has no block to drop.
+    [InlineData("@layer 1x; a { color: green }")]
+    public void Invalid_Name_Leaves_The_Rest_Of_The_Sheet_Alone(string css) => AssertLinkIsGreen(css);
+
+    // ---- 12. Conditional Groups and Imports, as in Chromium 159 ------------
+
+    [Fact]
+    public void Rules_Of_A_Sheet_Imported_Into_An_Anonymous_Layer_Beat_Those_Of_Its_Layers() =>
+        AssertOrder("5", "@import url(x.css) layer;",
+            new SingleSheetLoader("@layer b { #i { order: 4 } } #i { order: 5 }"));
+
+    // A layer has its place from the first rule that names it, of those that apply.
+    [Theory]
+    [InlineData("@media not all { @layer b { #i { order: 1 } } }", "3")]
+    [InlineData("@media all { @layer b { #i { order: 1 } } }", "2")]
+    [InlineData("@media not all { @layer b; }", "3")]
+    [InlineData("@media all { @media not all { @layer b; } }", "3")]
+    [InlineData("@supports (unknown: 1) { @layer b { #i { order: 1 } } }", "3")]
+    [InlineData("@supports (color: red) { @layer b { #i { order: 1 } } }", "2")]
+    [InlineData("#i { @media not all { @layer b { order: 1 } } }", "3")]
+    [InlineData("#i { @media all { @layer b { order: 1 } } }", "2")]
+    [InlineData("@container (min-width: 99999px) { @layer b { #i { order: 1 } } }", "2")]
+    [InlineData("@import url(x.css) layer(b) not all;", "3")]
+    [InlineData("@import url(x.css) layer(b) all;", "2")]
+    [InlineData("@import url(x.css) layer(b) supports(unknown: 1);", "3")]
+    [InlineData("@import url(x.css) layer(b) supports(color: red);", "2")]
+    [InlineData("@import url(x.css) layer(b) supports(color: red) not all;", "3")]
+    public void Layers_Have_Their_Place_From_What_Applies(string first, string expected)
+    {
+        var css = first + " @layer a { #i { order: 2 } } @layer b { #i { order: 3 } }";
+
+        // An import with its sheet, with one that cannot be had, and as the engine finds it without a loader.
+        AssertOrder(expected, css, new SingleSheetLoader("#i { order: 1 }"));
+        AssertOrder(expected, css, new SingleSheetLoader(null));
+        AssertOrder(expected, css);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Layer_Order_Follows_The_Viewport(bool useRuleIndex)
+    {
+        var (engine, element) = Style("""
+            @media (min-width: 1000px) { @layer b; }
+            @layer a { #i { order: 2 } }
+            @layer b { #i { order: 3 } }
+            """, useRuleIndex);
+
+        engine.UpdateEnvironment(new CssEnvironment(800, 600));
+        Assert.Equal("3", engine.GetCascadedStyle(element)["order"]);
+
+        engine.UpdateEnvironment(new CssEnvironment(1200, 600));
+        Assert.Equal("2", engine.GetCascadedStyle(element)["order"]);
+    }
+
+    /// <summary>Asserts the <c>order</c> of <c>#i</c>, by the rule index and by the linear scan.</summary>
+    private static void AssertOrder(string expected, string css, ICssStyleSheetLoader? loader = null)
+    {
+        foreach (var useRuleIndex in new[] { true, false })
+        {
+            var (engine, element) = Style(css, useRuleIndex, loader);
+            Assert.Equal(expected, engine.GetCascadedStyle(element)["order"]);
+        }
+    }
+
+    private static (CssStyleEngine Engine, DomElement Element) Style(
+        string css, bool useRuleIndex, ICssStyleSheetLoader? loader = null)
+    {
+        var (document, _, body) = NewDocument();
+        var element = document.CreateElement("div");
+        element.Id = "i";
+        body.AppendChild(element);
+
+        var engine = new CssStyleEngine { UseRuleIndex = useRuleIndex };
+        var sheet = new CssParser().ParseStyleSheet(css);
+        if (loader is null)
+            engine.AddStyleSheet(sheet);
+        else
+            engine.AddStyleSheet(sheet, loader);
+        return (engine, element);
+    }
+
+    private sealed class SingleSheetLoader(string? css) : ICssStyleSheetLoader
+    {
+        public string? LoadStyleSheet(string href, string? referrerUrl = null) => css;
+    }
+
+    // ---- 13. Malformed Blocks ----------------------------------------------
+
+    /// <summary>
+    /// A block takes the name of one layer or none. With anything else it is dropped as a whole, as in
+    /// Chromium 159: its rules do not apply, not even in the layer around it, and no layer is declared by it
+    /// or in it. One such block made every style query throw, for every element.
+    /// </summary>
+    [Theory]
+    [InlineData("@layer a, b { #i { order: 1 } }", null)]
+    [InlineData("@layer 1bad { #i { order: 1 } }", null)]
+    [InlineData("@layer b, a { #i { order: 1 } } @layer a { #i { order: 2 } } @layer b { #i { order: 3 } }", "3")]
+    // Chromium takes this name, which CSS Cascade 5 reserves, and the rule outside the layer wins there.
+    [InlineData("@layer initial { #i { order: 1 } } #i { order: 2 }", "2")]
+    [InlineData("@layer a, b { @layer z, y; } @layer y { #i { order: 1 } } @layer z { #i { order: 2 } }", "2")]
+    [InlineData("@layer p { #i { order: 1 } @layer a, b { #i { order: 2 } } }", "1")]
+    [InlineData("@media all { #i { order: 1 } @layer a, b { #i { order: 2 } } }", "1")]
+    [InlineData("#i { order: 1; @layer a, b { order: 2 } }", "1")]
+    public void Malformed_Block_Is_Dropped_As_A_Whole(string css, string? order)
+    {
+        var (_, _, body) = NewDocument();
+        var div = body.OwnerDocument.CreateElement("div");
+        div.Id = "i";
+        body.AppendChild(div);
+
+        Assert.Equal(order, Order(useRuleIndex: true));
+        Assert.Equal(order, Order(useRuleIndex: false));
+
+        string? Order(bool useRuleIndex)
+        {
+            var engine = new CssStyleEngine { UseRuleIndex = useRuleIndex };
+            engine.AddStyleSheet(new CssParser().ParseStyleSheet(css), CssOrigin.Author);
+            return engine.GetCascadedStyle(div).GetValueOrDefault("order");
+        }
+    }
+
+    /// <summary>The parser drops such a block. The cascade skips one in a rule that was not parsed.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Malformed_Block_That_Was_Not_Parsed_Is_Skipped(bool useRuleIndex)
+    {
+        var (_, _, body) = NewDocument();
+        var div = body.OwnerDocument.CreateElement("div");
+        body.AppendChild(div);
+
+        var rules = new CssParser().ParseStyleSheet("div { order: 1 } @layer c { div { order: 2 } }").Rules;
+        var block = new CssAtRule("layer", "a, b", blockText: string.Empty, declarations: null, rules, default);
+        var engine = new CssStyleEngine { UseRuleIndex = useRuleIndex };
+        engine.AddStyleSheet(new CssStyleSheet([block], []), CssOrigin.Author);
+
+        Assert.Empty(engine.GetCascadedStyle(div));
+        Assert.Equal(0, engine.GetLayerOrder().LayerCount);
+    }
+
+    // ---- 14. Statements, and the Order as in Chromium 159 ------------------
+
+    [Theory]
+    // A layer in an anonymous one is not at the top level.
+    [InlineData("@layer { @layer x { #i { order: 1 } } #i { order: 2 } }", "2")]
+    [InlineData("@layer { @layer x { #i { order: 1 } } } @layer y { #i { order: 2 } } @layer x { #i { order: 3 } }", "3")]
+    // A name is the same with an escape and without, and another one in another case.
+    [InlineData(@"@layer \61 { @layer x { #i { order: 1 } } #i { order: 2 } }", "2")]
+    [InlineData(@"@layer \61 { #i { order: 1 } } @layer b { #i { order: 2 } } @layer a { #i { order: 3 } }", "2")]
+    [InlineData("@layer a { #i { order: 1 } } @layer A { #i { order: 2 } } @layer a { #i { order: 3 } }", "2")]
+    // A statement declares nothing in a group that does not apply, or with a malformed name in it.
+    [InlineData("@media print { @layer b, a; } @layer a { #i { order: 1 } } @layer b { #i { order: 2 } }", "2")]
+    [InlineData("@supports (nope: 1) { @layer b, a; } @layer a { #i { order: 1 } } @layer b { #i { order: 2 } }", "2")]
+    [InlineData("@layer b, 1bad, a; @layer a { #i { order: 1 } } @layer b { #i { order: 2 } }", "2")]
+    public void Layers_Have_The_Order_They_Have_In_Chromium(string css, string expected) =>
+        AssertOrder(expected, css);
+
+    // 1 wins if the statement puts b before a, and 2 if it is dropped.
+    [Theory]
+    [InlineData("b, a", "1")]
+    [InlineData("b, , a", "2")]
+    [InlineData("b, a,", "2")]
+    [InlineData("b a", "2")]
+    [InlineData("b, a .x", "2")]
+    // Chromium takes a reserved name for one. Its block is dropped here, but the others keep their places.
+    [InlineData("b, default, a", "1")]
+    [InlineData("b, initial, a", "1")]
+    [InlineData("b, x.revert-layer, a", "1")]
+    // The space is part of this name.
+    [InlineData(@"b, x\ , a", "1")]
+    public void Statement_With_A_Malformed_Name_Is_Dropped_As_A_Whole(string names, string expected) =>
+        AssertOrder(expected, $$"""
+            @layer {{names}};
+            @layer a { #i { order: 1 } }
+            @layer b { #i { order: 2 } }
+            """);
 }

@@ -363,8 +363,93 @@ public sealed class CssKernelTests
         Assert.Equal([("CSS1004", media.Range), ("CSS1002", style.Range)], CodesAndRanges(sheet));
     }
 
+    [Fact]
+    public void Unclosed_Layer_Block_With_An_Invalid_Name_Ends_Where_The_Text_Does()
+    {
+        const string css = "@layer 1bad { a { order: 12";
+        var sheet = new CssParser().ParseStyleSheet(css);
+
+        Assert.Empty(sheet.Rules);
+        var all = new CssSourceRange(0, css.Length);
+        Assert.Equal([("CSS1004", all), ("CSS1006", all)], CodesAndRanges(sheet));
+    }
+
     private static IEnumerable<(string, CssSourceRange)> CodesAndRanges(CssStyleSheet sheet) =>
         sheet.Diagnostics.Select(static diagnostic => (diagnostic.Code, diagnostic.Range));
+
+    /// <summary>
+    /// The end of the sheet closes functions and strings too (CSS Syntax 3 §2.2). They were kept as they are
+    /// written, and what reads a value looks for the closing character: <c>calc(100px + 20px</c> was 0.
+    /// </summary>
+    [Theory]
+    [InlineData("a { width: calc(100px + 20px", "a { width: calc(100px + 20px); }")]
+    [InlineData("a { width: calc(100px + 20px/* c", "a { width: calc(100px + 20px); }")]
+    [InlineData("a { color: red; b { color: rgb(1, 2, 3", "a { color: red; } a b { color: rgb(1, 2, 3); }")]
+    [InlineData("@media all { a { color: rgb(1, 2, 3", "@media all { a { color: rgb(1, 2, 3); } }")]
+    [InlineData("a { @media all { color: rgb(1, 2, 3", "a { } @media all { a { color: rgb(1, 2, 3); } }")]
+    [InlineData("@font-face { font-family: A; src: url(a.woff2", "@font-face { font-family: A; src: url(a.woff2); }")]
+    [InlineData("a { content: \"x", "a { content: \"x\"; }")]
+    [InlineData("@import url(a.css", "@import url(a.css);")]
+    [InlineData("@import \"a.css", "@import \"a.css\";")]
+    // What is open holds all that follows, so this is no priority. In front of a comment it is one.
+    [InlineData("a { width: calc(1px !important", "a { width: calc(1px !important); }")]
+    [InlineData("a { width: 1px !important /* c", "a { width: 1px !important; }")]
+    // Invalid, and still so: the brace is in the function, and a newline does not go in a string. Nor does a
+    // space go in a url, whose `/*` opens no comment. Closed at that, it was a valid one for something else.
+    [InlineData("a { width: calc(1px }", "a { width: calc(1px }; }")]
+    [InlineData("a { content: \"x\n", "a { content: \"x; }")]
+    [InlineData("a { cursor: url(http://x.test/a/*b.cur; }", "a { cursor: url(http://x.test/a; }")]
+    public void The_End_Of_The_Sheet_Closes_What_Is_Open_In_A_Value(string css, string expected)
+    {
+        Assert.Equal(expected, OneLine(new CssParser().ParseStyleSheet(css)));
+    }
+
+    [Fact]
+    public void So_Does_The_End_Of_A_Style_Attribute()
+    {
+        var declarations = new CssParser().ParseDeclarations("color: rgb(1, 2, 3); width: calc(100px + 20px");
+
+        Assert.Equal("rgb(1, 2, 3)", declarations.GetPropertyValue("color"));
+        Assert.Equal("calc(100px + 20px)", declarations.GetPropertyValue("width"));
+    }
+
+    /// <summary>The value of a custom property is its text, which Chromium reads back as it is written.</summary>
+    [Theory]
+    [InlineData("a { --p: f(1", "f(1")]
+    [InlineData("a { --p: \"x", "\"x")]
+    [InlineData("a { --p: f(1 !important", "f(1 !important")]
+    public void A_Custom_Property_Keeps_Its_Text_Open(string css, string expected)
+    {
+        var rule = Assert.IsType<CssStyleRule>(Assert.Single(new CssParser().ParseStyleSheet(css).Rules));
+
+        var declaration = Assert.Single(rule.Declarations.Declarations);
+        Assert.Equal(expected, declaration.Value.Text);
+        Assert.False(declaration.Important);
+    }
+
+    [Fact]
+    public void So_Does_Its_Initial_Value()
+    {
+        var sheet = new CssParser().ParseStyleSheet("@property --p { syntax: \"*\"; inherits: false; Initial-Value: f(1");
+
+        var property = Assert.IsType<CssAtRule>(Assert.Single(sheet.Rules));
+        Assert.Equal("f(1", property.Declarations!.GetPropertyValue("initial-value"));
+    }
+
+    // What is closed at the end takes no room in the source.
+    [Theory]
+    [InlineData("a { width: calc(1px", "CSS1002")]
+    [InlineData("a { width(1px", "CSS1002", "CSS2001")]
+    [InlineData("a { wi/dth: calc(1px", "CSS1002", "CSS2002")]
+    [InlineData("@import url(a.css", "CSS1003")]
+    public void What_The_End_Closes_Is_Not_In_A_Source_Range(string css, params string[] codes)
+    {
+        var sheet = new CssParser().ParseStyleSheet(css);
+
+        Assert.Equal(codes, sheet.Diagnostics.Select(static diagnostic => diagnostic.Code));
+        Assert.All(sheet.Diagnostics, diagnostic =>
+            Assert.Equal(css.Length, diagnostic.Range.Start + diagnostic.Range.Length));
+    }
 
     [Fact]
     public void Unclosed_Parenthesis_In_Value_Swallows_Following_Braces_Until_Matched()
@@ -490,9 +575,50 @@ public sealed class CssKernelTests
         Assert.Equal("blue", styleRule.Declarations.GetPropertyValue("color"));
     }
 
+    /// <summary>
+    /// An <c>@layer</c> block takes the name of one layer or none (CSS Cascade 5). With anything else nothing
+    /// of it is left, whatever is in it, and the rest is parsed as if it were not there: an <c>@import</c>
+    /// after it is in time, and the declarations around it in a style rule stay together.
+    /// </summary>
+    [Theory]
+    [InlineData("@layer a, b { @property --x { syntax: \"*\" } @font-face { font-family: F } .x { nonsense } }", "")]
+    [InlineData("@layer 1bad { } @import url(b.css);", "@import url(b.css);")]
+    [InlineData("@layer a . b { } .x { width: 1px }", ".x { width: 1px; }")]
+    [InlineData("@media all { @layer a, { } .x { width: 1px } }", "@media all { .x { width: 1px; } }")]
+    [InlineData(
+        ".x { .y { width: 1px } color: red; @layer a b { @media all { width: 2px } } width: 3px }",
+        ".x { } .x .y { width: 1px; } .x { color: red; width: 3px; }")]
+    public void Parser_Diagnoses_And_Ignores_A_Layer_Block_With_An_Invalid_Name(string css, string expected)
+    {
+        var sheet = new CssParser().ParseStyleSheet(css);
+
+        Assert.Equal(expected, OneLine(sheet));
+        var diagnostic = Assert.Single(sheet.Diagnostics);
+        Assert.Equal("CSS1006", diagnostic.Code);
+        Assert.Equal(CssDiagnosticSeverity.Warning, diagnostic.Severity);
+
+        var without = new CssParser().ParseStyleSheet(css.Remove(diagnostic.Range.Start, diagnostic.Range.Length));
+        Assert.Equal(expected, OneLine(without));
+        Assert.Empty(without.Diagnostics);
+    }
+
+    [Theory]
+    [InlineData("@layer { }")]
+    [InlineData("@layer a.b { }")]
+    [InlineData(@"@layer a\,b { }")]
+    public void Parser_Keeps_A_Layer_Block_With_One_Name_Or_None(string css)
+    {
+        var sheet = new CssParser().ParseStyleSheet(css);
+
+        Assert.Empty(sheet.Diagnostics);
+        Assert.Equal(css, OneLine(sheet));
+    }
+
     // The rules as the serializer writes them, on one line.
-    private static string OneLine(CssStyleSheet sheet) =>
-        string.Join(' ', CssSerializer.Serialize(sheet).Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
+    private static string OneLine(CssStyleSheet sheet) => OneLine(CssSerializer.Serialize(sheet));
+
+    private static string OneLine(string css) =>
+        string.Join(' ', css.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
 
     /// <summary>
     /// Declarations directly in a conditional group nested in a style rule are a rule of their own there, with
@@ -548,10 +674,19 @@ public sealed class CssKernelTests
     [InlineData(
         ".btn { color: blue; & { color: red } color: green; margin: 0; .y { .z { width: 1px } height: 1px } height: 2px }",
         ".btn { color: blue; } .btn { color: red; } .btn { color: green; margin: 0; } .btn .y { } .btn .y .z { width: 1px; } .btn .y { height: 1px; } .btn { height: 2px; }")]
-    // Only a style rule or a group comes between declarations. Other at-rules are not valid here.
+    [InlineData(".btn { .y { } color: red }", ".btn { } .btn .y { } .btn { color: red; }")]
+    [InlineData(".btn { @media all { } color: red }", ".btn { } @media all { } .btn { color: red; }")]
+    // Only a style rule or a group comes between declarations. Other at-rules are not valid here, nor is a
+    // block without a selector.
     [InlineData(".btn { .y { width: 1px } color: red; @layer base; margin: 0 }", ".btn { } .btn .y { width: 1px; } @layer base; .btn { color: red; margin: 0; }")]
     [InlineData(".btn { color: blue; @font-face { src: url(x) } color: red }", ".btn { color: blue; color: red; } @font-face { src: url(x); }")]
     [InlineData(".btn { @layer base; color: red }", ".btn { color: red; } @layer base;")]
+    [InlineData(".btn { color: blue; { top: 0 } color: red }", ".btn { color: blue; color: red; }")]
+    [InlineData(".btn { .y { } color: blue; { top: 0 } color: red }", ".btn { } .btn .y { } .btn { color: blue; color: red; }")]
+    // Nor does a custom property that holds a block.
+    [InlineData(
+        ".btn { margin: 0; --x: { a: b }; color: red; .y { width: 1px } --x:hover { a: b }; color: green }",
+        ".btn { margin: 0; --x: { a: b }; color: red; } .btn .y { width: 1px; } .btn { --x: hover { a: b }; color: green; }")]
     // As they were before
     [InlineData(".btn { @media all { & { color: red } } }", ".btn { } @media all { .btn { color: red; } }")]
     [InlineData("@media all { .btn { color: red } }", "@media all { .btn { color: red; } }")]
@@ -563,6 +698,111 @@ public sealed class CssKernelTests
         Assert.Empty(sheet.Diagnostics);
         Assert.Equal(expected, OneLine(sheet));
         Assert.Equal(expected, OneLine(new CssParser().ParseStyleSheet(CssSerializer.Serialize(sheet))));
+    }
+
+    /// <summary>
+    /// What starts like a custom property is one, and never a nested rule (CSS Syntax 3
+    /// §"consume-qualified-rule"). Its value may hold <c>{}</c> blocks, and runs to the next <c>;</c> outside of
+    /// them. With a block it was taken for a rule with a selector such as <c>--x:</c>, and in a <c>style</c>
+    /// attribute it was dropped for a <c>!</c> in the block. The declarations are Chromium's.
+    /// </summary>
+    [Theory]
+    [InlineData("--x: { a: b }; color: red", "--x: { a: b }; color: red;")]
+    [InlineData("--x: 1px { }; color: red", "--x: 1px { }; color: red;")]
+    [InlineData("--x:{a:b;c:d}", "--x: {a:b;c:d};")]
+    [InlineData("--x:hover { color: blue } color: red; margin: 0", "--x: hover { color: blue } color: red; margin: 0;")]
+    [InlineData("--x: {}; --y:{}", "--x: {}; --y: {};")]
+    [InlineData("--x: a {b;} [{;}] {c {;} ;} d; color: red", "--x: a {b;} [{;}] {c {;} ;} d; color: red;")]
+    // A brace in a string or an escape opens and closes nothing.
+    [InlineData("--x: { '}' ; \"{\" }; color: red", "--x: { '}' ; \"{\" }; color: red;")]
+    [InlineData(@"--x: { \} ; }; --y: \{ a; color: red", @"--x: { \} ; }; --y: \{ a; color: red;")]
+    // White space and comments may come before the colon, and escapes in the name.
+    [InlineData("--x\n: { a: b }; color: red", "--x: { a: b }; color: red;")]
+    [InlineData("--x/* { ; : */ : { a: b }; color: red", "--x: { a: b }; color: red;")]
+    [InlineData(@"--a\:b:hover { a: b }; color: red", @"--a\:b: hover { a: b }; color: red;")]
+    [InlineData(@"--\{\;: { a: b }; color: red", @"--\{\;: { a: b }; color: red;")]
+    [InlineData(@"\--x: { a: b }; -\2d y:hover { a: b }; \2D\00002dz: 1px", "--x: { a: b }; --y: hover { a: b }; --z: 1px;")]
+    // Outside the blocks a `!` can only be that of `!important`. Inside it can be anything, and so can an escaped one.
+    [InlineData("--x: { a: b } !important; color: red", "--x: { a: b } !important; color: red;")]
+    [InlineData("--x: { a: b !important }; color: red", "--x: { a: b !important }; color: red;")]
+    [InlineData("--x: { ! } { a ! b } !important", "--x: { ! } { a ! b } !important;")]
+    [InlineData(@"--x: { a: b } \!important; color: red", @"--x: { a: b } \!important; color: red;")]
+    public void A_Custom_Property_May_Hold_Blocks(string body, string expected)
+    {
+        foreach (var (css, rules) in new[]
+        {
+            ($".b {{ {body} }}", $".b {{ {expected} }}"),
+            ($".b {{ @media all {{ {body} }} }}", $".b {{ }} @media all {{ .b {{ {expected} }} }}"),
+        })
+        {
+            var sheet = new CssParser().ParseStyleSheet(css);
+
+            Assert.Empty(sheet.Diagnostics);
+            Assert.Equal(rules, OneLine(sheet));
+            Assert.Equal(rules, OneLine(new CssParser().ParseStyleSheet(CssSerializer.Serialize(sheet))));
+        }
+
+        Assert.Equal(expected, OneLine(CssSerializer.Serialize(new CssParser().ParseDeclarations(body))));
+    }
+
+    // One that is malformed is dropped up to that same `;`, and nothing else is.
+    [Theory]
+    [InlineData("--x: { a: b } ! c")]
+    [InlineData("--x: { a: b } !important !important")]
+    [InlineData("--x: !important { a: b; c: d }")]
+    [InlineData("--: { a: b; c: d }")]
+    public void A_Malformed_Custom_Property_Is_Dropped_With_Its_Blocks(string declaration)
+    {
+        var css = $".b {{ width: 1px; {declaration}; color: red }}";
+        var sheet = new CssParser().ParseStyleSheet(css);
+
+        Assert.Equal(".b { width: 1px; color: red; }", OneLine(sheet));
+        var diagnostic = Assert.Single(sheet.Diagnostics);
+        Assert.Equal("CSS2002", diagnostic.Code);
+        Assert.Equal(declaration, css.Substring(diagnostic.Range.Start, diagnostic.Range.Length));
+    }
+
+    // A style attribute or a sheet may end in a block, which then holds a `!important` too.
+    [Fact]
+    public void A_Block_Left_Open_Holds_The_Rest_Of_The_Text()
+    {
+        const string text = "--x: { a: b; c: d !important";
+        var rule = Assert.IsType<CssStyleRule>(Assert.Single(new CssParser().ParseStyleSheet(".b { " + text).Rules));
+
+        foreach (var block in new[] { new CssParser().ParseDeclarations(text), rule.Declarations })
+        {
+            var declaration = Assert.Single(block.Declarations);
+            Assert.Equal("{ a: b; c: d !important", declaration.Value.Text);
+            Assert.False(declaration.Important);
+        }
+    }
+
+    // Anything else before a block is a selector: that of a nested rule, or one that matches nothing. `--x` alone
+    // is a type selector.
+    [Theory]
+    [InlineData("a:hover { color: blue }", ".b a:hover { color: blue; }")]
+    [InlineData("&:hover { color: blue }", ".b:hover { color: blue; }")]
+    [InlineData("-x:hover { color: blue }", ".b -x:hover { color: blue; }")]
+    [InlineData(@"\-x:hover { color: blue }", @".b \-x:hover { color: blue; }")]
+    [InlineData(@"\61\62:hover { color: blue }", @".b \61\62:hover { color: blue; }")]
+    [InlineData("--x { color: blue }", ".b --x { color: blue; }")]
+    [InlineData("--x a:hover { color: blue }", ".b --x a:hover { color: blue; }")]
+    [InlineData(@"--x\: { color: blue }", @".b --x\: { color: blue; }")]
+    [InlineData("color: red { }", ".b color: red { }")]
+    public void Only_A_Custom_Property_May_Hold_Blocks(string nested, string expected)
+    {
+        var sheet = new CssParser().ParseStyleSheet($".b {{ {nested} margin: 0 }}");
+
+        Assert.Empty(sheet.Diagnostics);
+        Assert.Equal($".b {{ }} {expected} .b {{ margin: 0; }}", OneLine(sheet));
+    }
+
+    [Fact]
+    public void A_Bang_In_A_Block_Is_Malformed_For_Any_Other_Property()
+    {
+        var declarations = new CssParser().ParseDeclarations("color: red; color: { a ! b }; -x: { a: b !important }");
+
+        Assert.Equal("color: red;", OneLine(CssSerializer.Serialize(declarations)));
     }
 
     /// <summary>

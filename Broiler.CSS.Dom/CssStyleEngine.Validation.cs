@@ -313,7 +313,7 @@ public sealed partial class CssStyleEngine
         {
             int bareTokens = 0;
 
-            foreach (var token in SplitCssValues(layers[layerIndex]))
+            foreach (var token in SplitCssValues(layers[layerIndex], slash: true))
             {
                 var lower = token.ToLowerInvariant();
                 if (lower.Contains('(', StringComparison.Ordinal)
@@ -352,26 +352,12 @@ public sealed partial class CssStyleEngine
     // none | <custom-ident>+
     private static bool IsContainerNameList(string value)
     {
-        if (value == "none")
+        var words = SplitContainerNames(value);
+        if (words is [var word] &&
+            RendererStyleQueries.UnescapeIdentifier(word).Equals("none", StringComparison.OrdinalIgnoreCase))
             return true;
 
-        var index = 0;
-        do
-        {
-            // White space ends a name, unless it is part of an escape.
-            var start = index;
-            while (index < value.Length && !char.IsWhiteSpace(value[index]))
-                index = CssSyntax.IsValidEscape(value, index) ? CssSyntax.ConsumeEscape(value, index) : index + 1;
-
-            if (!IsContainerName(value[start..index]))
-                return false;
-
-            while (index < value.Length && char.IsWhiteSpace(value[index]))
-                index++;
-        }
-        while (index < value.Length);
-
-        return true;
+        return words.Count > 0 && words.TrueForAll(IsContainerName);
     }
 
     // normal | [ [ size | inline-size ] || scroll-state || anchored ], the last of which CSS Anchor
@@ -655,7 +641,7 @@ public sealed partial class CssStyleEngine
                     break;
 
                 var openParen = open + name.Length;
-                var closeParen = FindMatchingClosingParen(value, openParen);
+                var closeParen = CssSyntax.FindMatching(value, openParen, '(', ')');
                 if (closeParen < 0)
                     break;
 
