@@ -983,11 +983,17 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
         if (value == CustomPropertyInvalidMarker)
             return null;
 
+        var quirksMode = CssDocumentMode.QuirksMode;
+        if (shorthand.Last is { } last && last.Text == value && last.QuirksMode == quirksMode)
+            return last.Value;
+
         // It is checked as it is written: what a calculation comes out as is brought into range.
-        value = SeparateParts(value);
-        return IsAcceptableDeclarationValue(shorthand.Property, value) && FitsShorthand(shorthand.Property, value)
-            ? Calculate(shorthand.Property, value)
+        var parts = SeparateParts(value);
+        var result = IsAcceptableDeclarationValue(shorthand.Property, parts) && FitsShorthand(shorthand.Property, parts)
+            ? Calculate(shorthand.Property, parts)
             : null;
+        shorthand.Last = new CheckedValue(value, quirksMode, result);
+        return result;
     }
 
     /// <summary>
@@ -1028,7 +1034,19 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
         public string Property => property;
 
         public string Value => value;
+
+        /// <summary>
+        /// The last value it was substituted to. The elements that share the declaration mostly come to the
+        /// same one, which is then checked once. Any thread may set it, as it is replaced as a whole.
+        /// </summary>
+        public CheckedValue? Last { get; set; }
     }
+
+    /// <summary>
+    /// The value a shorthand was substituted to, as <paramref name="Text"/>, and what it comes to in the
+    /// document mode it was checked in: <paramref name="Value"/>, or null if it is invalid.
+    /// </summary>
+    private sealed record CheckedValue(string Text, bool QuirksMode, string? Value);
 
     /// <summary>
     /// Returns the cascade-winning declared values (registered stylesheets, plus the
