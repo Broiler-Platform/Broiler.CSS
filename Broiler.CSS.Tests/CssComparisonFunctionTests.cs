@@ -1,13 +1,13 @@
 namespace Broiler.CSS.Tests;
 
 /// <summary>
-/// The comparison functions of CSS Values 4 §10.2 — <c>min()</c>, <c>max()</c> and <c>clamp()</c> — in
-/// both length evaluators of <see cref="CssLengthParser"/>.
+/// The comparison functions of CSS Values 4 §10.2 — <c>min()</c>, <c>max()</c> and <c>clamp()</c> —
+/// through both entry points of <see cref="CssLengthParser"/>.
 /// <para>
-/// REGRESSION GUARD: only the evaluator behind <see cref="CssLengthParser.ParseToPixels"/> knew
-/// <c>clamp()</c>. The one behind <c>ParseLength</c> and <see cref="CssLengthParser.IsValidLength"/>,
-/// which layout sizes boxes with, resolved it to 0, so <c>max-width: clamp(10px, 50px, 100px)</c>
-/// collapsed the box it limits.
+/// REGRESSION GUARD: these had an evaluator each, and only the one behind
+/// <see cref="CssLengthParser.ParseToPixels"/> knew <c>clamp()</c>. The one behind <c>ParseLength</c>
+/// and <see cref="CssLengthParser.IsValidLength"/>, which layout sizes boxes with, resolved it to 0,
+/// so <c>max-width: clamp(10px, 50px, 100px)</c> collapsed the box it limits.
 /// </para>
 /// </summary>
 /// <remarks>
@@ -60,8 +60,8 @@ public sealed class CssComparisonFunctionTests
     }
 
     /// <summary>
-    /// The two evaluators stay separate, because they resolve against different things, but a value
-    /// that needs none of those is the same length to both.
+    /// The entry points resolve units against different things, but a value that needs none of those is
+    /// the same length to both.
     /// </summary>
     [Theory]
     [InlineData("clamp(10px, 50px, 100px)")]
@@ -73,7 +73,7 @@ public sealed class CssComparisonFunctionTests
     [InlineData("max(1em)")]
     [InlineData("min(30px, 20px) + max(1px, 2px)")]
     [InlineData("calc(3 * min(10px, 20px))")]
-    public void Both_Evaluators_Agree(string value)
+    public void Both_Entry_Points_Agree(string value)
     {
         var length = CssLengthParser.ParseToPixels(value);
 
@@ -90,7 +90,7 @@ public sealed class CssComparisonFunctionTests
     [InlineData("clamp(10px, 50px, 100px, 200px)")]
     [InlineData("clamp(10px, , 100px)")]
     [InlineData("clamp(10px, auto, 100px)")]
-    public void A_Malformed_Clamp_Is_No_Length_To_Either_Evaluator(string value)
+    public void A_Malformed_Clamp_Is_No_Length_To_Either_Entry_Point(string value)
     {
         Assert.False(CssLengthParser.IsValidLength(value));
         Assert.Equal(0, Parse(value));

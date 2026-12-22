@@ -43,7 +43,7 @@ public sealed class CssLength
         // Detect the trailing unit via the shared CssLengthParser scanner, then
         // project the token onto CssUnit. Units the legacy
         // CssLength never recognized (lh/rlh/Q) map to an error, preserving behavior.
-        string unit = CssLengthParser.GetUnit(length, null, out bool hasUnit, out int unitLength);
+        string unit = CssLengthParser.GetUnit(length, out bool hasUnit, out int unitLength);
         if (!hasUnit || !TryMapUnit(unit, out CssUnit cssUnit, out bool isRelative))
         {
             HasError = true;
@@ -62,7 +62,7 @@ public sealed class CssLength
     }
 
     /// <summary>
-    /// Projects a unit token from <see cref="CssLengthParser.GetUnit(string, string, out bool, out int)"/> onto the
+    /// Projects a unit token from <see cref="CssLengthParser.GetUnit(string, out bool, out int)"/> onto the
     /// <see cref="CssUnit"/> enum plus its font/viewport-relative flag. Only the
     /// units the legacy <see cref="CssLength"/> parser recognized are accepted;
     /// <c>lh</c>/<c>rlh</c>/<c>Q</c> (and anything else) return <c>false</c>.

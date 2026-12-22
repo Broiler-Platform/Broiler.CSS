@@ -76,6 +76,7 @@ public sealed class CssStyleEngineContainerQueryTests
     [InlineData("99px > width", false)]
     [InlineData("-5px < width", true)]
     [InlineData("width > calc(50px + 1px)", true)]
+    [InlineData("width > calc(min(50px, 200px))", true)]
     [InlineData("50px < width < 150px", true)]
     [InlineData("150px >= width >= 100px", true)]
     [InlineData("100px < width < 150px", false)]
@@ -92,6 +93,7 @@ public sealed class CssStyleEngineContainerQueryTests
     [InlineData("50px < 100px", false)]
     // Not a size this can compare with.
     [InlineData("width > 50%", false)]
+    [InlineData("width > min(0, 200px)", false)] // 0 is a number inside a function, and no length
     [InlineData("width > height", false)]
     [InlineData("height > 1px", false)]
     [InlineData("aspect-ratio > 1/2", false)]

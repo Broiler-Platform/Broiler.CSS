@@ -14,7 +14,10 @@ namespace Broiler.CSS;
 /// </summary>
 public static class CssLengthParser
 {
-    private readonly record struct LengthEvaluation(double Pixels, bool IsUnitless);
+    private const string Percent = "%";
+
+    /// <summary>A line of <c>line-height: normal</c> at the default font size.</summary>
+    private const double DefaultLineHeightPx = CssMetrics.DefaultFontSizePx * CssMetrics.NormalLineHeightFactor;
 
     /// <summary>
     /// Whether this thread has been through <see cref="SetViewportSize(float, float, string?)"/>.
@@ -215,80 +218,14 @@ public static class CssLengthParser
         _ => false,
     };
 
-    public static bool IsValidLength(string value)
-    {
-        var defaultRootLineHeight = CssMetrics.DefaultFontSizePx * CssMetrics.NormalLineHeightFactor;
-        if (TryEvaluateLengthExpression(value, 100f, CssMetrics.DefaultFontSizePx, null, fontAdjust: false, returnPoints: false,
-            lineHeightFactor: CssMetrics.DefaultFontSizePx * CssMetrics.NormalLineHeightFactor,
-            rootLineHeightFactor: defaultRootLineHeight, out _))
-        {
-            return true;
-        }
-
-        value = NormalizeSingleValueLengthFunction(value);
-
-        // CSS2.1 §4.3.2: "0" is a valid length (unit identifier optional after zero).
-        if (value == "0")
-            return true;
-
-        if (value.Length <= 1)
-            return false;
-
-        string number = string.Empty;
-
-        if (value.EndsWith('%'))
-        {
-            number = value[..^1];
-        }
-        else if (value.EndsWith(CssConstants.Rem, StringComparison.Ordinal) && value.Length > 3)
-        {
-            number = value[..^3];
-        }
-        else if (value.EndsWith(CssConstants.Rlh, StringComparison.OrdinalIgnoreCase) && value.Length > 3)
-        {
-            number = value[..^3];
-        }
-        // CSS Values 3 §5.1.2 / Values 4 §6.1: the viewport units.
-        // TryScanTrailingViewportUnit is the single scanner for the whole family
-        // (physical, logical, and the small/large/dynamic variants), so validity
-        // keys off it rather than re-listing the spellings here.
-        else if (TryScanTrailingViewportUnit(value, out _, out var viewportUnitLength))
-        {
-            number = value[..^viewportUnitLength];
-        }
-        else if (value.Length > 2)
-        {
-            // CSS2.1 §4.3.2: Non-zero lengths require a valid unit identifier.
-            var unit = value.Substring(value.Length - 2, 2);
-            switch (unit)
-            {
-                case CssConstants.Em:
-                case CssConstants.Ex:
-                case CssConstants.Ch:
-                case CssConstants.Ic:
-                case CssConstants.Lh:
-                case CssConstants.Px:
-                case CssConstants.Mm:
-                case CssConstants.Cm:
-                case CssConstants.In:
-                case CssConstants.Pt:
-                case CssConstants.Pc:
-                    number = value[..^2];
-                    break;
-                default:
-                    // CSS Values 3 §5.1.2: 2-character viewport units (vh, vw)
-                    if (unit.Equals(CssConstants.Vh, StringComparison.OrdinalIgnoreCase) ||
-                        unit.Equals(CssConstants.Vw, StringComparison.OrdinalIgnoreCase))
-                    {
-                        number = value[..^2];
-                        break;
-                    }
-                    return false; // unrecognized unit
-            }
-        }
-
-        return TryParseCssNumber(number, out _);
-    }
+    /// <summary>
+    /// Whether <see cref="ParseLength(string, double, double, bool)"/> can make a length of
+    /// <paramref name="value"/>: a dimension, a percentage or a math function that comes out as one,
+    /// or a number by itself.
+    /// </summary>
+    public static bool IsValidLength(string value) =>
+        TryEvaluate(value, defaultUnit: null,
+            new ElementBases(100, CssMetrics.DefaultFontSizePx, DefaultLineHeightPx, DefaultLineHeightPx), out _);
 
     public static double ParseNumber(string number, double hundredPercent)
     {
@@ -323,54 +260,64 @@ public static class CssLengthParser
         if (string.IsNullOrEmpty(length) || length == "0")
             return 0f;
 
-        var computedLineHeightFactor = lineHeightFactor ?? (emFactor * CssMetrics.NormalLineHeightFactor);
-        var computedRootLineHeightFactor = rootLineHeightFactor
-            ?? (CssMetrics.DefaultFontSizePx * CssMetrics.NormalLineHeightFactor);
+        var bases = new ElementBases(hundredPercent, emFactor,
+            lineHeightFactor ?? (emFactor * CssMetrics.NormalLineHeightFactor),
+            rootLineHeightFactor ?? DefaultLineHeightPx, fontAdjust, returnPoints);
+        return TryEvaluate(length, defaultUnit, bases, out var pixels) ? pixels : 0;
+    }
 
-        if (TryEvaluateLengthExpression(length, hundredPercent, emFactor, defaultUnit, fontAdjust, returnPoints,
-            computedLineHeightFactor, computedRootLineHeightFactor, out var evaluated))
+    /// <summary>
+    /// Evaluates <paramref name="length"/> on an element. A number by itself is a length in
+    /// <paramref name="defaultUnit"/>, or in pixels without one, as an HTML attribute gives it. A
+    /// math function that comes out as a number is not: browsers drop <c>width: calc(2 * 30)</c>.
+    /// </summary>
+    private static bool TryEvaluate(string length, string? defaultUnit, ElementBases bases, out double pixels)
+    {
+        pixels = 0;
+        if (!CssLengthExpression<ElementBases>.TryEvaluate(length, bases, out var result))
+            return false;
+
+        pixels = result.Value;
+        return !result.IsNumber
+            || (TryParseCssNumber(length, out _)
+                && (string.IsNullOrEmpty(defaultUnit) || bases.TryToPixels(result.Value, defaultUnit, out pixels)));
+    }
+
+    /// <summary>
+    /// What a unit stands for on an element: the font and percentage bases the caller gives, the
+    /// viewport of <see cref="SetViewportSize(float, float, string)"/> and the zoom of
+    /// <see cref="SetElementZoom"/>.
+    /// </summary>
+    private readonly struct ElementBases(double hundredPercent, double emFactor, double lineHeightFactor,
+        double rootLineHeightFactor, bool fontAdjust = false, bool returnPoints = false) : ICssLengthBases
+    {
+        public bool TryToPixels(double number, string unit, out double pixels)
         {
-            return evaluated;
+            if (unit == Percent)
+            {
+                pixels = number / 100 * hundredPercent * PercentZoom;
+                return true;
+            }
+
+            // pt with returnPoints yields the raw point count (no px conversion).
+            var factor = unit == CssConstants.Pt && returnPoints
+                ? 1
+                : UnitToPixelFactor(unit, emFactor, fontAdjust, lineHeightFactor, rootLineHeightFactor);
+
+            pixels = factor * number;
+            if (IsElementZoomAbsoluteUnit(unit))
+                pixels *= AbsoluteZoom;
+            return !double.IsNaN(factor);
         }
-
-        length = NormalizeSingleValueLengthFunction(length);
-
-        //If percentage, use ParseNumber
-        if (length.EndsWith('%'))
-            return ParseNumber(length, hundredPercent);
-
-        //Get units of the length
-        string unit = GetUnit(length, defaultUnit, out bool hasUnit, out int unitLen);
-
-        // Number of the length. Trim by the unit AS WRITTEN: the small/large/
-        // dynamic viewport variants canonicalise to a shorter spelling
-        // (svmin → vmin), so unit.Length would leave the prefix on the number.
-        string number = hasUnit
-            ? length[..^unitLen]
-            : length;
-
-        // pt with returnPoints yields the raw point count (no px conversion).
-        if (unit == CssConstants.Pt && returnPoints)
-            return ParseNumber(number, hundredPercent);
-
-        double factor = UnitToPixelFactor(unit, emFactor, fontAdjust,
-            computedLineHeightFactor, computedRootLineHeightFactor);
-
-        // An unrecognized unit resolves to 0px (legacy ParseLength default).
-        if (double.IsNaN(factor))
-            factor = 0f;
-
-        return factor * ParseNumber(number, hundredPercent);
     }
 
     /// <summary>
     /// Resolves a CSS unit token to its multiplicative CSS-pixel factor. Single
-    /// source of the unit → pixel table, shared by <see cref="ParseLength(string, double, double, bool)"/> and
-    /// <see cref="TryParseSimpleLength"/>. Returns <see cref="double.NaN"/> for an
-    /// unrecognized unit; callers map that to their own behaviour (ParseLength →
-    /// factor 0; the math-expression evaluator → parse failure). The <c>pt</c>
-    /// factor is always the px-per-point ratio — the <c>returnPoints</c> special
-    /// case (yield the raw point count) is handled at each call site.
+    /// source of the unit → pixel table, shared by <see cref="ElementBases"/> and
+    /// <see cref="ViewportBases"/>. Returns <see cref="double.NaN"/> for an
+    /// unrecognized unit. The <c>pt</c> factor is always the px-per-point ratio —
+    /// the <c>returnPoints</c> special case (yield the raw point count) is handled
+    /// at the call site.
     /// </summary>
     private static double UnitToPixelFactor(string unit, double emFactor, bool fontAdjust,
         double lineHeightFactor, double rootLineHeightFactor) => unit switch
@@ -397,13 +344,32 @@ public static class CssLengthParser
         CssConstants.Vw => ViewportFactor(_vwFactor, CssConstants.Vw),
         CssConstants.Vmin => ViewportFactor(_vminFactor, CssConstants.Vmin),
         CssConstants.Vmax => ViewportFactor(_vmaxFactor, CssConstants.Vmax),
-        // CSS Values 4 §6.1.4: the logical viewport units. GetUnit canonicalises
-        // the small/large/dynamic variants (svb, lvb, dvb, …) onto these, so the
-        // table stays six entries wide.
+        // CSS Values 4 §6.1.4: the logical viewport units. CanonicalViewportUnit
+        // maps the small/large/dynamic variants (svb, lvb, dvb, …) onto these, so
+        // the table stays six entries wide.
         CssConstants.Vi => ViewportFactor(_viFactor, CssConstants.Vi),
         CssConstants.Vb => ViewportFactor(_vbFactor, CssConstants.Vb),
         _ => double.NaN,
     };
+
+    private static readonly string[] Units =
+    [
+        CssConstants.Px, Percent, CssConstants.Em, CssConstants.Rem, CssConstants.Pt, CssConstants.Pc,
+        CssConstants.In, CssConstants.Cm, CssConstants.Mm, CssConstants.Q, CssConstants.Ex,
+        CssConstants.Ch, CssConstants.Ic, CssConstants.Lh, CssConstants.Rlh,
+    ];
+
+    private static readonly string[] ViewportUnits =
+    [
+        CssConstants.Vw, CssConstants.Vh, CssConstants.Vmin, CssConstants.Vmax, CssConstants.Vi, CssConstants.Vb,
+    ];
+
+    /// <summary>
+    /// The spelling this parser goes by for a unit as it is <paramref name="written"/>, in whatever
+    /// case, <c>%</c> included. Null when it knows no such unit.
+    /// </summary>
+    internal static string? CanonicalUnit(ReadOnlySpan<char> written) =>
+        FindUnit(Units, written) ?? CanonicalViewportUnit(written);
 
     /// <summary>
     /// Maps a viewport-unit token onto its canonical default-viewport spelling,
@@ -418,28 +384,32 @@ public static class CssLengthParser
     /// chrome ever appears, this is the single place that has to split.
     /// </para>
     /// </summary>
+    private static string? CanonicalViewportUnit(ReadOnlySpan<char> written)
+    {
+        // Strip the small/large/dynamic viewport prefix, if any.
+        if (written.Length >= 3 && written[0] is 's' or 'S' or 'l' or 'L' or 'd' or 'D' && written[1] is 'v' or 'V')
+            written = written[1..];
+
+        return FindUnit(ViewportUnits, written);
+    }
+
+    private static string? FindUnit(string[] units, ReadOnlySpan<char> written)
+    {
+        foreach (var unit in units)
+        {
+            if (written.Equals(unit, StringComparison.OrdinalIgnoreCase))
+                return unit;
+        }
+
+        return null;
+    }
+
     /// <summary>
     /// Viewport-unit spellings by character count, longest first — the scan order
     /// <see cref="TryScanTrailingViewportUnit"/> walks. Static so the hot length
     /// path does not allocate per call.
     /// </summary>
     private static readonly int[] ViewportUnitLengths = [5, 4, 3, 2];
-
-    private static string? CanonicalViewportUnit(string unit)
-    {
-        var lower = unit.ToLowerInvariant();
-
-        // Strip the small/large/dynamic viewport prefix, if any.
-        if (lower.Length >= 3 && (lower[0] is 's' or 'l' or 'd') && lower[1] == 'v')
-            lower = lower[1..];
-
-        return lower switch
-        {
-            CssConstants.Vw or CssConstants.Vh or CssConstants.Vmin or
-            CssConstants.Vmax or CssConstants.Vi or CssConstants.Vb => lower,
-            _ => null,
-        };
-    }
 
     /// <summary>
     /// Scans <paramref name="length"/> for a trailing viewport unit, longest
@@ -460,7 +430,7 @@ public static class CssLengthParser
             if (length.Length <= candidate)
                 continue;
 
-            if (CanonicalViewportUnit(length[^candidate..]) is { } match)
+            if (CanonicalViewportUnit(length.AsSpan()[^candidate..]) is { } match)
             {
                 canonical = match;
                 tokenLength = candidate;
@@ -471,328 +441,6 @@ public static class CssLengthParser
         canonical = string.Empty;
         tokenLength = 0;
         return false;
-    }
-
-    private static bool TryEvaluateLengthExpression(string expression, double hundredPercent, double emFactor,
-        string? defaultUnit, bool fontAdjust, bool returnPoints, double lineHeightFactor,
-        double rootLineHeightFactor, out double result)
-    {
-        if (TryEvaluateLengthExpressionCore(expression, hundredPercent, emFactor,
-                defaultUnit, fontAdjust, returnPoints, lineHeightFactor,
-                rootLineHeightFactor, insideMathFunction: false,
-                out var evaluation))
-        {
-            result = evaluation.Pixels;
-            return true;
-        }
-
-        result = 0;
-        return false;
-    }
-
-    private static bool TryEvaluateLengthExpressionCore(string expression,
-        double hundredPercent, double emFactor, string? defaultUnit, bool fontAdjust,
-        bool returnPoints, double lineHeightFactor, double rootLineHeightFactor, bool insideMathFunction,
-        out LengthEvaluation evaluation)
-    {
-        evaluation = default;
-        if (string.IsNullOrWhiteSpace(expression))
-            return false;
-
-        var current = expression.Trim();
-        while (current.Length >= 2 && current[0] == '(' && current[^1] == ')' && HasBalancedParens(current[1..^1]))
-            current = current[1..^1].Trim();
-
-        if (TryEvaluateMathFunction(current,
-                hundredPercent, emFactor,
-                defaultUnit, fontAdjust,
-                returnPoints, lineHeightFactor,
-                rootLineHeightFactor, out evaluation))
-        {
-            return true;
-        }
-
-        var additiveOperatorIndex = FindTopLevelAdditiveOperator(current);
-        if (additiveOperatorIndex > 0)
-        {
-            if (!TryEvaluateLengthExpressionCore(current[..additiveOperatorIndex],
-                    hundredPercent, emFactor,
-                    defaultUnit, fontAdjust,
-                    returnPoints, lineHeightFactor,
-                    rootLineHeightFactor, insideMathFunction: true,
-                    out var left))
-            {
-                return false;
-            }
-
-            if (!TryEvaluateLengthExpressionCore(
-                    current[(additiveOperatorIndex + 1)..],
-                    hundredPercent,
-                    emFactor,
-                    defaultUnit,
-                    fontAdjust,
-                    returnPoints,
-                    lineHeightFactor,
-                    rootLineHeightFactor,
-                    insideMathFunction: true,
-                    out var right))
-            {
-                return false;
-            }
-
-            evaluation = new LengthEvaluation(
-                current[additiveOperatorIndex] == '+'
-                    ? left.Pixels + right.Pixels
-                    : left.Pixels - right.Pixels,
-                IsUnitless: false);
-            return true;
-        }
-
-        // CSS Values 4 §10.1: below the sum tier is the product tier, `<calc-value> [ [ '*' |
-        // '/' ] <calc-value> ]*`. It was missing, so any calc() containing a multiplication or a
-        // division failed to parse *as a whole* and the declaration was dropped — including
-        // MediaWiki's `max-width: calc(100% - (2 * 3px) - (2 * 1px))`, which left the thumbnail
-        // it caps unsized. Splitting at the last top-level operator makes the accumulated prefix
-        // the left operand, which is the left-associativity `100px / 2 * 3` needs.
-        var multiplicativeOperatorIndex = FindTopLevelMultiplicativeOperator(current);
-        if (multiplicativeOperatorIndex > 0)
-        {
-            // A product's operands may be plain numbers, which the sum tier rejects (`100% - 8`
-            // is not a length); here one of them has to be. So the operands are evaluated with
-            // the unitless bar lowered, and the checks below enforce what the grammar allows.
-            if (!TryEvaluateLengthExpressionCore(current[..multiplicativeOperatorIndex],
-                    hundredPercent, emFactor,
-                    defaultUnit, fontAdjust,
-                    returnPoints, lineHeightFactor,
-                    rootLineHeightFactor, insideMathFunction: false,
-                    out var multiplicand))
-            {
-                return false;
-            }
-
-            if (!TryEvaluateLengthExpressionCore(
-                    current[(multiplicativeOperatorIndex + 1)..],
-                    hundredPercent,
-                    emFactor,
-                    defaultUnit,
-                    fontAdjust,
-                    returnPoints,
-                    lineHeightFactor,
-                    rootLineHeightFactor,
-                    insideMathFunction: false,
-                    out var multiplier))
-            {
-                return false;
-            }
-
-            if (current[multiplicativeOperatorIndex] == '*')
-            {
-                // At least one side of a product must be a number; `2em * 3em` is invalid.
-                if (!multiplicand.IsUnitless && !multiplier.IsUnitless)
-                    return false;
-
-                evaluation = new LengthEvaluation(
-                    multiplicand.Pixels * multiplier.Pixels,
-                    IsUnitless: multiplicand.IsUnitless && multiplier.IsUnitless);
-                return true;
-            }
-
-            // A divisor must be a number, and dividing by zero makes the whole expression
-            // invalid rather than infinite.
-            if (!multiplier.IsUnitless || multiplier.Pixels == 0)
-                return false;
-
-            evaluation = new LengthEvaluation(
-                multiplicand.Pixels / multiplier.Pixels,
-                IsUnitless: multiplicand.IsUnitless);
-            return true;
-        }
-
-        return TryParseSimpleLength(current,
-            hundredPercent, emFactor,
-            defaultUnit, fontAdjust,
-            returnPoints, lineHeightFactor,
-            rootLineHeightFactor, insideMathFunction,
-            out evaluation);
-    }
-
-    private static bool TryEvaluateMathFunction(
-        string expression,
-        double hundredPercent,
-        double emFactor,
-        string? defaultUnit,
-        bool fontAdjust,
-        bool returnPoints,
-        double lineHeightFactor,
-        double rootLineHeightFactor,
-        out LengthEvaluation evaluation)
-    {
-        evaluation = default;
-        if (string.IsNullOrWhiteSpace(expression) || expression[^1] != ')')
-            return false;
-
-        if (expression.StartsWith("calc(", StringComparison.OrdinalIgnoreCase))
-        {
-            var content = expression[5..^1];
-            return HasBalancedParens(content) &&
-                   TryEvaluateLengthExpressionCore(
-                       content,
-                       hundredPercent,
-                       emFactor,
-                       defaultUnit,
-                       fontAdjust,
-                       returnPoints,
-                       lineHeightFactor,
-                       rootLineHeightFactor,
-                       insideMathFunction: true,
-                       out evaluation);
-        }
-
-        if (ReadComparisonFunction(expression, out var function) is not { } arguments)
-            return false;
-
-        var values = new double[arguments.Count];
-        for (var i = 0; i < values.Length; i++)
-        {
-            if (!TryEvaluateLengthExpressionCore(
-                    arguments[i],
-                    hundredPercent,
-                    emFactor,
-                    defaultUnit,
-                    fontAdjust,
-                    returnPoints,
-                    lineHeightFactor,
-                    rootLineHeightFactor,
-                    insideMathFunction: true,
-                    out var value) ||
-                value.IsUnitless)
-            {
-                return false;
-            }
-
-            values[i] = value.Pixels;
-        }
-
-        evaluation = new LengthEvaluation(Compare(function, values), IsUnitless: false);
-        return true;
-    }
-
-    /// <summary>The comparison functions of CSS Values 4 §10.2.</summary>
-    private enum ComparisonFunction
-    {
-        Min,
-        Max,
-        Clamp,
-    }
-
-    /// <summary>
-    /// The arguments, not yet evaluated, of the <c>min()</c>, <c>max()</c> or <c>clamp()</c> call that
-    /// <paramref name="expression"/> is as a whole, and which of the three it is. Null when it is
-    /// anything else, a <c>clamp()</c> without exactly three arguments included.
-    /// </summary>
-    /// <remarks>
-    /// There are two length evaluators here: the one behind
-    /// <see cref="ParseLength(string, double, double, bool)"/>, which resolves against the caller's font
-    /// and percentage bases, and the one behind <see cref="ParseToPixels(string, int, int, string)"/>,
-    /// which has none. Both read these functions through this method, so that neither can know one the
-    /// other does not: <c>clamp()</c> was 0 to the first and a length to the second.
-    /// </remarks>
-    private static List<string>? ReadComparisonFunction(string expression, out ComparisonFunction function)
-    {
-        function = default;
-        if (expression.Length == 0 || expression[^1] != ')')
-            return null;
-
-        if (expression.StartsWith("min(", StringComparison.OrdinalIgnoreCase))
-            function = ComparisonFunction.Min;
-        else if (expression.StartsWith("max(", StringComparison.OrdinalIgnoreCase))
-            function = ComparisonFunction.Max;
-        else if (expression.StartsWith("clamp(", StringComparison.OrdinalIgnoreCase))
-            function = ComparisonFunction.Clamp;
-        else
-            return null;
-
-        // `min(…) + max(…)` starts and ends as one call would, but its parentheses do not nest as one.
-        var body = expression[(expression.IndexOf('(') + 1)..^1];
-        if (!HasBalancedParens(body))
-            return null;
-
-        var arguments = SplitTopLevelArguments(body);
-        return function == ComparisonFunction.Clamp && arguments.Count != 3 ? null : arguments;
-    }
-
-    /// <summary>The value of a comparison function over its evaluated arguments, of which there is at least one.</summary>
-    private static double Compare(ComparisonFunction function, double[] values)
-    {
-        // clamp(min, val, max) == max(min, min(val, max)); the minimum wins a crossover.
-        if (function == ComparisonFunction.Clamp)
-            return Math.Max(values[0], Math.Min(values[1], values[2]));
-
-        var result = values[0];
-        for (var i = 1; i < values.Length; i++)
-            result = function == ComparisonFunction.Max ? Math.Max(result, values[i]) : Math.Min(result, values[i]);
-
-        return result;
-    }
-
-    private static bool TryParseSimpleLength(
-        string expression,
-        double hundredPercent,
-        double emFactor,
-        string? defaultUnit,
-        bool fontAdjust,
-        bool returnPoints,
-        double lineHeightFactor,
-        double rootLineHeightFactor,
-        bool insideMathFunction,
-        out LengthEvaluation evaluation)
-    {
-        evaluation = default;
-        var value = expression.Trim();
-        if (string.IsNullOrEmpty(value))
-            return false;
-
-        if (value.EndsWith('%'))
-        {
-            evaluation = new LengthEvaluation(ParseNumber(value, hundredPercent) * PercentZoom, IsUnitless: false);
-            return true;
-        }
-
-        string unit = GetUnit(value, defaultUnit, out bool hasUnit, out int unitLen);
-        if (!hasUnit)
-        {
-            if (insideMathFunction)
-                return false;
-
-            if (TryParseCssNumber(value, out double raw))
-            {
-                evaluation = new LengthEvaluation(raw, IsUnitless: true);
-                return true;
-            }
-
-            return false;
-        }
-
-        // Trim by the unit AS WRITTEN, not by the canonical spelling: the
-        // small/large/dynamic viewport variants canonicalise to something shorter
-        // (svmin → vmin), so unit.Length would leave the prefix on the number.
-        string number = value[..^unitLen];
-        if (!TryParseCssNumber(number, out double parsedNumber))
-            return false;
-
-        double factor = UnitToPixelFactor(unit, emFactor, fontAdjust,
-            lineHeightFactor, rootLineHeightFactor);
-
-        if (double.IsNaN(factor))
-            return false;
-
-        double pixels = unit == CssConstants.Pt && returnPoints
-            ? ParseNumber(number, hundredPercent)
-            : factor * parsedNumber;
-        if (IsElementZoomAbsoluteUnit(unit))
-            pixels *= AbsoluteZoom;
-        evaluation = new LengthEvaluation(pixels, IsUnitless: false);
-        return true;
     }
 
     /// <summary>
@@ -911,192 +559,50 @@ public static class CssLengthParser
     }
 
     /// <summary>
-    /// Font-free approximation of a single CSS length value to pixels, used where no live
+    /// Font-free approximation of a CSS length value to pixels, used where no live
     /// font/box metrics are available: <c>em</c>/<c>rem</c>/<c>ic</c> = 16px, <c>ex</c>/<c>ch</c> = 8px,
     /// <c>lh</c>/<c>rlh</c> = 19.2px, and the viewport units — <c>vw</c>/<c>vh</c>, the logical
     /// <c>vi</c>/<c>vb</c>, <c>vmin</c>/<c>vmax</c>, and their <c>sv*</c>/<c>lv*</c>/<c>dv*</c>
     /// variants — resolved against the supplied viewport (0 = unavailable → those units yield
     /// <see cref="double.NaN"/>). <paramref name="rootWritingMode"/> selects the axes for the
-    /// logical units. A bare number
-    /// is treated as pixels. Returns <see cref="double.NaN"/> when the value cannot be parsed. Distinct
-    /// from <see cref="ParseLength(string, double, double, bool)"/>, which resolves against caller-supplied
-    /// font/percentage bases.
+    /// logical units. A number, calculated or not, is treated as pixels. Returns
+    /// <see cref="double.NaN"/> when the value cannot be parsed, and for a percentage, which has
+    /// nothing to resolve against here. Distinct from <see cref="ParseLength(string, double, double, bool)"/>,
+    /// which resolves against caller-supplied font/percentage bases.
     /// </summary>
     public static double ParseToPixels(string value, int viewportWidth = 0, int viewportHeight = 0,
-        string? rootWritingMode = null) =>
-        ParseToPixels(value, viewportWidth, viewportHeight, rootWritingMode, depth: 0, out _);
-
-    /// <summary>
-    /// Nesting cap for the math tiers, so a pathological expression cannot recurse without
-    /// bound. Real stylesheets nest a handful of levels at most.
-    /// </summary>
-    private const int MaxLengthMathNesting = 16;
-
-    private static double ParseToPixels(string value, int viewportWidth, int viewportHeight,
-        string? rootWritingMode, int depth, out bool unitless)
+        string? rootWritingMode = null)
     {
-        unitless = false;
-        if (string.IsNullOrWhiteSpace(value)) return double.NaN;
+        var bases = new ViewportBases(viewportWidth, viewportHeight, rootWritingMode);
+        return CssLengthExpression<ViewportBases>.TryEvaluate(value, bases, out var result) ? result.Value : double.NaN;
+    }
 
-        // CSS Values 4 §10: a length may be written as a math function, and Media Queries 4
-        // §2.4.1 lets a media feature take one — Vector 2022 writes its breakpoints as
-        // `(max-width: calc(1120px - 1px))`. The sum and product tiers below recurse through
-        // this entry point so their leaves keep resolving viewport units against the viewport
-        // the caller supplied, which the font-metric evaluator has no viewport to resolve.
-        if (depth < MaxLengthMathNesting &&
-            TryEvaluateViewportMathList(value.Trim(), viewportWidth, viewportHeight, rootWritingMode, depth,
-                out var listResult))
+    /// <summary>What a unit stands for without an element: the default font, and the viewport the
+    /// caller gives.</summary>
+    private readonly struct ViewportBases(int width, int height, string? rootWritingMode) : ICssLengthBases
+    {
+        public bool TryToPixels(double number, string unit, out double pixels)
         {
-            return listResult;
-        }
-
-        var v = NormalizeSingleValueLengthFunction(value).Trim().ToLowerInvariant();
-
-        if (depth < MaxLengthMathNesting)
-        {
-            var additive = FindTopLevelAdditiveOperator(v);
-            if (additive > 0)
+            var isVertical = CssWritingMode.IsVertical(rootWritingMode);
+            int? axis = unit switch
             {
-                var left = ParseToPixels(v[..additive], viewportWidth, viewportHeight, rootWritingMode,
-                    depth + 1, out var leftUnitless);
-                var right = ParseToPixels(v[(additive + 1)..], viewportWidth, viewportHeight, rootWritingMode,
-                    depth + 1, out var rightUnitless);
-                if (double.IsNaN(left) || double.IsNaN(right) || leftUnitless != rightUnitless)
-                    return double.NaN;
-
-                unitless = leftUnitless;
-                return v[additive] == '-' ? left - right : left + right;
-            }
-
-            var multiplicative = FindTopLevelMultiplicativeOperator(v);
-            if (multiplicative > 0)
-            {
-                var left = ParseToPixels(v[..multiplicative], viewportWidth, viewportHeight, rootWritingMode,
-                    depth + 1, out var leftUnitless);
-                var right = ParseToPixels(v[(multiplicative + 1)..], viewportWidth, viewportHeight, rootWritingMode,
-                    depth + 1, out var rightUnitless);
-                if (double.IsNaN(left) || double.IsNaN(right))
-                    return double.NaN;
-
-                if (v[multiplicative] == '/')
-                {
-                    // A divisor must be a number, and dividing by zero makes the expression invalid.
-                    if (!rightUnitless || right == 0)
-                        return double.NaN;
-
-                    unitless = leftUnitless;
-                    return left / right;
-                }
-
-                // At least one side of a product must be a number; `2em * 3em` is invalid.
-                if (!leftUnitless && !rightUnitless)
-                    return double.NaN;
-
-                unitless = leftUnitless && rightUnitless;
-                return left * right;
-            }
-        }
-
-        // One scan covers the whole viewport family; the canonical spelling then
-        // picks the axis, and tokenLength trims the written unit (svmin → 5).
-        if (TryScanTrailingViewportUnit(v, out var viewportUnit, out var viewportUnitLength))
-        {
-            var vertical = CssWritingMode.IsVertical(rootWritingMode);
-            var axis = viewportUnit switch
-            {
-                CssConstants.Vw => viewportWidth,
-                CssConstants.Vh => viewportHeight,
-                CssConstants.Vi => vertical ? viewportHeight : viewportWidth,
-                CssConstants.Vb => vertical ? viewportWidth : viewportHeight,
-                CssConstants.Vmin => Math.Min(viewportWidth, viewportHeight),
-                CssConstants.Vmax => Math.Max(viewportWidth, viewportHeight),
-                _ => 0,
+                CssConstants.Vw => width,
+                CssConstants.Vh => height,
+                CssConstants.Vi => isVertical ? height : width,
+                CssConstants.Vb => isVertical ? width : height,
+                CssConstants.Vmin => Math.Min(width, height),
+                CssConstants.Vmax => Math.Max(width, height),
+                Percent => 0, // Nothing to resolve against, like a viewport that is not known.
+                _ => null,
             };
 
-            if (axis > 0 && TryParseLeadingNumber(v, viewportUnitLength, out var viewportNumber))
-                return (viewportNumber / 100.0) * axis;
-
-            return double.NaN;
+            pixels = axis is { } size
+                ? number / 100 * size
+                : number * UnitToPixelFactor(unit, CssMetrics.DefaultFontSizePx, fontAdjust: false,
+                    DefaultLineHeightPx, DefaultLineHeightPx);
+            return axis is null or > 0;
         }
-
-        if (v.EndsWith("px", StringComparison.Ordinal))
-            return TryParseLeadingNumber(v, 2, out var px) ? px : double.NaN;
-
-        // CSS Values 3 §5.2: the absolute units are fixed multiples of the reference pixel, so
-        // they resolve here with nothing else to consult — no font, no viewport — exactly like
-        // `px` above. They were simply missing, and the callers of this method act on the
-        // answer it gives: `IsLengthOrPercentage` asked it whether `72pt` is a length, was told
-        // no, and the `border` shorthand therefore read `border: 72pt solid red`'s first
-        // component as a *colour* — leaving the width at `medium` and dropping the red. The
-        // `in` spelling has to come after the viewport scan above, which claims `vmin`.
-        if (v.EndsWith("pt", StringComparison.Ordinal))
-            return TryParseLeadingNumber(v, 2, out var pt) ? pt * CssMetrics.PtToPx : double.NaN;
-        if (v.EndsWith("pc", StringComparison.Ordinal))
-            return TryParseLeadingNumber(v, 2, out var pc) ? pc * CssMetrics.PxPerPica : double.NaN;
-        if (v.EndsWith("in", StringComparison.Ordinal))
-            return TryParseLeadingNumber(v, 2, out var inch) ? inch * CssMetrics.PxPerInch : double.NaN;
-        if (v.EndsWith("cm", StringComparison.Ordinal))
-            return TryParseLeadingNumber(v, 2, out var cm) ? cm * CssMetrics.PxPerCm : double.NaN;
-        if (v.EndsWith("mm", StringComparison.Ordinal))
-            return TryParseLeadingNumber(v, 2, out var mm) ? mm * CssMetrics.PxPerMm : double.NaN;
-        if (v.EndsWith("q", StringComparison.Ordinal))
-            return TryParseLeadingNumber(v, 1, out var q) ? q * CssMetrics.PxPerQ : double.NaN;
-        if (v.EndsWith("rem", StringComparison.Ordinal))
-            return TryParseLeadingNumber(v, 3, out var rem) ? rem * 16.0 : double.NaN;
-        if (v.EndsWith("em", StringComparison.Ordinal))
-            return TryParseLeadingNumber(v, 2, out var em) ? em * 16.0 : double.NaN;
-        if (v.EndsWith("ex", StringComparison.Ordinal))
-            return TryParseLeadingNumber(v, 2, out var ex) ? ex * 8.0 : double.NaN;
-        if (v.EndsWith("ch", StringComparison.Ordinal))
-            return TryParseLeadingNumber(v, 2, out var ch) ? ch * 8.0 : double.NaN;
-        if (v.EndsWith("ic", StringComparison.Ordinal))
-            return TryParseLeadingNumber(v, 2, out var ic) ? ic * 16.0 : double.NaN;
-        if (v.EndsWith("rlh", StringComparison.Ordinal))
-            return TryParseLeadingNumber(v, 3, out var rlh) ? rlh * 19.2 : double.NaN;
-        if (v.EndsWith("lh", StringComparison.Ordinal))
-            return TryParseLeadingNumber(v, 2, out var lh) ? lh * 19.2 : double.NaN;
-
-        if (TryParseCssNumber(v, out var raw))
-        {
-            unitless = true;
-            return raw;
-        }
-
-        return double.NaN;
     }
-
-    /// <summary>
-    /// CSS Values 4 §10.8: evaluates <c>min()</c>/<c>max()</c>/<c>clamp()</c>, whose
-    /// comma-separated argument lists <see cref="NormalizeSingleValueLengthFunction"/>
-    /// deliberately leaves alone. Each argument is a full expression, so it goes back through
-    /// <see cref="ParseToPixels(string,int,int,string,int,out bool)"/> and keeps the viewport.
-    /// Returns <see langword="false"/> when the value is not one of these functions; a
-    /// function whose arguments do not evaluate yields <see cref="double.NaN"/>.
-    /// </summary>
-    private static bool TryEvaluateViewportMathList(string value, int viewportWidth, int viewportHeight,
-        string? rootWritingMode, int depth, out double result)
-    {
-        result = double.NaN;
-
-        // A min() or max() of one argument is that argument, number or length, and is unwrapped by
-        // the caller (NormalizeSingleValueLengthFunction) rather than evaluated as a length here.
-        if (ReadComparisonFunction(value, out var function) is not { Count: >= 2 } arguments)
-            return false;
-
-        var values = new double[arguments.Count];
-        for (var i = 0; i < values.Length; i++)
-        {
-            values[i] = ParseToPixels(arguments[i], viewportWidth, viewportHeight, rootWritingMode, depth + 1, out _);
-            if (double.IsNaN(values[i]))
-                return true;
-        }
-
-        result = Compare(function, values);
-        return true;
-    }
-
-    private static bool TryParseLeadingNumber(string value, int suffixLength, out double result) =>
-        TryParseCssNumber(value.AsSpan(0, value.Length - suffixLength), out result);
 
     /// <summary>
     /// Parses a CSS <c>&lt;number&gt;</c> (CSS Syntax 3 §4.3.12): an optional sign, digits with an
@@ -1254,12 +760,12 @@ public static class CssLengthParser
     }
 
     /// <summary>
-    /// Scans a length token for its trailing CSS unit (the single source of the
-    /// substring/unit-matching logic, also consumed by <see cref="CssLength"/>).
-    /// Returns the canonical unit
-    /// string and sets <paramref name="hasUnit"/>; falls back to
-    /// <paramref name="defaultUnit"/> when no unit is present, and reports how
-    /// many characters the unit occupied <em>as written</em>.
+    /// Scans a length token for its trailing CSS unit, on behalf of
+    /// <see cref="CssLength"/>, which takes most units in lower case only (a length
+    /// expression goes by <see cref="CanonicalUnit"/>). Returns the canonical unit
+    /// string and sets <paramref name="hasUnit"/>, or an empty string when no unit
+    /// is present, and reports how many characters the unit occupied <em>as
+    /// written</em>.
     /// <para>
     /// The two can differ: the small/large/dynamic viewport variants canonicalise
     /// onto a shorter spelling (<c>svmin</c> → <c>vmin</c>), so a caller that
@@ -1269,7 +775,7 @@ public static class CssLengthParser
     /// <paramref name="unitLength"/>, not <c>unit.Length</c>.
     /// </para>
     /// </summary>
-    internal static string GetUnit(string length, string? defaultUnit, out bool hasUnit, out int unitLength)
+    internal static string GetUnit(string length, out bool hasUnit, out int unitLength)
     {
         // The viewport family (vw/vh/vi/vb, vmin/vmax, and their sv*/lv*/dv*
         // variants) is scanned longest-spelling-first in one place, so "svmin" is
@@ -1333,7 +839,7 @@ public static class CssLengthParser
                 }
                 hasUnit = false;
                 unitLength = 0;
-                unit = defaultUnit ?? string.Empty;
+                unit = string.Empty;
                 break;
         }
         return unit;
