@@ -2295,6 +2295,48 @@ public sealed class CssStyleEngineTests
         Assert.Equal(applies, EngineWith(css)
             .GetCascadedDeclaredValues(LinkTitledWithTwoColons(), pseudoElement).ContainsKey("color"));
 
+    // `&` stands for what the parent matches, not for its text. As text, the `& + &` of a rule for `.nav .item`
+    // looked for a .nav beside an .item, the `.x&` of one for li for a class "xli", and `&-primary` found the class
+    // that Sass would have made of it. A selector that starts with a combinator lost the `&` that it implies.
+    [Theory]
+    [InlineData(".nav .item { & + & { color: red; } }", "two three")]
+    [InlineData(".nav { .item { & ~ & { color: red; } } }", "two three")]
+    [InlineData(".nav .item { @media all { & + & { color: red; } } }", "two three")]
+    [InlineData(".nav .item { .dark & { color: red; } }", "one two three")]
+    [InlineData(".nav .item { ul:has(> &) { color: red; } }", "list")]
+    [InlineData(".nav .item { .x& { color: red; } }", "one")]
+    [InlineData("li { .x& { color: red; } }", "one")]
+    [InlineData(".item { + & { color: red; } }", "two three")]
+    [InlineData(".nav .item { ~ & { color: red; } }", "two three")]
+    [InlineData(".item { &-primary { color: red; } }", "")]
+    [InlineData(".nav .item { &.x { color: red; } }", "one")]
+    [InlineData("li { .dark & { color: red; } }", "one two three")]
+    public void The_Nesting_Selector_Stands_For_What_Its_Parent_Matches(string css, string expected)
+    {
+        // <nav class="nav dark"><ul id="list"><li id="one" class="item x"><li id="two" …><li id="three" …>
+        var (document, _, body) = NewDocument();
+        var nav = Append(body, "nav", "nav", "nav dark");
+        var list = Append(nav, "ul", "list", "");
+        Append(list, "li", "one", "item x");
+        Append(list, "li", "two", "item");
+        Append(list, "li", "three", "item item-primary");
+        var engine = EngineWith(css);
+
+        var styled = document.Descendants().OfType<DomElement>()
+            .Where(element => engine.GetCascadedDeclaredValues(element).ContainsKey("color"));
+
+        Assert.Equal(expected, string.Join(' ', styled.Select(element => element.Id)));
+
+        DomElement Append(DomElement parent, string tag, string id, string className)
+        {
+            var element = document.CreateElement(tag);
+            element.Id = id;
+            element.ClassName = className;
+            parent.AppendChild(element);
+            return element;
+        }
+    }
+
     // An escaped colon is part of the name it is in and starts no pseudo-element: `.x\:before` is the
     // class "x:before", and `#\:r1\::before` the id ":r1:", as React makes them, and a one-colon :before.
     // The first styled the ::before of every .x, and never the element it names.
@@ -2343,6 +2385,68 @@ public sealed class CssStyleEngineTests
 
         Assert.Equal(applies, engine.GetCascadedDeclaredValues(link, pseudoElement).ContainsKey("color"));
     }
+
+    // Declarations directly in a conditional group nested in a style rule style exactly what that rule does,
+    // its pseudo-element too, for which `&` cannot stand. The parser dropped them.
+    [Theory]
+    [InlineData(".btn { @media all { color: green } }", null)]
+    [InlineData(".btn { @supports (color: red) { color: green } }", null)]
+    [InlineData(".btn { @layer base { color: green } }", null)]
+    [InlineData("body { container-type: inline-size; width: 300px } .btn { @container (min-width: 200px) { color: green } }", null)]
+    [InlineData(".btn { &.x { @media all { color: green } } }", null)]
+    [InlineData(".btn { @media all { @supports (color: red) { color: green } } }", null)]
+    [InlineData(".btn::before { @media all { color: green } }", "::before")]
+    [InlineData(".btn::before { @media all { color: green; & { color: red } } }", "::before")]
+    [InlineData(".btn, .btn::before { @media all { color: green } }", null)]
+    [InlineData("a, a::before { color: red } .btn, .btn::before { @media all { color: green } }", "::before")]
+    public void Declarations_In_A_Nested_Group_Style_What_The_Parent_Does(string css, string? pseudoElement) =>
+        Assert.Equal("green", EngineWith(css).GetComputedStyle(LinkTitledWithTwoColons(), null, pseudoElement).GetPropertyValue("color"));
+
+    // They style nothing where the group does not apply, and nothing else. In an @scope they are for its
+    // scoping root, a .x inside the .btn here, and in @starting-style only for where a transition starts.
+    [Theory]
+    [InlineData(".btn { @media print { color: red } }")]
+    [InlineData(".btn { @supports (nonsense: 1) { color: red } }")]
+    [InlineData("body { container-type: inline-size; width: 300px } .btn { @container (min-width: 400px) { color: red } }")]
+    [InlineData(".btn { &.y { @media all { color: red } } }")]
+    [InlineData(".btn::before { @media all { color: red } }")]
+    [InlineData(".btn { @scope (.x) { color: red } }")]
+    [InlineData(".btn { @starting-style { color: red } }")]
+    public void Declarations_In_A_Nested_Group_Style_Nothing_Else(string css) =>
+        Assert.Equal("green", EngineWith("a { color: green; } " + css)
+            .GetComputedStyle(LinkTitledWithTwoColons()).GetPropertyValue("color"));
+
+    // They keep their place among the rules around them, and what the parent declares after a group comes after it.
+    [Theory]
+    [InlineData(".btn { @media all { color: red; & { color: green } } }")]
+    [InlineData(".btn { @media all { & { color: red } color: green } }")]
+    [InlineData(".btn { @media all { color: green; .y { color: red } } }")]
+    [InlineData(".btn { @media all { color: red; & { color: red } color: green } }")]
+    [InlineData(".btn { color: red; @media all { color: green } }")]
+    [InlineData(".btn { @media all { color: red } color: green }")]
+    [InlineData(".btn { & { @media all { color: red } } color: green }")]
+    [InlineData(".btn { @media all { & { color: red } } color: green }")]
+    [InlineData(".btn { @media all { ; & { color: red } } color: green }")]
+    [InlineData(".btn { @media all { color: red } color: red; @media all { color: green } }")]
+    [InlineData(".btn { @media all { color: red } } .btn { color: green }")]
+    public void Declarations_In_A_Nested_Group_Keep_Their_Place(string css) =>
+        Assert.Equal("green", EngineWith(css).GetComputedStyle(LinkTitledWithTwoColons()).GetPropertyValue("color"));
+
+    // They weigh what the parent's selector does, in a list the one that matches. `&` would weigh what #nope does.
+    [Theory]
+    [InlineData("#nope, .btn { @media all { color: red } } .btn.x { color: green }")]
+    [InlineData(".btn.x { @media all { color: green } } .btn { color: red }")]
+    public void Declarations_In_A_Nested_Group_Weigh_What_The_Parent_Does(string css) =>
+        Assert.Equal("green", EngineWith(css).GetComputedStyle(LinkTitledWithTwoColons()).GetPropertyValue("color"));
+
+    // A rule in such a group, a rule in a group at the top level and a declaration after a nested rule have
+    // always applied.
+    [Theory]
+    [InlineData(".btn { @media all { & { color: green } } }")]
+    [InlineData("@media all { .btn { color: green } }")]
+    [InlineData(".btn { .y { color: red } color: green }")]
+    public void Rules_In_Groups_And_Declarations_After_Rules_Apply(string css) =>
+        Assert.Equal("green", EngineWith(css).GetComputedStyle(LinkTitledWithTwoColons()).GetPropertyValue("color"));
 
     // Acid2's second line of face. `[class=second\ two]` is the value "second two"; the same
     // selector without the backslash is invalid and its rule is dropped.

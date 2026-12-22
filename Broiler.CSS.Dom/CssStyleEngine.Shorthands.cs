@@ -287,12 +287,13 @@ public sealed partial class CssStyleEngine
 
     private static bool IsFontSizeToken(string token) =>
         token is "xx-small" or "x-small" or "small" or "medium" or "large" or "x-large" or "xx-large" or "larger" or "smaller"
-        || IsLengthOrPercentage(token);
+        || CssLengthParser.IsValidLength(token);
 
     private static bool IsFontLineHeightToken(string token) =>
         token.Equals("normal", StringComparison.OrdinalIgnoreCase)
-        || IsLengthOrPercentage(token)
-        || double.TryParse(token, NumberStyles.Float, CultureInfo.InvariantCulture, out _);
+        || CssLengthParser.IsValidLength(token)
+        || double.TryParse(token, NumberStyles.Float, CultureInfo.InvariantCulture, out _)
+        || CssValueParser.TryCalculate(token, out _);
 
     private static void ExpandBoxShorthand(IDictionary<string, string> computed, string value,
         string topProp, string rightProp, string bottomProp, string leftProp)
@@ -351,7 +352,7 @@ public sealed partial class CssStyleEngine
             {
                 style ??= part;
             }
-            else if (lower is "thin" or "medium" or "thick" || IsLengthOrPercentage(lower))
+            else if (lower is "thin" or "medium" or "thick" || CssLengthParser.IsValidLength(lower))
             {
                 width ??= part;
             }
@@ -402,7 +403,7 @@ public sealed partial class CssStyleEngine
             if (lower is "none" or "hidden" or "dotted" or "dashed" or "solid"
                 or "double" or "groove" or "ridge" or "inset" or "outset" or "auto")
                 style ??= part;
-            else if (lower is "thin" or "medium" or "thick" || IsLengthOrPercentage(lower))
+            else if (lower is "thin" or "medium" or "thick" || CssLengthParser.IsValidLength(lower))
                 width ??= part;
             else
                 color ??= part;
@@ -488,7 +489,7 @@ public sealed partial class CssStyleEngine
 
                 if (inSizeSection)
                 {
-                    if (lower is "auto" or "cover" or "contain" || IsLengthOrPercentage(lower))
+                    if (lower is "auto" or "cover" or "contain" || CssLengthParser.IsValidLength(lower))
                     {
                         sizeParts.Add(lower);
                         continue;
@@ -536,7 +537,7 @@ public sealed partial class CssStyleEngine
                     continue;
                 }
 
-                if (IsLengthOrPercentage(lower))
+                if (CssLengthParser.IsValidLength(lower))
                 {
                     positionParts.Add(token);
                     continue;
