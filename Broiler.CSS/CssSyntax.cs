@@ -287,6 +287,7 @@ public static class CssSyntax
     /// <summary>
     /// Finds comments as <see cref="RemoveComments"/> does, and puts <paramref name="replacement"/> in the
     /// place of each. A space keeps apart what has only a comment between it, as in <c>1px/**/2px</c>.
+    /// Nothing comes after a comment that is left open, and nothing is put in its place.
     /// </summary>
     internal static string ReplaceComments(string text, string replacement)
     {
@@ -333,9 +334,12 @@ public static class CssSyntax
             }
             if (character == '/' && index + 1 < text.Length && text[index + 1] == '*')
             {
-                builder.Append(text, position, index - position).Append(replacement);
+                builder.Append(text, position, index - position);
                 var close = text.IndexOf("*/", index + 2, StringComparison.Ordinal);
-                position = close < 0 ? text.Length : close + 2;
+                if (close < 0)
+                    return builder.ToString();
+                builder.Append(replacement);
+                position = close + 2;
                 index = position - 1;
             }
         }
