@@ -156,7 +156,7 @@ public sealed class CssCascadeLayerOrder
 
     /// <summary>
     /// Returns the zero-based layer index for the given @layer block rule, or -1 if it has none: it was
-    /// not scanned, or its name is invalid, and then nothing in the block applies.
+    /// not scanned, or its name or a style rule around it is invalid, and then nothing in the block applies.
     /// </summary>
     public int GetLayerIndex(CssAtRule rule)
     {
@@ -171,6 +171,7 @@ public sealed class CssCascadeLayerOrder
     /// left out, and so are the layers declared in it or in another group with an invalid prelude. The layers
     /// in an @media or @supports group count whatever its condition is.
     /// </summary>
+    /// <remarks>Layers in a style rule that is not valid are left out as well, as browsers drop it with all that is in it.</remarks>
     public void Scan(IEnumerable<CssRule> rules, string? parentLayer = null)
     {
         ArgumentNullException.ThrowIfNull(rules);
@@ -202,6 +203,9 @@ public sealed class CssCascadeLayerOrder
 
             if (atRule.Name.Equals("layer", StringComparison.OrdinalIgnoreCase))
             {
+                if (CssStyleEngine.IsInInvalidRule(atRule))
+                    continue;
+
                 if (atRule.HasBlock)
                 {
                     var layerNode = CssLayerNameMetadata.IsAnonymous(atRule.Prelude)
