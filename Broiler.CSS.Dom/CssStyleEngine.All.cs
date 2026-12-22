@@ -40,7 +40,6 @@ public sealed partial class CssStyleEngine
         ["list-style-type"] = "disc",
         ["orphans"] = "2",
         ["overflow-wrap"] = "normal",
-        ["pointer-events"] = "auto",
         ["quotes"] = "auto",
         ["tab-size"] = "8",
         ["text-orientation"] = "mixed",
