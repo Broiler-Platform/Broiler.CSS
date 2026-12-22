@@ -73,31 +73,18 @@ public sealed class CascadeInvalidationSet
 {
     private static readonly char[] AsciiWhitespace = [' ', '\t', '\n', '\r', '\f'];
 
-    private readonly HashSet<string> _attributeNames;
-    private readonly HashSet<string> _classNames;
-    private readonly HashSet<string> _ids;
+    // Filled by the scans of Build, and never changed after it.
+    private readonly HashSet<string> _attributeNames = new(StringComparer.OrdinalIgnoreCase);
+    private readonly HashSet<string> _classNames = new(StringComparer.OrdinalIgnoreCase);
+    private readonly HashSet<string> _ids = new(StringComparer.OrdinalIgnoreCase);
 
-    private CascadeInvalidationSet(
-        HashSet<string> attributeNames,
-        HashSet<string> classNames,
-        HashSet<string> ids,
-        bool conservative)
-    {
-        _attributeNames = attributeNames;
-        _classNames = classNames;
-        _ids = ids;
-        IsConservative = conservative;
-    }
+    private CascadeInvalidationSet(bool conservative) => IsConservative = conservative;
 
     /// <summary>
     /// The set that claims every attribute could matter. What an unscannable stylesheet produces,
     /// and what a caller with no stylesheets to offer should use.
     /// </summary>
-    public static CascadeInvalidationSet Everything { get; } = new(
-        new HashSet<string>(StringComparer.OrdinalIgnoreCase),
-        new HashSet<string>(StringComparer.OrdinalIgnoreCase),
-        new HashSet<string>(StringComparer.OrdinalIgnoreCase),
-        conservative: true);
+    public static CascadeInvalidationSet Everything { get; } = new(conservative: true);
 
     /// <summary>
     /// Whether this set gave up on scanning and claims everything. <see cref="AffectsStyle"/>
@@ -124,9 +111,7 @@ public sealed class CascadeInvalidationSet
         if (sheets is null)
             return Everything;
 
-        var attributeNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        var classNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        var ids = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var set = new CascadeInvalidationSet(conservative: false);
         var conservative = false;
         var sawSheet = false;
 
@@ -138,9 +123,9 @@ public sealed class CascadeInvalidationSet
                 {
                     case CssStyleRule styleRule:
                         foreach (var selector in styleRule.Selectors.Selectors)
-                            conservative |= !ScanSelector(selector.Text, attributeNames, classNames, ids);
+                            conservative |= !set.ScanSelector(selector.Text);
 
-                        conservative |= !ScanDeclarations(styleRule.Declarations, attributeNames);
+                        conservative |= !set.ScanDeclarations(styleRule.Declarations);
                         break;
 
                     // Conditional groups are walked whether or not they currently apply. @media and
@@ -148,7 +133,7 @@ public sealed class CascadeInvalidationSet
                     // apply, but this set outlives no build and costs one hash entry per name: a
                     // group that is inert today is not worth a second code path.
                     case CssAtRule atRule:
-                        conservative |= !ScanDeclarations(atRule.Declarations, attributeNames);
+                        conservative |= !set.ScanDeclarations(atRule.Declarations);
                         Walk(atRule.Rules);
                         break;
                 }
@@ -164,10 +149,7 @@ public sealed class CascadeInvalidationSet
             Walk(sheet.Rules);
         }
 
-        if (!sawSheet || conservative)
-            return Everything;
-
-        return new CascadeInvalidationSet(attributeNames, classNames, ids, conservative: false);
+        return sawSheet && !conservative ? set : Everything;
     }
 
     /// <summary>
@@ -266,11 +248,7 @@ public sealed class CascadeInvalidationSet
     /// compound, because a change to it changes what the selector matches either way. Quoted strings
     /// are skipped so that <c>[title="a.b"]</c> and <c>[href*="#x"]</c> file no class and no id.
     /// </remarks>
-    private static bool ScanSelector(
-        string? selector,
-        HashSet<string> attributeNames,
-        HashSet<string> classNames,
-        HashSet<string> ids)
+    private bool ScanSelector(string? selector)
     {
         if (string.IsNullOrEmpty(selector))
             return true;
@@ -301,7 +279,7 @@ public sealed class CascadeInvalidationSet
                     var end = ScanName(selector, i + 1);
                     if (end == i + 1)
                         return false;
-                    classNames.Add(selector[(i + 1)..end]);
+                    _classNames.Add(selector[(i + 1)..end]);
                     i = end - 1;
                     break;
                 }
@@ -311,7 +289,7 @@ public sealed class CascadeInvalidationSet
                     var end = ScanName(selector, i + 1);
                     if (end == i + 1)
                         return false;
-                    ids.Add(selector[(i + 1)..end]);
+                    _ids.Add(selector[(i + 1)..end]);
                     i = end - 1;
                     break;
                 }
@@ -328,7 +306,7 @@ public sealed class CascadeInvalidationSet
                     if (nameEnd < selector.Length && selector[nameEnd] == '|')
                         return false;
 
-                    attributeNames.Add(selector[(i + 1)..nameEnd]);
+                    _attributeNames.Add(selector[(i + 1)..nameEnd]);
 
                     var close = SkipToClose(selector, nameEnd);
                     if (close < 0)
@@ -356,7 +334,7 @@ public sealed class CascadeInvalidationSet
                     var name = selector[(i + 1)..end];
                     if (name.Contains('\\') || CssSelectorMatcher.AttributesReadBy(name.ToLowerInvariant()) is not { } tested)
                         return false;
-                    attributeNames.UnionWith(tested);
+                    _attributeNames.UnionWith(tested);
                     i = end - 1;
                     break;
                 }
@@ -371,7 +349,7 @@ public sealed class CascadeInvalidationSet
     /// <c>attr()</c>. Returns <see langword="false"/> on an <c>attr(</c> whose argument this cannot
     /// read.
     /// </summary>
-    private static bool ScanDeclarations(CssDeclarationBlock? declarations, HashSet<string> attributeNames)
+    private bool ScanDeclarations(CssDeclarationBlock? declarations)
     {
         if (declarations is null)
             return true;
@@ -393,7 +371,7 @@ public sealed class CascadeInvalidationSet
                 if (end == start)
                     return false;
 
-                attributeNames.Add(text[start..end]);
+                _attributeNames.Add(text[start..end]);
                 index = text.IndexOf("attr(", end, StringComparison.OrdinalIgnoreCase);
             }
         }
