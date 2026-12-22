@@ -760,18 +760,30 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
 
     private const double InitialFontSizePx = 16.0;
 
-    // CSS Fonts 4 §2.5's absolute-size table, for medium = 16px.
-    private static readonly Dictionary<string, double> AbsoluteSizeKeywordPx = new(StringComparer.OrdinalIgnoreCase)
-    {
-        ["xx-small"] = 9,
-        ["x-small"] = 10,
-        ["small"] = 13,
-        ["medium"] = 16,
-        ["large"] = 18,
-        ["x-large"] = 24,
-        ["xx-large"] = 32,
-        ["xxx-large"] = 48,
-    };
+    // The sizes that Chromium gives CSS Fonts 4 §2.5's absolute-size keywords, in px: in most fonts, where the
+    // generic monospace is the only family, and there in quirks mode. For monospace, not all of them are 13/16 of
+    // the usual size, as medium is. The renderer has the same table (KeywordFontSizePoints in Broiler.Layout's
+    // CssBoxProperties), and a size that changes here has to change there.
+    private static readonly Dictionary<string, (double Px, double MonospacePx, double QuirksMonospacePx)> KeywordFontSizes =
+        new(StringComparer.OrdinalIgnoreCase)
+        {
+            ["xx-small"] = (9, 9, 9),
+            ["x-small"] = (10, 10, 9),
+            ["small"] = (13, 12, 10),
+            ["medium"] = (InitialFontSizePx, 13, 13),
+            ["large"] = (18, 16, 16),
+            ["x-large"] = (24, 20, 20),
+            ["xx-large"] = (32, 26, 26),
+            ["xxx-large"] = (48, 39, 40),
+        };
+
+    /// <summary>The size in px that an absolute-size keyword stands for, or null for any other value.</summary>
+    /// <param name="isMonospace">Whether the generic <c>monospace</c> is the only font family.</param>
+    private static double? KeywordFontSizePx(string value, bool isMonospace) =>
+        !KeywordFontSizes.TryGetValue(value, out var size) ? null
+            : !isMonospace ? size.Px
+            : CssDocumentMode.QuirksMode ? size.QuirksMonospacePx
+            : size.MonospacePx;
 
     // CSS Fonts 4 §2.5: larger/smaller scale the parent's size by this ratio.
     private const double RelativeSizeRatio = 1.2;
@@ -863,14 +875,9 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
             return false;
 
         value = value.Trim();
-        if (AbsoluteSizeKeywordPx.TryGetValue(value, out var keywordPx))
+        if (KeywordFontSizePx(value, IsKeyword(computed.GetValueOrDefault("font-family"), "monospace")) is { } keywordPx)
         {
-            // Browsers make `medium` 13px for the generic monospace family alone (see the
-            // renderer's MonospaceKeywordScale), and scale every keyword with it.
-            var family = computed.GetValueOrDefault("font-family")?.Trim();
-            px = string.Equals(family, "monospace", StringComparison.OrdinalIgnoreCase)
-                ? keywordPx * 13.0 / 16.0
-                : keywordPx;
+            px = keywordPx;
             return true;
         }
 

@@ -302,8 +302,7 @@ public sealed partial class CssStyleEngine
     }
 
     private static bool IsFontSizeToken(string token) =>
-        token is "xx-small" or "x-small" or "small" or "medium" or "large" or "x-large" or "xx-large" or "larger" or "smaller"
-        || CssLengthParser.IsValidLength(token);
+        KeywordFontSizes.ContainsKey(token) || token is "larger" or "smaller" || CssLengthParser.IsValidLength(token);
 
     private static bool IsFontLineHeightToken(string token) =>
         token.Equals("normal", StringComparison.OrdinalIgnoreCase)
