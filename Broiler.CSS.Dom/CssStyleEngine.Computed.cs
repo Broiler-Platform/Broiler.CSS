@@ -247,8 +247,8 @@ public sealed partial class CssStyleEngine
 
     /// <summary>
     /// Gives <paramref name="name"/> its declared <paramref name="value"/> in <paramref name="resolved"/>,
-    /// which holds what it is without a declaration. That is also what <c>unset</c> and the revert
-    /// keywords make of it.
+    /// which holds what it is without a declaration. That is also what <c>unset</c> makes of it, and a
+    /// revert keyword with nothing below its declaration.
     /// </summary>
     private static void DeclareCustomProperty(string name, string value, Dictionary<string, string> resolved,
         IReadOnlyDictionary<string, string> parentResolved, Dictionary<string, CustomPropertyRegistration> registrations)

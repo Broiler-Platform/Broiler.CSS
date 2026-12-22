@@ -48,7 +48,8 @@ public sealed partial class CssStyleEngine
         foreach (var (key, value) in SnapshotWhere(computed, static (key, value) =>
             !IsCustomProperty(key) && IsCssWideKeyword(value) && !IsKeyword(value, "inherit")))
         {
-            // `unset` and the revert keywords inherit an inherited property; `initial` never does.
+            // `unset` inherits an inherited property; `initial` never does. A revert keyword is still here
+            // only if nothing is below its declaration (CascadeSlot.RollBack), and is `unset` then.
             var replacement = !IsKeyword(value, "initial") && IsInheritedCssProperty(key) &&
                 parentProps.Value is { } parent && parent.TryGetValue(key, out var inherited)
                 ? inherited

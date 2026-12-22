@@ -1138,11 +1138,8 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
         foreach (var (prop, head) in winners)
         {
             var current = head;
-            while (string.Equals(current.Value, "revert-layer", StringComparison.OrdinalIgnoreCase) &&
-                   current.NextLowerLayer() is { } lower)
-            {
+            while (current.RollBack() is { } lower)
                 current = lower;
-            }
             map[prop] = current.Value;
             if (current.Shorthand is { } shorthand)
                 (pending ??= new(StringComparer.OrdinalIgnoreCase)).Add(prop, shorthand);
@@ -1655,29 +1652,44 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
         }
 
         /// <summary>
-        /// The slot that <c>revert-layer</c> in this one rolls back to: the next one in the cascade that is
-        /// in a lower layer, or null if none is.
+        /// The slot that counts instead of this one if its value is <c>revert</c> or <c>revert-layer</c>: the
+        /// next one in the cascade that is in a lower origin, or in a lower layer. Null if there is none, and
+        /// if the value is anything else.
         /// </summary>
         /// <remarks>
         /// <para>
         /// Which of two layers is the lower one does not depend on importance: it is the one whose normal
         /// declarations lose, for their origin, their context or their layer in it. An important
         /// <c>revert-layer</c> therefore takes back the normal declarations of its layer as well, and
-        /// everything between the two, which is from higher layers. This is what Chromium does.
+        /// everything between the two, which is from higher layers. It is the same with origins and an
+        /// important <c>revert</c>. This is what Chromium does.
         /// </para>
         /// <para>
         /// The style attribute is the exception, as it is above the sheets of its context for important
         /// declarations too. Theirs are between its two levels, but in a lower layer, so an important
-        /// <c>revert-layer</c> in the attribute does not skip them.
+        /// <c>revert-layer</c> in the attribute does not skip them. They are in the same origin, so an
+        /// important <c>revert</c> does.
         /// </para>
         /// </remarks>
-        public CascadeSlot? NextLowerLayer()
+        public CascadeSlot? RollBack()
         {
+            // The value of a pending longhand is not known yet. This one is a part of the shorthand's text.
+            if (NextTier is null || Shorthand is not null)
+                return null;
+
+            var toLowerOrigin = IsKeyword(Value, "revert");
+            if (!toLowerOrigin && !IsKeyword(Value, "revert-layer"))
+                return null;
+
             var slot = NextTier;
-            while (slot is not null && !slot.IsInLowerLayerThan(this))
+            while (slot is not null && !(toLowerOrigin ? slot.IsInLowerOriginThan(this) : slot.IsInLowerLayerThan(this)))
                 slot = slot.NextTier;
             return slot;
         }
+
+        // The contexts of an origin have ranks next to each other.
+        private bool IsInLowerOriginThan(CascadeSlot other) =>
+            NormalRankOf(Rank) / CssTreeContexts.Count < NormalRankOf(other.Rank) / CssTreeContexts.Count;
 
         private bool IsInLowerLayerThan(CascadeSlot other)
         {
