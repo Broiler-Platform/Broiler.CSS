@@ -2475,6 +2475,8 @@ public sealed class CssStyleEngineTests
     [InlineData(".btn { :is(&) { color: red } color: green }")]
     [InlineData(".btn { .y { & { width: 1px } } & { color: red } color: green }")]
     [InlineData("a { &.x { & { color: red } color: green } color: red }")]
+    [InlineData(".btn { & { & { color: red } } color: green }")]
+    [InlineData(".btn { & { & { color: red } color: red } color: green }")]
     [InlineData(".btn { &.x { color: green } color: red }")]
     public void Declarations_After_A_Nested_Rule_Keep_Their_Place(string css) =>
         Assert.Equal("green", EngineWith(css).GetComputedStyle(LinkTitledWithTwoColons()).GetPropertyValue("color"));
