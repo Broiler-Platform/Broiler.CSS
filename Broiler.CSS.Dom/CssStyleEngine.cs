@@ -505,7 +505,6 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
         // the inline declaration block at author origin with inline specificity.
         // 2. Custom properties: inheritance, registered defaults, var().
         var computed = CreateStyleMap(element, pseudoElement, includeInlineStyle);
-        ResolveKnownCustomProperties(computed);
 
         // 3. CSS-wide keywords (initial/unset/revert resolved; inherit preserved here).
         ResolveCssWideKeywordProperties(computed, parentProps);
@@ -785,7 +784,6 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
         // 3. Custom properties: resolve inheritance, registered defaults, and var().
         var computed = CreateStyleMap(element, pseudoElement, includeInlineStyle: true,
             room: backfillInitials ? CssInitialValues.Count : CssInheritedProperties.Count);
-        ResolveKnownCustomProperties(computed);
 
         // 4. CSS-wide keywords (initial / unset / revert; inherit preserved).
         ResolveCssWideKeywordProperties(computed, parentStyle);
@@ -841,7 +839,8 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
 
     /// <summary>
     /// The map a style is computed in: the cascaded declarations of the element (or of its
-    /// pseudo-element), with its resolved custom properties in place of the declared ones.
+    /// pseudo-element), their <c>var()</c> and <c>env()</c> functions substituted, with its resolved
+    /// custom properties in place of the declared ones. An invalid value is empty.
     /// </summary>
     /// <param name="room">How many more properties the caller expects to add.</param>
     private Dictionary<string, string> CreateStyleMap(
@@ -853,15 +852,23 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
         var declared = GetCascadedDeclarationMap(element, pseudoElement, includeInlineStyle);
         var customProperties = GetResolvedCustomProperties(element, pseudoElement, declared);
         var map = new Dictionary<string, string>(declared.Count + customProperties.Count + room, StringComparer.OrdinalIgnoreCase);
+        Func<string, string?> valueOf = name => customProperties.GetValueOrDefault(name);
         foreach (var kv in declared)
         {
+            // A reference to an empty property leaves the space around it, which is no part of a value
+            // at either end.
             if (!IsCustomProperty(kv.Key))
-                map.Add(kv.Key, kv.Value);
+                Add(kv.Key, ResolveKnownCustomProperties(kv.Value, valueOf).Trim());
         }
 
+        // A custom property is there also when it is invalid. The renderer would look for one that is
+        // missing further up the tree.
         foreach (var kv in customProperties)
-            map.Add(kv.Key, kv.Value);
+            Add(kv.Key, kv.Value);
         return map;
+
+        void Add(string name, string value) =>
+            map.Add(name, value == CustomPropertyInvalidMarker ? string.Empty : value);
     }
 
     /// <summary>

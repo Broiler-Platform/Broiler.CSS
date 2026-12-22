@@ -71,6 +71,42 @@ public sealed class CssKernelTests
         Assert.Equal("url(data:image/png;base64,AAAA)", declarations.GetPropertyValue("background-image"));
     }
 
+    // CSS Variables 1 §2: a custom property may be empty, and no other property may.
+    [Theory]
+    [InlineData("--x:;", false)]
+    [InlineData("--x: ;", false)]
+    [InlineData("--x: /* nothing */;", false)]
+    [InlineData("--x:", false)]
+    [InlineData("--x: !important;", true)]
+    public void Parser_Keeps_An_Empty_Custom_Property(string declaration, bool important)
+    {
+        var sheet = new CssParser().ParseStyleSheet($"p {{ width: 1px; {declaration} }}");
+        var declarations = Assert.IsType<CssStyleRule>(Assert.Single(sheet.Rules)).Declarations;
+
+        Assert.Empty(sheet.Diagnostics);
+        Assert.Equal(2, declarations.Declarations.Count);
+
+        // As it is parsed, and as it reads back once it has been written out.
+        foreach (var block in new[] { declarations, new CssParser().ParseDeclarations(CssSerializer.Serialize(declarations)) })
+        {
+            Assert.Equal("", block.GetPropertyValue("--x"));
+            Assert.Equal(important, block.GetLastDeclaration("--x")!.Important);
+        }
+    }
+
+    [Theory]
+    [InlineData("color:;")]
+    [InlineData("color: !important;")]
+    [InlineData("--x;")]
+    [InlineData("--x: !x;")]
+    public void Parser_Drops_Any_Other_Declaration_Without_A_Value(string declaration)
+    {
+        var sheet = new CssParser().ParseStyleSheet($"p {{ width: 1px; {declaration} }}");
+
+        Assert.Single(sheet.Diagnostics);
+        Assert.Equal("width", Assert.Single(Assert.IsType<CssStyleRule>(Assert.Single(sheet.Rules)).Declarations.Declarations).Name);
+    }
+
     [Theory]
     [InlineData("#host > p.item[data-state='active']:first-child", 1, 3, 1)]
     [InlineData(":is(.card, #featured)", 1, 0, 0)]
