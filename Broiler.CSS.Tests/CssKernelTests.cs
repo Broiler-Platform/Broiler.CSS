@@ -363,6 +363,17 @@ public sealed class CssKernelTests
         Assert.Equal([("CSS1004", media.Range), ("CSS1002", style.Range)], CodesAndRanges(sheet));
     }
 
+    [Fact]
+    public void Unclosed_Layer_Block_With_An_Invalid_Name_Ends_Where_The_Text_Does()
+    {
+        const string css = "@layer 1bad { a { order: 12";
+        var sheet = new CssParser().ParseStyleSheet(css);
+
+        Assert.Empty(sheet.Rules);
+        var all = new CssSourceRange(0, css.Length);
+        Assert.Equal([("CSS1004", all), ("CSS1006", all)], CodesAndRanges(sheet));
+    }
+
     private static IEnumerable<(string, CssSourceRange)> CodesAndRanges(CssStyleSheet sheet) =>
         sheet.Diagnostics.Select(static diagnostic => (diagnostic.Code, diagnostic.Range));
 
@@ -488,6 +499,45 @@ public sealed class CssKernelTests
         Assert.Equal("CSS1005", sheet.Diagnostics[0].Code);
         var styleRule = Assert.IsType<CssStyleRule>(Assert.Single(sheet.Rules));
         Assert.Equal("blue", styleRule.Declarations.GetPropertyValue("color"));
+    }
+
+    /// <summary>
+    /// An <c>@layer</c> block takes the name of one layer or none (CSS Cascade 5). With anything else nothing
+    /// of it is left, whatever is in it, and the rest is parsed as if it were not there: an <c>@import</c>
+    /// after it is in time, and the declarations around it in a style rule stay together.
+    /// </summary>
+    [Theory]
+    [InlineData("@layer a, b { @property --x { syntax: \"*\" } @font-face { font-family: F } .x { nonsense } }", "")]
+    [InlineData("@layer 1bad { } @import url(b.css);", "@import url(b.css);")]
+    [InlineData("@layer a . b { } .x { width: 1px }", ".x { width: 1px; }")]
+    [InlineData("@media all { @layer a, { } .x { width: 1px } }", "@media all { .x { width: 1px; } }")]
+    [InlineData(
+        ".x { .y { width: 1px } color: red; @layer a b { @media all { width: 2px } } width: 3px }",
+        ".x { } .x .y { width: 1px; } .x { color: red; width: 3px; }")]
+    public void Parser_Diagnoses_And_Ignores_A_Layer_Block_With_An_Invalid_Name(string css, string expected)
+    {
+        var sheet = new CssParser().ParseStyleSheet(css);
+
+        Assert.Equal(expected, OneLine(sheet));
+        var diagnostic = Assert.Single(sheet.Diagnostics);
+        Assert.Equal("CSS1006", diagnostic.Code);
+        Assert.Equal(CssDiagnosticSeverity.Warning, diagnostic.Severity);
+
+        var without = new CssParser().ParseStyleSheet(css.Remove(diagnostic.Range.Start, diagnostic.Range.Length));
+        Assert.Equal(expected, OneLine(without));
+        Assert.Empty(without.Diagnostics);
+    }
+
+    [Theory]
+    [InlineData("@layer { }")]
+    [InlineData("@layer a.b { }")]
+    [InlineData(@"@layer a\,b { }")]
+    public void Parser_Keeps_A_Layer_Block_With_One_Name_Or_None(string css)
+    {
+        var sheet = new CssParser().ParseStyleSheet(css);
+
+        Assert.Empty(sheet.Diagnostics);
+        Assert.Equal(css, OneLine(sheet));
     }
 
     // The rules as the serializer writes them, on one line.

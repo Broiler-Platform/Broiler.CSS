@@ -886,4 +886,58 @@ public sealed class CssCascadeLayerSortingTests
     {
         public string? LoadStyleSheet(string href, string? referrerUrl = null) => css;
     }
+
+    // ---- 13. Malformed Blocks ----------------------------------------------
+
+    /// <summary>
+    /// A block takes the name of one layer or none. With anything else it is dropped as a whole, as in
+    /// Chromium 159: its rules do not apply, not even in the layer around it, and no layer is declared by it
+    /// or in it. One such block made every style query throw, for every element.
+    /// </summary>
+    [Theory]
+    [InlineData("@layer a, b { #i { order: 1 } }", null)]
+    [InlineData("@layer 1bad { #i { order: 1 } }", null)]
+    [InlineData("@layer b, a { #i { order: 1 } } @layer a { #i { order: 2 } } @layer b { #i { order: 3 } }", "3")]
+    // Chromium takes this name, which CSS Cascade 5 reserves, and the rule outside the layer wins there.
+    [InlineData("@layer initial { #i { order: 1 } } #i { order: 2 }", "2")]
+    [InlineData("@layer a, b { @layer z, y; } @layer y { #i { order: 1 } } @layer z { #i { order: 2 } }", "2")]
+    [InlineData("@layer p { #i { order: 1 } @layer a, b { #i { order: 2 } } }", "1")]
+    [InlineData("@media all { #i { order: 1 } @layer a, b { #i { order: 2 } } }", "1")]
+    [InlineData("#i { order: 1; @layer a, b { order: 2 } }", "1")]
+    public void Malformed_Block_Is_Dropped_As_A_Whole(string css, string? order)
+    {
+        var (_, _, body) = NewDocument();
+        var div = body.OwnerDocument.CreateElement("div");
+        div.Id = "i";
+        body.AppendChild(div);
+
+        Assert.Equal(order, Order(useRuleIndex: true));
+        Assert.Equal(order, Order(useRuleIndex: false));
+
+        string? Order(bool useRuleIndex)
+        {
+            var engine = new CssStyleEngine { UseRuleIndex = useRuleIndex };
+            engine.AddStyleSheet(new CssParser().ParseStyleSheet(css), CssOrigin.Author);
+            return engine.GetCascadedStyle(div).GetValueOrDefault("order");
+        }
+    }
+
+    /// <summary>The parser drops such a block. The cascade skips one in a rule that was not parsed.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Malformed_Block_That_Was_Not_Parsed_Is_Skipped(bool useRuleIndex)
+    {
+        var (_, _, body) = NewDocument();
+        var div = body.OwnerDocument.CreateElement("div");
+        body.AppendChild(div);
+
+        var rules = new CssParser().ParseStyleSheet("div { order: 1 } @layer c { div { order: 2 } }").Rules;
+        var block = new CssAtRule("layer", "a, b", blockText: string.Empty, declarations: null, rules, default);
+        var engine = new CssStyleEngine { UseRuleIndex = useRuleIndex };
+        engine.AddStyleSheet(new CssStyleSheet([block], []), CssOrigin.Author);
+
+        Assert.Empty(engine.GetCascadedStyle(div));
+        Assert.Equal(0, engine.GetLayerOrder().LayerCount);
+    }
 }

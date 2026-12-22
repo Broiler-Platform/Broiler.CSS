@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using Broiler.CSS.Cssom;
 
 namespace Broiler.CSS;
 
@@ -56,6 +57,9 @@ public sealed class CssParser
             if (text[position] == '@')
             {
                 var atRule = ParseAtRule(text, ref position, sourceOffset, parentSelector);
+                if (atRule is null)
+                    continue;
+
                 if (atRule.Name.Equals("import", StringComparison.OrdinalIgnoreCase))
                 {
                     if (!allowImports || atRule.HasBlock)
@@ -163,7 +167,8 @@ public sealed class CssParser
         return rules;
     }
 
-    private CssAtRule ParseAtRule(string text, ref int position, int sourceOffset, string? parentSelector = null)
+    // Parses an at-rule, or skips one that is invalid as a whole and returns null.
+    private CssAtRule? ParseAtRule(string text, ref int position, int sourceOffset, string? parentSelector = null)
     {
         var start = position++;
         var nameStart = position;
@@ -216,6 +221,21 @@ public sealed class CssParser
                 sourceOffset + start,
                 text.Length - start);
             close = ruleEnd = text.Length;
+        }
+
+        // An @layer block takes the name of one layer or none (CSS Cascade 5). With any other prelude it is
+        // invalid, and so is all that is in it: style rules, layers, an @property or an @font-face.
+        if (name is "layer" &&
+            !CssLayerNameMetadata.IsAnonymous(preludeText) && !CssLayerNameMetadata.IsValidLayerName(preludeText))
+        {
+            AddDiagnostic(
+                "CSS1006",
+                "@layer block with an invalid name was ignored.",
+                CssDiagnosticSeverity.Warning,
+                sourceOffset + start,
+                ruleEnd - start);
+            position = ruleEnd;
+            return null;
         }
 
         var blockStart = delimiter.Index + 1;
@@ -373,6 +393,9 @@ public sealed class CssParser
             if (text[position] == '@')
             {
                 var atRule = ParseAtRule(text, ref position, sourceOffset, parentSelector);
+                if (atRule is null)
+                    continue;
+
                 if (atRule.Name.Equals("import", StringComparison.OrdinalIgnoreCase))
                 {
                     AddDiagnostic(

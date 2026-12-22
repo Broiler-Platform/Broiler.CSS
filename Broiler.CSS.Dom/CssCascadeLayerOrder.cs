@@ -206,6 +206,8 @@ public sealed class CssCascadeLayerOrder
                     var layerNode = CssLayerNameMetadata.IsAnonymous(atRule.Prelude)
                         ? GetOrCreateAnonymousNode(atRule, parent)
                         : DeclareLayer(atRule.Prelude, parent);
+                    // The parser drops a block with an invalid name. One in a rule that was not parsed
+                    // declares no layer, and neither does what is in it.
                     if (layerNode is null)
                         continue;
 
