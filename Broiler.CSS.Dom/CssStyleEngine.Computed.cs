@@ -495,9 +495,9 @@ public sealed partial class CssStyleEngine
         double physicalWidth = vertical ? logicalBlockSize : logicalInlineSize;
         double physicalHeight = vertical ? logicalInlineSize : logicalBlockSize;
 
-        if (!HasExplicitPhysicalOrLogicalSize(computed, "width", vertical ? "block-size" : "inline-size") && physicalWidth > 0)
+        if (!HasExplicitSpecifiedSize(computed.GetValueOrDefault("width")) && physicalWidth > 0)
             computed["width"] = FormatPx(physicalWidth);
-        if (!HasExplicitPhysicalOrLogicalSize(computed, "height", vertical ? "inline-size" : "block-size") && physicalHeight > 0)
+        if (!HasExplicitSpecifiedSize(computed.GetValueOrDefault("height")) && physicalHeight > 0)
             computed["height"] = FormatPx(physicalHeight);
     }
 
@@ -590,83 +590,17 @@ public sealed partial class CssStyleEngine
         }
     }
 
-    private static bool HasExplicitPhysicalOrLogicalSize(Dictionary<string, string> computed, string physicalProperty, string logicalProperty) =>
-        HasExplicitSpecifiedSize(computed.GetValueOrDefault(physicalProperty)) ||
-        HasExplicitSpecifiedSize(computed.GetValueOrDefault(logicalProperty));
-
-    /// <summary>
-    /// Leaves one name for a size in <paramref name="map"/> that is declared by two. A <c>width</c> and an
-    /// <c>inline-size</c> are the same property in a horizontal writing mode, and so are three more pairs. The
-    /// physical name gets the value that wins in the <paramref name="cascade"/>, and the logical one goes.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// A logical size alone keeps its name, as the renderer asks for what is declared. The exception is one
-    /// that inherits. It has what <paramref name="parent"/>, the element it inherits from, has on the same
-    /// axis, and by the parent's writing mode that can be its other logical size.
-    /// </para>
-    /// <para>All of this is as in Chromium, where the logical names stand for the physical ones.</para>
-    /// </remarks>
-    private void MergeSizes(
-        Dictionary<string, string> map,
-        CascadedDeclarations cascade,
-        IReadOnlyDictionary<string, string> customProperties,
-        DomElement? parent)
-    {
-        // Which names belong together is up to the writing mode. Few elements need to know.
-        if (cascade.Slots is null && !Inherits("inline-size") && !Inherits("block-size"))
-            return;
-
-        var inlineAxis = InlineAxisIn(map.GetValueOrDefault("writing-mode"));
-        if (inlineAxis == ContainerAxes.None)
-            inlineAxis = InheritedInlineAxis(parent);
-
-        var vertical = inlineAxis == ContainerAxes.Height;
-        Merge("width", vertical ? "block-size" : "inline-size");
-        Merge("height", vertical ? "inline-size" : "block-size");
-
-        bool Inherits(string logical) => IsKeyword(map.GetValueOrDefault(logical), "inherit");
-
-        void Merge(string physical, string logical)
-        {
-            if (!map.ContainsKey(logical) || (!map.ContainsKey(physical) && !Inherits(logical)))
-                return;
-
-            var value = cascade.ValueOf(physical, logical, out var slot)!;
-            map[physical] = slot is null
-                ? ResolveLonghand(physical, value, customProperties)
-                : ResolveSlot(physical, slot, customProperties);
-            map.Remove(logical);
-        }
-    }
-
-    /// <summary>
-    /// Gives each size under both its names. Only one of them has a value by now: see <see cref="MergeSizes"/>.
-    /// </summary>
     private static void ApplyLogicalSizeAliases(Dictionary<string, string> computed)
     {
-        string writingMode = computed.GetValueOrDefault("writing-mode") ?? "horizontal-tb";
-        bool vertical = CssWritingMode.IsVertical(writingMode);
-
+        bool vertical = CssWritingMode.IsVertical(computed.GetValueOrDefault("writing-mode"));
         string width = computed.GetValueOrDefault("width") ?? "auto";
         string height = computed.GetValueOrDefault("height") ?? "auto";
-        string inlineSize = computed.GetValueOrDefault("inline-size") ?? "auto";
-        string blockSize = computed.GetValueOrDefault("block-size") ?? "auto";
-
-        if (!HasExplicitSpecifiedSize(width))
-            width = ResolveLogicalPhysicalFallback(width, vertical ? blockSize : inlineSize);
-
-        if (!HasExplicitSpecifiedSize(height))
-            height = ResolveLogicalPhysicalFallback(height, vertical ? inlineSize : blockSize);
 
         computed["width"] = width;
         computed["height"] = height;
-        computed["block-size"] = HasExplicitSpecifiedSize(blockSize) ? blockSize : (vertical ? width : height);
-        computed["inline-size"] = HasExplicitSpecifiedSize(inlineSize) ? inlineSize : (vertical ? height : width);
+        computed["block-size"] = vertical ? width : height;
+        computed["inline-size"] = vertical ? height : width;
     }
-
-    private static string ResolveLogicalPhysicalFallback(string currentPhysicalValue, string mappedLogicalValue) =>
-        HasExplicitSpecifiedSize(mappedLogicalValue) ? mappedLogicalValue : currentPhysicalValue;
 
     private static bool HasExplicitSpecifiedSize(string? value)
     {

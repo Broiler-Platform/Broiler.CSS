@@ -17,8 +17,8 @@ public sealed partial class CssStyleEngine
     /// </summary>
     /// <remarks>
     /// The engine follows the documents it styles by itself, but only for what it reads there. It keeps
-    /// its results through a change that no rule, no <c>attr()</c> and no form control's size depends on,
-    /// even if an answer of the host does.
+    /// its results through a change that no rule, no <c>attr()</c>, no form control's size and no direction
+    /// depends on, even if an answer of the host does.
     /// </remarks>
     public void InvalidateComputedStyleCaches() => InvalidateAll();
 
@@ -47,10 +47,10 @@ public sealed partial class CssStyleEngine
             Remove(_declaredCascadeCache, elements, static key => key.Element);
             Remove(_cascadedStyleCache, elements, static key => key.Element);
             Remove(_customPropertyCache, elements, static key => key.Element);
-            foreach (var axes in _inheritedInlineAxes.Values)
+            foreach (var flows in _flows.Values)
             {
                 foreach (var element in elements)
-                    axes.Remove(element);
+                    flows.Remove(element);
             }
         }
 
@@ -156,6 +156,7 @@ public sealed partial class CssStyleEngine
             return true;
 
         return IsKeyword(name, "style") ||
+            IsKeyword(name, "dir") ||
             IsReadForFormControlSize(element, name) ||
             _attributesReadByAttr.ContainsKey(name) ||
             // What an element inherits from is up to the slot it is in.
@@ -260,8 +261,8 @@ public sealed partial class CssStyleEngine
             _cascadedStyleCache.Clear();
             _sparseCache.Clear();
             _customPropertyCache.Clear();
-            foreach (var axes in _inheritedInlineAxes.Values)
-                axes.Clear();
+            foreach (var flows in _flows.Values)
+                flows.Clear();
         }
     }
 
