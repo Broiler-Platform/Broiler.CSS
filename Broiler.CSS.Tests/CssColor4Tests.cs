@@ -415,6 +415,39 @@ public sealed class CssColor4Tests
         Assert.Equal(Resolve(absolute), Resolve(relative));
     }
 
+    /// <summary>The other math functions do as well. Tabler darkens a text that is too light with
+    /// <c>min(l, 0.47)</c>, and chooses black or white on a colour with a <c>clamp()</c>. The
+    /// colours are the ones Chromium computes.</summary>
+    [Theory]
+    [InlineData("oklch(from red min(l, 0.47) calc(c * 0.5) h)", "oklch(0.47 0.128852 29.2346)")]
+    [InlineData("oklch(from white MAX(0.3, min(L, 0.6)) c h)", "oklch(0.6 0 0)")]
+    [InlineData("oklch(from white clamp(0.2, (0.669 - l) * 1000, 0.98) 0 0)", "oklch(0.2 0 0)")]
+    [InlineData("oklch(from black clamp(0.2, (0.669 - l) * 1000, 0.98) 0 0)", "oklch(0.98 0 0)")]
+    [InlineData("oklab(from white calc(-1 * min(-0.5, a)) a b)", "oklab(0.5 0 0)")]
+    [InlineData("rgb(from red min(50%, 20%) max(g, b, 51) b / max(alpha / 4, 0.5))", "rgb(51 51 0 / 0.5)")]
+    [InlineData("rgb(from red calc((r - 55) / (1 + 1)) g b)", "rgb(100 0 0 / 1)")]
+    public void AnyMathFunctionTakesTheChannels(string relative, string absolute)
+    {
+        var expected = Resolve(absolute);
+        AssertClose(relative, expected.R, expected.G, expected.B);
+        Assert.Equal(expected.A, Resolve(relative).A, 3);
+    }
+
+    /// <summary>A number and a percentage do not go together in any of them.</summary>
+    [Theory]
+    [InlineData("oklch(from red calc(l - 10%) c h)")]
+    [InlineData("oklch(from red min(l, 30%) c h)")]
+    [InlineData("oklch(from red calc(-l) c h)")]
+    [InlineData("oklch(from red min() c h)")]
+    [InlineData("oklch(from red clamp(l, 0.2) c h)")]
+    [InlineData("oklch(from red calc(l * 2px) c h)")]
+    [InlineData("oklch(from red (l) c h)")]
+    [InlineData("oklch(from red calc(l c h)")]
+    public void AnInvalidCalculationMakesNoColor(string relative)
+    {
+        Assert.False(CssColor4.TryParse(relative, out _));
+    }
+
     /// <summary>A hue is a number or an angle and has no percentage range, so a browser rejects one
     /// there, and the absolute notation here declines it too.</summary>
     [Theory]

@@ -500,7 +500,7 @@ public sealed partial class CssStyleEngine
                     inSizeSection = false;
                 }
 
-                if (lower.StartsWith("url(") || IsGradientFunction(lower))
+                if (IsImageFunction(lower))
                 {
                     image ??= token;
                     continue;
@@ -666,7 +666,19 @@ public sealed partial class CssStyleEngine
         return (CssSyntax.TrimPreservingEscapes(name), type);
     }
 
-    private static bool IsGradientFunction(string lowerToken) =>
+    /// <summary>Whether <paramref name="lowerToken"/> is a url, a gradient, or a <c>light-dark()</c> of two images.</summary>
+    private static bool IsImageFunction(string lowerToken)
+    {
+        // The two arguments of light-dark() are of the same kind, and none is an image there.
+        var first = lowerToken.AsSpan();
+        while (first.StartsWith("light-dark("))
+            first = first["light-dark(".Length..].TrimStart();
+
+        return first.StartsWith("url(") || IsGradientFunction(first) ||
+            (first.Length < lowerToken.Length && first.StartsWith("none"));
+    }
+
+    private static bool IsGradientFunction(ReadOnlySpan<char> lowerToken) =>
         lowerToken.StartsWith("linear-gradient(") ||
         lowerToken.StartsWith("radial-gradient(") ||
         lowerToken.StartsWith("conic-gradient(") ||

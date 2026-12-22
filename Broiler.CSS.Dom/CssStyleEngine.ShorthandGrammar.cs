@@ -142,8 +142,8 @@ public sealed partial class CssStyleEngine
         var open = part.IndexOf('(');
         if (open >= 0)
         {
-            return ColorFunctions.Contains(part[..open]) ? PartKind.Color
-                : part.StartsWith("url(", StringComparison.Ordinal) || IsGradientFunction(part) ? PartKind.Image
+            return IsImageFunction(part) ? PartKind.Image
+                : ColorFunctions.Contains(part[..open]) ? PartKind.Color
                 : PartKind.Unknown;
         }
 
