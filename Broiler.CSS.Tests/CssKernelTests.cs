@@ -632,14 +632,19 @@ public sealed class CssKernelTests
         Assert.Equal(declaration, css.Substring(diagnostic.Range.Start, diagnostic.Range.Length));
     }
 
-    // The text of a style attribute may end in a block, which then holds a `!important` too.
+    // A style attribute or a sheet may end in a block, which then holds a `!important` too.
     [Fact]
-    public void A_Block_Left_Open_Holds_The_Rest_Of_A_Style_Attribute()
+    public void A_Block_Left_Open_Holds_The_Rest_Of_The_Text()
     {
-        var declaration = Assert.Single(new CssParser().ParseDeclarations("--x: { a: b; c: d !important").Declarations);
+        const string text = "--x: { a: b; c: d !important";
+        var rule = Assert.IsType<CssStyleRule>(Assert.Single(new CssParser().ParseStyleSheet(".b { " + text).Rules));
 
-        Assert.Equal("{ a: b; c: d !important", declaration.Value.Text);
-        Assert.False(declaration.Important);
+        foreach (var block in new[] { new CssParser().ParseDeclarations(text), rule.Declarations })
+        {
+            var declaration = Assert.Single(block.Declarations);
+            Assert.Equal("{ a: b; c: d !important", declaration.Value.Text);
+            Assert.False(declaration.Important);
+        }
     }
 
     // Anything else before a block is a selector: that of a nested rule, or one that matches nothing. `--x` alone
