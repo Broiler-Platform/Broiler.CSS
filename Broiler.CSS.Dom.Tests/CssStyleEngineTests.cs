@@ -1398,6 +1398,29 @@ public sealed class CssStyleEngineTests
         Assert.Equal("green", engine.GetComputedStyle(link).GetPropertyValue("color"));
     }
 
+    // HTML's comment marks are passed over between the rules of a sheet, where old pages have them. Anywhere else
+    // they make the rule they are in invalid.
+    [Theory]
+    [InlineData("<!-- a { opacity: 0 } -->", true)]
+    [InlineData("p { opacity: 1 } --> a { opacity: 0 }", true)]
+    [InlineData("<!-- @media screen { a { opacity: 0 } } -->", true)]
+    [InlineData("@media screen { <!-- a { opacity: 0 } }", false)]
+    [InlineData("@media screen { p { opacity: 1 } --> a { opacity: 0 } }", false)]
+    [InlineData("body { <!-- a { opacity: 0 } }", false)]
+    [InlineData("body <!-- a { opacity: 0 }", false)]
+    // No marks
+    [InlineData("---> a { opacity: 0 }", false)]
+    [InlineData("<!- a { opacity: 0 }", false)]
+    [InlineData("\\--> a { opacity: 0 }", false)]
+    public void A_Comment_Mark_Of_Html_Is_Skipped_Between_Rules_Only(string css, bool applies)
+    {
+        var (_, _, body) = NewDocument();
+        var link = body.OwnerDocument.CreateElement("a");
+        body.AppendChild(link);
+
+        Assert.Equal(applies, EngineWith(css).GetComputedStyle(link).GetPropertyValue("opacity") == "0");
+    }
+
     // A block without a selector is invalid with all that is in it. The rules nested in it were for the whole page.
     [Theory]
     [InlineData("{ a { opacity: 0 } }")]

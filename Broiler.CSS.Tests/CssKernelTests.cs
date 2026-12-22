@@ -870,6 +870,34 @@ public sealed class CssKernelTests
         Assert.Empty(nested.Diagnostics);
     }
 
+    /// <summary>
+    /// Old pages have <c>&lt;!--</c> and <c>--&gt;</c> around the content of a <c>&lt;style&gt;</c>, to hide it from
+    /// browsers that did not know the element. Between the rules of a sheet they are passed over (CSS Syntax 3,
+    /// "consume a stylesheet's contents"). They were taken for the start of a selector, and the rule was lost.
+    /// </summary>
+    [Theory]
+    [InlineData("<!-- a { top: 1px } p { top: 2px } -->", "a { top: 1px; } p { top: 2px; }")]
+    [InlineData("<!--a{top:1px}-->p{top:2px}<!--", "a { top: 1px; } p { top: 2px; }")]
+    [InlineData("<!--\r\n\ta { top: 1px }\r\n-->\r\n", "a { top: 1px; }")]
+    [InlineData("<!----> --> <!-- /* c */ --> /* <!-- */ a { top: 1px }", "a { top: 1px; }")]
+    [InlineData("<!-- @import url(a.css); --> @import url(b.css); a { top: 1px }", "@import url(a.css); @import url(b.css); a { top: 1px; }")]
+    [InlineData("<!-- @media all { a { top: 1px } } -->", "@media all { a { top: 1px; } }")]
+    [InlineData("<!-- @layer a; --> @layer b;", "@layer a; @layer b;")]
+    [InlineData("<!-- -->", "")]
+    public void A_Comment_Mark_Of_Html_Between_The_Rules_Of_A_Sheet_Is_Skipped(string css, string expected)
+    {
+        var sheet = new CssParser().ParseStyleSheet(css);
+
+        Assert.Empty(sheet.Diagnostics);
+        Assert.Equal(expected, OneLine(sheet));
+        // No mark is a part of a rule's source.
+        Assert.All(sheet.Rules, rule =>
+        {
+            var range = rule is CssStyleRule style ? style.Range : ((CssAtRule)rule).Range;
+            Assert.Matches("^[@ap]", css[range.Start..]);
+        });
+    }
+
     /// <summary>An <c>@import</c> has to come before the other rules, but only before the valid ones.</summary>
     [Theory]
     [InlineData("{ a { width: 1px } }")]

@@ -69,6 +69,11 @@ public sealed class CssParser
             if (position >= text.Length)
                 break;
 
+            // Between the rules of a sheet, but not of a block, HTML's comment marks are passed over
+            // (CSS Syntax 3, "consume a stylesheet's contents").
+            if (isTopLevel && TrySkipCommentMark(text, ref position))
+                continue;
+
             var ruleStart = position;
             if (text[position] == '@')
             {
@@ -1003,6 +1008,16 @@ public sealed class CssParser
             }
             break;
         }
+    }
+
+    // Skips a `<!--` or a `-->`. Old pages have them around the content of a <style>, to hide it from browsers
+    // that did not know the element.
+    private static bool TrySkipCommentMark(string text, ref int position)
+    {
+        var rest = text.AsSpan(position);
+        var length = rest.StartsWith("<!--") ? 4 : rest.StartsWith("-->") ? 3 : 0;
+        position += length;
+        return length > 0;
     }
 
     // For a rule that is dropped because a closer in its prelude closes nothing.
