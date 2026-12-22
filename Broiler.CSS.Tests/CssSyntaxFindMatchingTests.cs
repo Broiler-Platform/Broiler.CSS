@@ -14,6 +14,9 @@ public sealed class CssSyntaxFindMatchingTests
     [InlineData("[title=\"a)b\"]", 0, '[', ']', 12)]
     [InlineData("(/* ) */)", 0, '(', ')', 8)]
     [InlineData("(a\\)b)", 0, '(', ')', 5)]
+    // An unquoted url has no comments: this `/*` is part of the address.
+    [InlineData("(url(a/*b) c)", 0, '(', ')', 12)]
+    [InlineData("url( a/*b )", 3, '(', ')', 10)]
     public void Finds_The_Matching_Close_Past_Nesting_Strings_Comments_And_Escapes(
         string text,
         int openingIndex,
