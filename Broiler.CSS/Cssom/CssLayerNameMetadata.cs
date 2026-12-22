@@ -10,6 +10,8 @@ namespace Broiler.CSS.Cssom;
 /// </summary>
 public static class CssLayerNameMetadata
 {
+    // The CSS-wide keywords. `default` is not one of them: only a <custom-ident> excludes it, and the name of
+    // a layer is made of <ident>s.
     private static readonly HashSet<string> ReservedKeywords = new(StringComparer.OrdinalIgnoreCase)
     {
         "initial",
@@ -17,7 +19,6 @@ public static class CssLayerNameMetadata
         "unset",
         "revert",
         "revert-layer",
-        "default",
     };
 
     /// <summary>
@@ -29,7 +30,7 @@ public static class CssLayerNameMetadata
     /// Checks whether <paramref name="name"/> is a valid CSS Cascade 5 &lt;layer-name&gt;.
     /// A layer name consists of one or more CSS identifiers separated by dots ('.'),
     /// with no whitespace around the dots. None of the identifier segments may be a
-    /// CSS-wide keyword or 'default'.
+    /// CSS-wide keyword.
     /// </summary>
     public static bool IsValidLayerName(string? name)
     {
@@ -42,7 +43,7 @@ public static class CssLayerNameMetadata
 
     /// <summary>
     /// Checks whether <paramref name="ident"/> is a valid single layer-name identifier segment.
-    /// It must be a valid CSS identifier and not a CSS-wide keyword or 'default'.
+    /// It must be a valid CSS identifier and not a CSS-wide keyword.
     /// </summary>
     public static bool IsValidSegment(string? ident)
     {
@@ -83,8 +84,8 @@ public static class CssLayerNameMetadata
     /// </summary>
     /// <remarks>
     /// One malformed name, or none between two commas, makes the whole statement invalid. A reserved one is
-    /// only left out: Chromium 159 takes the CSS-wide keywords and <c>default</c> for names here, so the
-    /// others in the statement have their place there.
+    /// only left out: Chromium 159 takes the CSS-wide keywords for names here, so the others in the statement
+    /// have their place there.
     /// </remarks>
     public static string[] ParseStatementLayerNames(string? prelude)
     {

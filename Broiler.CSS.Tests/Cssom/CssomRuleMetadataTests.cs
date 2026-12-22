@@ -189,6 +189,9 @@ public sealed class CssomRuleMetadataTests
     [InlineData("--theme", true)]
     [InlineData("_private", true)]
     [InlineData("\\31 st", true)]
+    // The name of a layer is made of <ident>s. Only a <custom-ident> excludes `default`.
+    [InlineData("default", true)]
+    [InlineData("default.reset", true)]
     [InlineData("", false)]
     [InlineData("   ", false)]
     [InlineData(null, false)]
@@ -204,9 +207,7 @@ public sealed class CssomRuleMetadataTests
     [InlineData("unset", false)]
     [InlineData("revert", false)]
     [InlineData("revert-layer", false)]
-    [InlineData("default", false)]
     [InlineData("base.initial", false)]
-    [InlineData("default.reset", false)]
     public void CssLayerNameMetadata_Validates_Layer_Names(string? name, bool expectedValid)
     {
         Assert.Equal(expectedValid, CssLayerNameMetadata.IsValidLayerName(name));
@@ -218,9 +219,9 @@ public sealed class CssomRuleMetadataTests
     [InlineData("--theme", true)]
     [InlineData("_foo", true)]
     [InlineData("\\31 st", true)]
+    [InlineData("default", true)]
     [InlineData("base.reset", false)]
     [InlineData("initial", false)]
-    [InlineData("default", false)]
     [InlineData("1bad", false)]
     [InlineData("", false)]
     [InlineData(null, false)]
@@ -290,6 +291,8 @@ public sealed class CssomRuleMetadataTests
         var withComment = CssLayerNameMetadata.ParseStatementLayerNames("reset, /* comment */ base, theme;");
         Assert.Equal(["reset", "base", "theme"], withComment);
 
+        Assert.Equal(["reset", "default", "theme"], CssLayerNameMetadata.ParseStatementLayerNames("reset, default, theme;"));
+
         // An escaped quote is part of a name and does not keep the comment after it.
         Assert.Equal(["a\\\"", "b"], CssLayerNameMetadata.ParseStatementLayerNames("a\\\"/* c */, b"));
 
@@ -317,7 +320,7 @@ public sealed class CssomRuleMetadataTests
 
     // A reserved name is well-formed, and Chromium 159 takes it for a layer. Only the name itself is left out.
     [Theory]
-    [InlineData("reset, default, theme;", "reset", "theme")]
+    [InlineData("reset, initial, theme;", "reset", "theme")]
     [InlineData("reset, base.REVERT-LAYER, theme;", "reset", "theme")]
     [InlineData(@"\69nitial, theme;", "theme")]
     [InlineData("unset;")]

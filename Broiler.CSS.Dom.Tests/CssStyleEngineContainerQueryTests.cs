@@ -682,6 +682,7 @@ public sealed class CssStyleEngineContainerQueryTests
     [InlineData(@"(min-width: 50px) and\  (min-width: 50px)")]
     [InlineData("not\\\n(min-width: 500px)")]
     [InlineData("main\\\n(min-width: 50px)")]
+    [InlineData("main\\\n")]
     public void Condition_Outside_The_Grammar_Drops_The_Whole_List(string condition)
     {
         Assert.False(Applies(condition, NamedContainer));
@@ -941,7 +942,7 @@ public sealed class CssStyleEngineContainerQueryTests
     [InlineData(@"my\ card (min-width: 50px)", "my card", false)]
     [InlineData(@"\(card\) (min-width: 50px)", @"\28 card\29", true)]
     [InlineData(@"my\,card (min-width: 50px)", @"my\2c card", true)]
-    // An escaped space at the end, also of a prelude or a value, where the parser trims it.
+    // An escaped space at the end, also of the prelude, or of the value, where the parser trims it.
     [InlineData(@"main\  (min-width: 50px)", @"main\ ", true)]
     [InlineData(@"main\ ", @"side main\20", true)]
     [InlineData(@"main\ ", "main", false)]
