@@ -1183,6 +1183,37 @@ public sealed class CssStyleEngineTests
         Assert.NotEqual("\"hi\"", engine.GetComputedStyle(div).GetPropertyValue("content"));
     }
 
+    // A `/*` in a string or in an unquoted url(…) is no comment. It was taken for one: `"/* x */"` came out
+    // as `""`, `"a/*b"` as `"a`, and the url without quotes lost its end and the rest of the sheet with it.
+    [Theory]
+    [InlineData("content", "\"/* x */\"")]
+    [InlineData("content", "\"a/*b\"")]
+    [InlineData("content", "'a' /* c */ '/*'", "'a'  '/*'")]
+    [InlineData("background-image", "url(\"http://x.test/a/*b*/c.png\")")]
+    [InlineData("background-image", "url(http://x.test/a/*b.png)")]
+    [InlineData("background-image", "url(http://x.test/a/*b.png), /* c */url(c/*d.png)", "url(http://x.test/a/*b.png), url(c/*d.png)")]
+    [InlineData("background", "/* c */url(http://x.test/a/*b.png) no-repeat", "url(http://x.test/a/*b.png) no-repeat")]
+    public void A_Comment_Mark_In_A_String_Or_A_Url_Is_Part_Of_The_Value(string property, string value, string? expected = null)
+    {
+        var (_, _, body) = NewDocument();
+        var link = body.OwnerDocument.CreateElement("a");
+        var paragraph = body.OwnerDocument.CreateElement("p");
+        body.AppendChild(link);
+        body.AppendChild(paragraph);
+
+        var engine = EngineWith($"a::before {{ {property}: {value}; color: green; }} p {{ color: green; }}");
+        var before = engine.GetComputedStyle(link, pseudoElement: "::before");
+
+        Assert.Equal(expected ?? value, before.GetPropertyValue(property));
+        Assert.Equal("green", before.GetPropertyValue("color"));
+        Assert.Equal("green", engine.GetComputedStyle(paragraph).GetPropertyValue("color"));
+
+        // The same in a style attribute, whose declarations are split another way.
+        link.SetAttribute("style", $"{property}: {value}; color: green");
+        Assert.Equal(expected ?? value, new CssStyleEngine().GetComputedStyle(link).GetPropertyValue(property));
+        Assert.Equal("green", new CssStyleEngine().GetComputedStyle(link).GetPropertyValue("color"));
+    }
+
     [Fact]
     public void Relative_Font_Weight_Resolves_Against_Inherited_Weight()
     {
@@ -2298,11 +2329,16 @@ public sealed class CssStyleEngineTests
     // `&` stands for what the parent matches, not for its text. As text, the `& + &` of a rule for `.nav .item`
     // looked for a .nav beside an .item, the `.x&` of one for li for a class "xli", and `&-primary` found the class
     // that Sass would have made of it. A selector that starts with a combinator lost the `&` that it implies.
+    // Inside `:not()` the text is right, and an `:is()` around an invalid parent would match every element there.
     [Theory]
     [InlineData(".nav .item { & + & { color: red; } }", "two three")]
     [InlineData(".nav { .item { & ~ & { color: red; } } }", "two three")]
     [InlineData(".nav .item { @media all { & + & { color: red; } } }", "two three")]
     [InlineData(".nav .item { .dark & { color: red; } }", "one two three")]
+    [InlineData(".nav .item { .nav & { color: red; } }", "one two three")]
+    [InlineData(".item { body & { body & { color: red; } } }", "one two three")]
+    [InlineData(".nav .x { li:not(&) { color: red; } }", "two three")]
+    [InlineData(".nav :bogus { li:not(&) { color: red; } }", "")]
     [InlineData(".nav .item { ul:has(> &) { color: red; } }", "list")]
     [InlineData(".nav .item { .x& { color: red; } }", "one")]
     [InlineData("li { .x& { color: red; } }", "one")]
@@ -2430,6 +2466,17 @@ public sealed class CssStyleEngineTests
     [InlineData(".btn { @media all { color: red } color: red; @media all { color: green } }")]
     [InlineData(".btn { @media all { color: red } } .btn { color: green }")]
     public void Declarations_In_A_Nested_Group_Keep_Their_Place(string css) =>
+        Assert.Equal("green", EngineWith(css).GetComputedStyle(LinkTitledWithTwoColons()).GetPropertyValue("color"));
+
+    // So do declarations after a nested style rule. They used to be moved in front of it, and lost to it.
+    [Theory]
+    [InlineData(".btn { & { color: red } color: green }")]
+    [InlineData(".btn { color: red; & { color: red } color: green }")]
+    [InlineData(".btn { :is(&) { color: red } color: green }")]
+    [InlineData(".btn { .y { & { width: 1px } } & { color: red } color: green }")]
+    [InlineData("a { &.x { & { color: red } color: green } color: red }")]
+    [InlineData(".btn { &.x { color: green } color: red }")]
+    public void Declarations_After_A_Nested_Rule_Keep_Their_Place(string css) =>
         Assert.Equal("green", EngineWith(css).GetComputedStyle(LinkTitledWithTwoColons()).GetPropertyValue("color"));
 
     // They weigh what the parent's selector does, in a list the one that matches. `&` would weigh what #nope does.
@@ -2593,6 +2640,12 @@ public sealed class CssStyleEngineTests
     [InlineData("not ()", true)]
     [InlineData("() or (color: green)", true)]
     [InlineData("(--custom: whatever)", true)]
+    // An escaped bracket or quote is part of a name.
+    [InlineData(@"selector(.a\[)", true)]
+    [InlineData(@"selector(.\))", true)]
+    [InlineData(@"selector(.a\""b)", true)]
+    [InlineData(@"selector(.w-\[10px\])", true)]
+    [InlineData(@"(--custom: \})", true)]
     // Malformed conditions (invalid → rules must not apply).
     [InlineData("color: green", false)]      // declaration missing its parentheses
     [InlineData("", false)]
@@ -2606,6 +2659,10 @@ public sealed class CssStyleEngineTests
     [InlineData("[margin: 0]", false)]                     // brackets are not a supports-in-parens
     [InlineData("(color: green", false)]                   // unclosed group
     [InlineData("(a [b)", false)]                          // unmatched bracket inside general-enclosed
+    [InlineData(@"selector(.a\)", false)]                  // the only closing parenthesis is escaped
+    [InlineData(@"selector(.a\\[)", false)]                // the backslash is escaped, and not the bracket
+    [InlineData("selector(.a\\\n[)", false)]               // nor is it here, after a newline
+    [InlineData(@"selector(.a) \", false)]
     public void IsValidSupportsCondition_Matches_Grammar(string condition, bool expected)
     {
         Assert.Equal(expected, CssStyleEngine.IsValidSupportsCondition(condition));
@@ -2678,6 +2735,17 @@ public sealed class CssStyleEngineTests
     [InlineData("not(unknown: unknown)", false)]                           // 038 not( is a function
     [InlineData("(color: green) or(color: blue)", false)]                  // 039 or( is a function
     [InlineData("not ()", true)]                                           // 040 not(empty)
+    [InlineData("(container: main / inline-size)", true)]                  // a shorthand with a grammar
+    [InlineData("(container: main / foo)", false)]
+    [InlineData(@"selector(.a\[)", true)]                                  // escapes, as Chromium answers
+    [InlineData(@"selector(.\))", true)]
+    [InlineData(@"selector(.a\""b)", true)]
+    [InlineData(@"selector(.a\[) and (color: green)", true)]
+    [InlineData(@"not selector(.a\[)", false)]
+    [InlineData(@"(selector(.a\[))", true)]
+    [InlineData(@"selector(.a\\[)", false)]
+    [InlineData(@"selector(.a\)", false)]
+    [InlineData("(content: \"/*\")", true)]
     public void Supports_Rule_Applies_Only_When_Condition_Evaluates_True(string condition, bool shouldApply)
     {
         var (_, html, _) = NewDocument();
