@@ -1,5 +1,4 @@
 using System;
-using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
@@ -239,8 +238,7 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
     // against every element, and reading one again for each -- its pseudo-classes, its attribute
     // selectors through a regular expression, the element's classes into a set -- was most of what
     // matching cost. Bounded like the selector splits.
-    private static readonly ConcurrentDictionary<string, ParsedCompound> CompoundCache = new(StringComparer.Ordinal);
-    private const int CompoundCacheLimit = 8192;
+    private static readonly BoundedCache<string, ParsedCompound> CompoundCache = new(limit: 8192);
 
     private static ParsedCompound ParseCompound(string source)
     {
@@ -248,9 +246,7 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
             return cached;
 
         var parsed = ParseCompoundUncached(source);
-        if (CompoundCache.Count >= CompoundCacheLimit)
-            CompoundCache.Clear();
-        CompoundCache.TryAdd(source, parsed);
+        CompoundCache.Add(source, parsed);
         return parsed;
     }
 
@@ -1312,8 +1308,7 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
     // per element: splitting each one again was a fifth of every restyle on html5test.com. The cascade
     // keeps those of its rules (ParsedSelector), so this is for the arguments in them and for everyone who
     // asks by text. Bounded so that a page generating selectors cannot grow it for ever.
-    private static readonly ConcurrentDictionary<string, SelectorPart[]> SplitCache = new(StringComparer.Ordinal);
-    private const int SplitCacheLimit = 8192;
+    private static readonly BoundedCache<string, SelectorPart[]> SplitCache = new(limit: 8192);
 
     private static SelectorPart[] SplitParts(string selector)
     {
@@ -1321,9 +1316,7 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
             return cached;
 
         var parts = SplitPartsUncached(selector).ToArray();
-        if (SplitCache.Count >= SplitCacheLimit)
-            SplitCache.Clear();
-        SplitCache.TryAdd(selector, parts);
+        SplitCache.Add(selector, parts);
         return parts;
     }
 

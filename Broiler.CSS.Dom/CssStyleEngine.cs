@@ -1960,8 +1960,7 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
     // What a declaration expands to depends on the declaration alone. The rule index keeps it for the rules of
     // the sheets (CssCascadeRuleIndex.DeclarationsAt). This is for inline styles, and for shorthands whose var()
     // is substituted, which many elements have alike. Bounded like the matcher's selector splits.
-    private static readonly ConcurrentDictionary<(string Property, string Value), Longhand[]> LonghandCache = new();
-    private const int LonghandCacheLimit = 8192;
+    private static readonly BoundedCache<(string Property, string Value), Longhand[]> LonghandCache = new(limit: 8192);
 
     /// <summary>What a declaration of a shorthand gives one of its longhands.</summary>
     /// <param name="Value">Its part of the shorthand's text. While it is pending, that can be empty.</param>
@@ -2000,9 +1999,7 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
             longhands = [];
         }
 
-        if (LonghandCache.Count >= LonghandCacheLimit)
-            LonghandCache.Clear();
-        LonghandCache.TryAdd((property, value), longhands);
+        LonghandCache.Add((property, value), longhands);
         return longhands;
     }
 
