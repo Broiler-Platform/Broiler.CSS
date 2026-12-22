@@ -108,6 +108,7 @@ public static class CssUserAgentDefaults
             ["select"] = "inline-block",
             ["iframe"] = "inline-block",
             ["object"] = "inline-block",
+            ["slot"] = "contents",
             ["head"] = "none",
             ["style"] = "none",
             ["title"] = "none",
