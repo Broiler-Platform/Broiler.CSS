@@ -689,7 +689,14 @@ public sealed partial class CssStyleEngine
 
     // Canonical initial-value and inherited-property tables live in the shared
     // CssComputedDefaults so the engine and bridge/layout consumers cannot drift.
-    private static readonly IReadOnlyDictionary<string, string> CssInitialValues = CssComputedDefaults.InitialValues;
+    // The colors of the borders are the keyword here that they are initially, as an element inherits that and no
+    // color. The shared table has what it comes to for a text with its initial color.
+    private static readonly Dictionary<string, string> CssInitialValues = CssComputedDefaults.InitialValues.ToDictionary(
+        static entry => entry.Key,
+        static entry => entry.Key.StartsWith("border-", StringComparison.Ordinal) && entry.Key.EndsWith("-color", StringComparison.Ordinal)
+            ? "currentcolor"
+            : entry.Value,
+        StringComparer.OrdinalIgnoreCase);
 
     private static readonly IReadOnlySet<string> CssInheritedProperties = CssComputedDefaults.InheritedProperties;
 

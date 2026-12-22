@@ -33,7 +33,7 @@ public sealed class CssStyleEngineShorthandTests
     [InlineData("border-block-end: 1px solid red",
         "border-block-end-width: 1px; border-block-end-style: solid; border-block-end-color: red")]
     [InlineData("border-inline-start: solid",
-        "border-inline-start-width: medium; border-inline-start-style: solid; border-inline-start-color: rgb(0, 0, 0)")]
+        "border-inline-start-width: medium; border-inline-start-style: solid; border-inline-start-color: currentcolor")]
     [InlineData("border-inline: 1px solid red",
         "border-inline-start-width: 1px; border-inline-start-style: solid; border-inline-start-color: red; " +
         "border-inline-end-width: 1px; border-inline-end-style: solid; border-inline-end-color: red")]
@@ -41,12 +41,12 @@ public sealed class CssStyleEngineShorthandTests
         "border-block-start-width: 1px; border-block-start-style: solid; border-block-start-color: red; " +
         "border-block-end-width: 1px; border-block-end-style: solid; border-block-end-color: red")]
     // Border sets all its longhands: what the value omits is initial, and a border not drawn has no width.
-    [InlineData("border-left: solid", "border-left-width: medium; border-left-style: solid; border-left-color: rgb(0, 0, 0)")]
+    [InlineData("border-left: solid", "border-left-width: medium; border-left-style: solid; border-left-color: currentcolor")]
     [InlineData("border-left: calc(min(1px, 2px)) solid red",
         "border-left-width: calc(min(1px, 2px)); border-left-style: solid; border-left-color: red")]
-    [InlineData("border-left: 2px", "border-left-width: 2px; border-left-style: none; border-left-color: rgb(0, 0, 0)")]
+    [InlineData("border-left: 2px", "border-left-width: 2px; border-left-style: none; border-left-color: currentcolor")]
     [InlineData("border-left: red", "border-left-width: 0px; border-left-style: none; border-left-color: red")]
-    [InlineData("border-left: ", "border-left-width: 0px; border-left-style: none; border-left-color: rgb(0, 0, 0)")]
+    [InlineData("border-left: ", "border-left-width: 0px; border-left-style: none; border-left-color: currentcolor")]
     // A line height can be a number, also a calculated one.
     [InlineData("font: 16px/calc(1.25 / .5) serif",
         "font-style: normal; font-variant: normal; font-weight: normal; font-size: 16px; line-height: calc(1.25 / .5); font-family: serif")]

@@ -95,6 +95,10 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
     // own cascade, finalized. Every descendant's map starts from it, so without the memo each element's
     // styles rebuilt the maps of all its ancestors. Same lifecycle and generation guard as the others.
     private readonly ConcurrentDictionary<(DomElement Element, RenderMode Mode), IReadOnlyDictionary<string, string>> _customPropertyCache = new();
+    // The color of the text of the elements that one inside them has asked for (DeclaredTextColor). Without
+    // the memo each would look for it up to the nearest ancestor that declares one. Same lifecycle and
+    // generation guard as the others.
+    private readonly ConcurrentDictionary<(DomElement Element, RenderMode Mode), string?> _textColorCache = new();
     // The flow that elements pass down to their children (FlowOf), by render mode. Most documents declare
     // none, and without the memo each element with a flow-relative property and each size container would
     // mean a walk up to the root. Same lifecycle and generation guard as the others, but not sharded, and
@@ -358,7 +362,10 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
     /// from the parent's <em>sparse</em> projection (a nowhere-declared inherited property stays
     /// absent) rather than the parent's full computed style. This is the "specified + sparse
     /// inheritance" view the HtmlBridge's layout/anchor consumers depend on; the default
-    /// (<c>false</c>) keeps the full-inheritance behaviour.</param>
+    /// (<c>false</c>) keeps the full-inheritance behaviour. Where <c>pointer-events</c> is absent, the
+    /// hit test of HtmlBridge looks for the inherited value by itself, so it is there only where that is
+    /// certain: not for an <c>inherit</c> or an <c>unset</c> with nothing declared further up, and not
+    /// on an SVG element that does not declare it, where an attribute can set it.</param>
     /// </remarks>
     public IReadOnlyDictionary<string, string> GetSparseComputedStyle(
         DomElement element,
@@ -378,14 +385,25 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
         // also every descendant's inheritance source, so the caller gets a copy: handing out the
         // cached instance let a caller that owns its result, as documented, edit later answers.
         if (sparseInheritance && pseudoElement is null)
-            return new Dictionary<string, string>(GetSparseComputedStyleInternal(element, []), StringComparer.OrdinalIgnoreCase);
+            return ResolveColors(new(GetSparseComputedStyleInternal(element, []), StringComparer.OrdinalIgnoreCase));
 
-        return ComputeStyle(
+        return ResolveColors(ComputeStyle(
             element,
             NormalizePseudoElement(pseudoElement),
             [],
             backfillInitials: false,
-            sparseInheritance: sparseInheritance);
+            sparseInheritance: sparseInheritance));
+    }
+
+    /// <summary>
+    /// Gives each color in <paramref name="style"/> that is <c>currentcolor</c> the value that it reads as in a
+    /// <see cref="CssComputedStyle"/>.
+    /// </summary>
+    private static Dictionary<string, string> ResolveColors(Dictionary<string, string> style)
+    {
+        foreach (var (property, value) in SnapshotWhere(style, static (_, value) => IsKeyword(value, "currentcolor")))
+            style[property] = CssComputedStyle.Resolve(style, property, value);
+        return style;
     }
 
     /// <summary>
@@ -444,6 +462,11 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
     /// A flow-relative longhand and the physical one that it stands for on this element are one property, and
     /// what wins in the cascade is there by the physical name. Only in vertical text a size that is declared by
     /// its flow-relative name alone keeps that, by which the renderer knows the axis.
+    /// </para>
+    /// <para>
+    /// A border that is declared without a color is <c>currentcolor</c>, and so can a background be. The renderer
+    /// does not know that keyword in these two, so they have the color of the text here. Where no declaration has
+    /// one the keyword stays: the color can come from an attribute, which is not in the cascade.
     /// </para>
     /// </remarks>
     public IReadOnlyDictionary<string, string> GetCascadedStyle(
@@ -622,6 +645,7 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
 
         // 7. Last, as what a size inherits is that of the same physical name.
         NameForRenderer(computed, GetCascadedDeclarationMap(element, pseudoElement, includeInlineStyle).Logical);
+        ResolveCurrentColorForRenderer(computed, element, pseudoElement);
 
         return computed;
     }
@@ -898,6 +922,8 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
 
         // 5. CSS-wide keywords (initial / unset / revert; inherit preserved), and attr() length
         // substitution.
+        if (sparseInheritance)
+            ResolveInheritedPointerEvents(computed, parentProps);
         ResolveCssWideKeywordProperties(computed, parentStyle, forRenderer: false);
         ResolveLengthAttrFunctions(computed, element, _attributesReadByAttr);
 
@@ -919,11 +945,17 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
             ResolveComputedFontSize(computed, parentElement, parentProps, ancestorsInProgress);
         }
 
-        // 7. Inheritance backfill for inherited properties not otherwise set.
+        // 7. Inheritance backfill for inherited properties not otherwise set. In SVG an attribute can
+        // set pointer-events too, which the engine does not read. HtmlBridge does where the property is
+        // absent, and goes on at the parent if there is no such attribute.
         if (parentProps != null)
         {
+            var leavesPointerEvents = sparseInheritance && element.NamespaceUri == DomNamespaces.Svg;
             foreach (var property in CssInheritedProperties)
             {
+                if (leavesPointerEvents && property == PointerEvents)
+                    continue;
+
                 if (parentProps.TryGetValue(property, out var inherited) && !string.IsNullOrWhiteSpace(inherited))
                     computed.TryAdd(property, inherited);
             }
@@ -1001,6 +1033,10 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
         // missing further up the tree.
         foreach (var kv in customProperties)
             Add(kv.Key, kv.Value);
+
+        // For the color itself, the keyword stands for the inherited one.
+        if (map.TryGetValue("color", out var color) && IsKeyword(color, "currentcolor"))
+            map["color"] = "inherit";
         return map;
 
         void Add(string name, string value) =>

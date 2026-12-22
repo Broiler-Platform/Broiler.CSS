@@ -570,6 +570,36 @@ public sealed class CssStyleEngineTests
 
         Assert.Equal("yellow", engine.GetCascadedStyle(kept)["background-color"]);
         Assert.Equal("rgba(255, 255, 0, 0)", engine.GetCascadedStyle(hidden)["background-color"]);
+
+        // The colour of the text is one that it sets.
+        engine = EngineWith(
+            ".kept { background-color: white; } a:visited { color: green; background-color: currentcolor; }",
+            new VisitedLinks(kept, hidden));
+
+        Assert.Equal("green", engine.GetCascadedStyle(kept)["background-color"]);
+        Assert.Equal("rgba(0, 128, 0, 0)", engine.GetCascadedStyle(hidden)["background-color"]);
+    }
+
+    // The border of a visited link has the colour that its text is painted in, with the alpha that has, and
+    // so has that of what is inside the link. A script gets the one of a link that is not visited.
+    [Fact]
+    public void A_Visited_Links_Border_Has_The_Colour_Of_Its_Text()
+    {
+        var (document, _, body) = NewDocument();
+        var seen = Link(body, "/seen");
+        var inside = document.CreateElement("span");
+        seen.AppendChild(inside);
+        var fresh = Link(body, "/new");
+
+        var engine = EngineWith(
+            "a { color: rgba(0, 0, 255, 0.5); } a:visited { color: green; } a, span { border: 1px solid; }",
+            new VisitedLinks(seen));
+
+        Assert.Equal("rgba(0, 128, 0, 0.502)", engine.GetCascadedStyle(seen)["color"]);
+        Assert.Equal("rgba(0, 128, 0, 0.502)", engine.GetCascadedStyle(seen)["border-top-color"]);
+        Assert.Equal("rgba(0, 128, 0, 0.502)", engine.GetCascadedStyle(inside)["border-top-color"]);
+        Assert.Equal("rgba(0, 0, 255, 0.5)", engine.GetCascadedStyle(fresh)["border-top-color"]);
+        Assert.Equal("rgba(0, 0, 255, 0.5)", engine.GetComputedStyle(seen).GetPropertyValue("border-top-color"));
     }
 
     private static DomElement Link(DomElement parent, string href)
@@ -2594,6 +2624,8 @@ public sealed class CssStyleEngineTests
     [InlineData("color: unset", "color", "green", 3)]
     [InlineData("color: UnSet", "color", "green", 3)]
     [InlineData("color: revert", "color", "green", 3)]
+    [InlineData("color: currentcolor", "color", "green", 3)]
+    [InlineData("border: 1px solid", "border-top-color", "green", 0)]
     [InlineData("width: unset", "width", "auto", 0)]
     [InlineData("font: inherit", "font-size", "20px", 3)]
     [InlineData("font-weight: bold", "font-weight", "700", 0)]
@@ -3420,7 +3452,7 @@ public sealed class CssStyleEngineTests
         Assert.Equal("1px", cascaded["border-top-width"]);
         Assert.Equal("solid", cascaded["border-top-style"]);
         // Omitted color is reset to the initial, not left as the prior red.
-        Assert.Equal("rgb(0, 0, 0)", cascaded["border-top-color"]);
+        Assert.Equal("currentcolor", cascaded["border-top-color"]);
     }
 
     [Fact]
