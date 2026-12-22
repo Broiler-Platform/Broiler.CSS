@@ -134,7 +134,7 @@ public sealed class CssStyleEngineContainerQueryTests
             "div { color: rgb(9, 9, 9); } @container (min-height: 1px) { div { color: rgb(1, 2, 3); } }",
             "inline-size", "width: 100px; height: 100px;");
 
-        // inline-size establishes no block-axis containment, so a height feature is unresolved → false.
+        // inline-size establishes no block-axis containment, so there is no height to ask for → unknown.
         Assert.Equal("rgb(9, 9, 9)", ColorOf(engine, target));
     }
 
@@ -506,6 +506,69 @@ public sealed class CssStyleEngineContainerQueryTests
     public void Nesting_Past_The_Limit_Is_Unknown(int depth, bool? answer) =>
         AssertAnswer(new string('(', depth) + "min-width: 50px" + new string(')', depth), answer);
 
+    // Without a container for the axis there is nothing to ask, and neither the condition nor its
+    // negation applies. The outcomes are Chromium's.
+    [Theory]
+    [InlineData("", "(min-width: 500px)", null)]
+    [InlineData("", "(width)", null)]
+    [InlineData("", "(min-height: 500px)", null)]
+    [InlineData("container-type: normal; width: 100px;", "(min-width: 500px)", null)]
+    [InlineData("container-type: inline-size; width: 100px; height: 100px;", "(min-width: 500px)", false)]
+    [InlineData("container-type: inline-size; width: 100px; height: 100px;", "(min-height: 500px)", null)]
+    [InlineData("container-type: inline-size; width: 100px; height: 100px;", "(50px < block-size < 150px)", null)]
+    [InlineData("container-type: inline-size; width: 100px; height: 100px;", "(height)", null)]
+    [InlineData("container-type: size; width: 100px; height: 100px;", "(min-height: 500px)", false)]
+    [InlineData("container-type: size; width: 100px; height: 100px;", "(min-height: 50px)", true)]
+    // Every element is a container for a style query.
+    [InlineData("--flag: on;", "style(--flag: off)", false)]
+    [InlineData("--flag: on;", "(style(--flag: on) and (min-width: 500px))", null)]
+    public void Size_Without_A_Container_Is_Unknown(string container, string query, bool? answer) =>
+        AssertAnswer(query, answer, container);
+
+    // A height is asked of the next container that has one, past an inline-size container. The engine
+    // does not ask it, but it is there: the height is not known yet, like one that needs layout.
+    [Theory]
+    [InlineData("container-type: size; container-name: card;", "not (min-height: 500px)", true)]
+    [InlineData("container-type: size; container-name: card;", "card not (min-height: 500px)", true)]
+    [InlineData("container-type: size; container-name: other;", "card not (min-height: 500px)", false)]
+    [InlineData("container-type: inline-size; container-name: card;", "not (min-height: 500px)", false)]
+    [InlineData("container-name: card;", "card not (min-height: 500px)", false)]
+    [InlineData("container-name: card;", "card not (min-width: 500px)", true)]
+    public void Height_Is_Missing_Only_If_No_Container_Further_Out_Has_One(
+        string outerStyle, string query, bool applies)
+    {
+        var document = new DomDocument();
+        var html = document.CreateElement("html");
+        var outer = document.CreateElement("div");
+        outer.SetAttribute("style", outerStyle + "width: 800px; height: 300px;");
+        var inner = document.CreateElement("div");
+        inner.SetAttribute("style", "container-type: inline-size; container-name: card; width: 100px;");
+        var target = document.CreateElement("div");
+        document.AppendChild(html);
+        html.AppendChild(outer);
+        outer.AppendChild(inner);
+        inner.AppendChild(target);
+
+        var engine = new CssStyleEngine();
+        engine.AddStyleSheet(new CssParser().ParseStyleSheet(
+            $"div {{ color: rgb(9, 9, 9); }} @container {query} {{ div {{ color: rgb(1, 2, 3); }} }}"));
+
+        Assert.Equal(applies ? "rgb(1, 2, 3)" : "rgb(9, 9, 9)", ColorOf(engine, target));
+    }
+
+    // A name that only a style container has names no size container.
+    [Theory]
+    [InlineData("card (min-width: 50px)")]
+    [InlineData("card not (min-width: 500px)")]
+    public void Name_Of_A_Style_Container_Finds_No_Size_Container(string query)
+    {
+        var (engine, target) = BuildStyleScoped(
+            $"div {{ color: rgb(9, 9, 9); }} @container {query} {{ div {{ color: rgb(1, 2, 3); }} }}",
+            "container-name: card; width: 100px;");
+
+        Assert.Equal("rgb(9, 9, 9)", ColorOf(engine, target));
+    }
+
     // A size that needs layout fails every bound, so that the negation applies. What the engine
     // cannot read is unknown for such a container too.
     [Theory]
@@ -520,6 +583,7 @@ public sealed class CssStyleEngineContainerQueryTests
     {
         AssertAnswer(query, answer, "container-type: inline-size; width: auto;");
         AssertAnswer(query, answer, "container-type: inline-size; width: 50%;");
+        AssertAnswer(query.Replace("width", "height"), answer, "container-type: size; width: 100px;");
     }
 
     private static void AssertAnswer(
