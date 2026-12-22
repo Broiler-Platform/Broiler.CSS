@@ -558,16 +558,15 @@ public sealed partial class CssStyleEngine
         {
             _cacheGeneration++;
             _registrations = null;
-            if (!_cache.IsEmpty)
-                _cache.Clear();
-            if (!_declaredCascadeCache.IsEmpty)
-                _declaredCascadeCache.Clear();
-            if (!_cascadedStyleCache.IsEmpty)
-                _cascadedStyleCache.Clear();
-            if (!_sparseCache.IsEmpty)
-                _sparseCache.Clear();
-            if (!_customPropertyCache.IsEmpty)
-                _customPropertyCache.Clear();
+            if (!_hasMemoizedResults)
+                return;
+
+            _hasMemoizedResults = false;
+            _cache.Clear();
+            _declaredCascadeCache.Clear();
+            _cascadedStyleCache.Clear();
+            _sparseCache.Clear();
+            _customPropertyCache.Clear();
         }
     }
 

@@ -27,7 +27,7 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
 {
     private readonly CssSelectorMatcher _matcher = new(stateProvider);
     // Guards the fields that are read-modify-written as a unit — _sheets, _observedDocuments,
-    // _registrations, _cacheGeneration, _sheetGeneration, and the rule index. The engine is
+    // _registrations, _cacheGeneration, _hasMemoizedResults, _sheetGeneration, and the rule index. The engine is
     // re-entered concurrently: the HtmlBridge's GetComputedProps routes through this engine's
     // sparse projection, and JS continuations dispatched on ThreadPool threads run that
     // computed-style/geometry work concurrently with the main-thread layout pass — a plain
@@ -99,6 +99,11 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
     // stylesheet re-sync (host callback during selector matching, see the _sheets
     // snapshot note in GetCascadedDeclarationMap) can never store a stale entry.
     private int _cacheGeneration;
+    // Whether a memo has held a result since InvalidateAll last cleared them. It runs for every DOM change,
+    // and a run of changes finds nothing to clear after the first. Asking the memos themselves is slow:
+    // ConcurrentDictionary.IsEmpty takes every lock of an empty dictionary, and one that has held a
+    // document's styles keeps hundreds of them.
+    private bool _hasMemoizedResults;
     // Bumped only when the *stylesheets* or the environment change — never by a DOM mutation.
     // The rule index is a function of the sheets alone, and _cacheGeneration is bumped on every
     // mutation, so keying the index on that would rebuild it constantly for no reason.
@@ -542,8 +547,11 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
     {
         lock (_sync)
         {
-            if (generation == _cacheGeneration)
-                cache[key] = value;
+            if (generation != _cacheGeneration)
+                return;
+
+            cache[key] = value;
+            _hasMemoizedResults = true;
         }
     }
 
