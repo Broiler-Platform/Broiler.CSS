@@ -43,7 +43,8 @@ namespace Broiler.CSS.Dom;
 /// evaluations than the scan performed.
 /// </para>
 /// <para>
-/// An index is immutable once built. The engine rebuilds it when the sheet set or environment
+/// An index is immutable once built, but for what it remembers of the rules it has been asked about
+/// (<see cref="TargetsAt"/>). The engine rebuilds it when the sheet set or environment
 /// changes, and — importantly — <em>not</em> when the DOM mutates: the index is a function of the
 /// stylesheets alone, so DOM churn, which invalidates the computed-style caches constantly, must
 /// not throw it away.
@@ -63,7 +64,17 @@ internal sealed class CssCascadeRuleIndex
 
     private static readonly CssCascadeLayerOrder EmptyLayerOrder = new();
 
+    /// <summary>What a rule is for by one of its selectors: some elements, or a pseudo-element of them.</summary>
+    /// <param name="PseudoElement">The pseudo-element, or null for the element itself.</param>
+    /// <param name="Element">The selector without it, which the element has to match.</param>
+    /// <param name="Specificity">That of the whole selector.</param>
+    internal readonly record struct Target(
+        string? PseudoElement,
+        CssSelectorMatcher.ParsedSelector Element,
+        CssSpecificity Specificity);
+
     private readonly Entry[] _entries;
+    private readonly Target[]?[] _targets;
     private readonly Dictionary<string, List<int>> _byId;
     private readonly Dictionary<string, List<int>> _byClass;
     private readonly Dictionary<string, List<int>> _byType;
@@ -79,6 +90,7 @@ internal sealed class CssCascadeRuleIndex
         Dictionary<CssOrigin, CssCascadeLayerOrder> layerOrders)
     {
         _entries = entries;
+        _targets = new Target[entries.Length][];
         _byId = byId;
         _byClass = byClass;
         _byType = byType;
@@ -337,4 +349,13 @@ internal sealed class CssCascadeRuleIndex
 
     /// <summary>The entry at <paramref name="index"/>, as returned by <see cref="CollectCandidates"/>.</summary>
     internal Entry this[int index] => _entries[index];
+
+    /// <summary>
+    /// What the rule at <paramref name="index"/> is for. Its selectors are read when it is first a candidate,
+    /// which many rules never are, and not again for the next element. Looking at their text each time, to
+    /// say no to nearly all of them, was a third of the cascade on the style sheets of ten CSS libraries, and
+    /// more than half on the one with the longest selector lists.
+    /// </summary>
+    /// <remarks>Threads that race here read the same rule, so it does not matter whose array is kept.</remarks>
+    internal Target[] TargetsAt(int index) => _targets[index] ??= CssStyleEngine.TargetsOf(_entries[index].Rule);
 }
