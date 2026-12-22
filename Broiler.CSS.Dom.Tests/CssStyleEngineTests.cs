@@ -480,6 +480,27 @@ public sealed class CssStyleEngineTests
         Assert.Same(untouchedCascade, engine.GetCascadedStyle(rows[2].Cell));
     }
 
+    // Only a link gets the style of one, in the older spelling as in the standard one. The older was guessed
+    // to match, so `:-webkit-any-link { color: green }` coloured every element of the page.
+    [Theory]
+    [InlineData(":-webkit-any-link", "a")]
+    [InlineData(":not(:-webkit-any-link)", "form input label p")]
+    [InlineData(":any-link", "a")]
+    [InlineData(":not(:any-link)", "form input label p")]
+    public void Any_Link_Styles_Only_Links_In_Either_Spelling(string selector, string styled)
+    {
+        var (document, _, body) = NewDocument();
+        foreach (var name in new[] { "form", "input", "label", "p" })
+            body.AppendChild(document.CreateElement(name));
+        Link(body, "#");
+
+        var engine = EngineWith(selector + " { color: green; }");
+
+        Assert.Equal(styled, string.Join(' ', body.ChildElements
+            .Where(element => engine.GetCascadedStyle(element).ContainsKey("color"))
+            .Select(element => element.LocalName)));
+    }
+
     // A visited link takes only its colours from its visited style -- in which :visited matches it and
     // :link does not -- each with the alpha of its unvisited colour; everything else, and every query
     // but the renderer's cascade, is as if it were not visited.

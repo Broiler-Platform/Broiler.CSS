@@ -24,6 +24,7 @@ public sealed class CssSelectorGapTests
     [InlineData("details[open] > summary, input:checked + label, :root")]
     [InlineData("p::before, p:after, li::marker, ::selection, dialog::backdrop")]
     [InlineData("a:any-link:has(> img)")]
+    [InlineData("a:-webkit-any-link, p:not(:-WebKit-Any-Link)")]
     [InlineData("input:placeholder-shown + label")]
     [InlineData("[type=checkbox]:indeterminate, input:checked:default, :read-only:not(:read-write), :in-range ~ :out-of-range")]
     [InlineData("video:paused:not(:muted)")]
