@@ -2678,6 +2678,8 @@ public sealed class CssStyleEngineTests
     [InlineData("not(unknown: unknown)", false)]                           // 038 not( is a function
     [InlineData("(color: green) or(color: blue)", false)]                  // 039 or( is a function
     [InlineData("not ()", true)]                                           // 040 not(empty)
+    [InlineData("(container: main / inline-size)", true)]                  // a shorthand with a grammar
+    [InlineData("(container: main / foo)", false)]
     public void Supports_Rule_Applies_Only_When_Condition_Evaluates_True(string condition, bool shouldApply)
     {
         var (_, html, _) = NewDocument();

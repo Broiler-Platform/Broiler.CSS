@@ -708,6 +708,114 @@ public sealed class CssStyleEngineContainerQueryTests
         Assert.Equal("rgb(1, 2, 3)", engine.GetCascadedDeclaredValues(target, "::before").GetValueOrDefault("color"));
     }
 
+    // ──────── the container shorthand ────────
+    // <'container-name'> [ / <'container-type'> ]?. A container declared with it was none, as neither of
+    // its longhands was set. The outcomes are Chromium's, here and below.
+
+    [Theory]
+    [InlineData("container: main", true, false, false)]
+    [InlineData("container: main / inline-size", true, true, true)]
+    [InlineData("container: main/inline-size", true, true, true)]
+    [InlineData("container: main / size", true, true, true)]
+    [InlineData("container: side main / inline-size", true, true, true)]
+    [InlineData("container: none / inline-size", false, false, true)]
+    [InlineData("container: none", false, false, false)]
+    [InlineData("Container: main / Inline-Size", true, true, true)]
+    [InlineData("container: inline-size", false, false, false)] // which is a name here
+    // It sets both longhands, so that a type or a name from before is reset.
+    [InlineData("container-type: inline-size; container: main", true, false, false)]
+    [InlineData("container-name: main; container: none / inline-size", false, false, true)]
+    [InlineData("container: main / inline-size; container: initial", false, false, false)]
+    [InlineData("container: main / inline-size; container: Unset", false, false, false)]
+    [InlineData("container: main / inline-size; container: inherit", false, false, false)] // there is nothing to inherit
+    // The longhands do the same to it.
+    [InlineData("container: other / size; container-name: main; container-type: inline-size", true, true, true)]
+    [InlineData("container: main / inline-size; container-type: normal", true, false, false)]
+    [InlineData("container: main / inline-size; container-name: other", false, false, true)]
+    // An invalid value is no declaration, so that an earlier one stands.
+    [InlineData("container: main / foo", false, false, false)]
+    [InlineData("container: / inline-size", false, false, false)]
+    [InlineData("container: main / inline-size; container: other / foo", true, true, true)]
+    [InlineData("container-name: main; container-type: inline-size; container: / size", true, true, true)]
+    public void Shorthand_Declares_A_Name_And_A_Type(string container, bool byName, bool byNameAndSize, bool bySize)
+    {
+        container += "; width: 100px;";
+        Assert.Equal(byName, Applies("main", container));
+        Assert.Equal(byNameAndSize, Applies("main (min-width: 50px)", container));
+        Assert.Equal(bySize, Applies("(min-width: 50px)", container));
+    }
+
+    // Only the one type has a block axis.
+    [Theory]
+    [InlineData("container: main / size;", true)]
+    [InlineData("container: main / inline-size;", false)]
+    public void Shorthand_Tells_Size_From_Inline_Size(string container, bool applies) =>
+        Assert.Equal(applies, Applies("(min-height: 50px)", container + "width: 100px; height: 100px;"));
+
+    // In a sheet each of its longhands competes with the declarations of that longhand, by the cascade.
+    [Theory]
+    // By specificity, whichever comes first.
+    [InlineData("#card { container: main; } .card { container-type: inline-size; }", true, false, false)]
+    [InlineData(".card { container-type: inline-size; } #card { container: main; }", true, false, false)]
+    [InlineData("#card { container-type: inline-size; } .card { container: main; }", true, true, true)]
+    [InlineData(".card { container: main; } #card { container-type: inline-size; }", true, true, true)]
+    [InlineData("#card { container: main / inline-size; } .card { container-type: normal; container-name: other; }", true, true, true)]
+    [InlineData(".card { container-type: normal; container-name: other; } #card { container: main / inline-size; }", true, true, true)]
+    [InlineData("#card { container-type: normal; } .card { container: main / inline-size; }", true, false, false)]
+    [InlineData(".card { container: main / inline-size; } #card { container-name: other; }", false, false, true)]
+    // By order, where they have the same.
+    [InlineData(".card { container-type: inline-size; } .card { container: main; }", true, false, false)]
+    [InlineData(".card { container: main; } .card { container-type: inline-size; }", true, true, true)]
+    // By importance and by layer.
+    [InlineData(".card { container: main !important; } #card { container-type: inline-size; }", true, false, false)]
+    [InlineData(".card { container-type: inline-size !important; } #card { container: main; }", true, true, true)]
+    [InlineData("@layer { #card { container-type: inline-size; } } .card { container: main; }", true, false, false)]
+    [InlineData("@layer { #card { container: main; } } .card { container-type: inline-size; }", true, true, true)]
+    // A keyword takes both back, and an invalid value neither.
+    [InlineData("@layer { .card { container: main / inline-size; } } .card { container: revert-layer; }", true, true, true)]
+    [InlineData(".card { container: main / inline-size; } #card { container: initial; }", false, false, false)]
+    [InlineData(".card { container: main / inline-size; } #card { container: other / foo; }", true, true, true)]
+    public void Shorthand_In_A_Sheet_Competes_With_The_Longhands(
+        string sheet, bool byName, bool byNameAndSize, bool bySize)
+    {
+        Assert.Equal(byName, AppliesInCard("main"));
+        Assert.Equal(byNameAndSize, AppliesInCard("main (min-width: 50px)"));
+        Assert.Equal(bySize, AppliesInCard("(min-width: 50px)"));
+
+        bool AppliesInCard(string prelude)
+        {
+            var (engine, target) = BuildStyleScoped(
+                $"{sheet} @container {prelude} {{ div {{ color: rgb(1, 2, 3); }} }}", "width: 100px;");
+            var card = target.ParentElement!;
+            card.Id = "card";
+            card.SetAttribute("class", "card");
+            return ColorOf(engine, target) == "rgb(1, 2, 3)";
+        }
+    }
+
+    // A computed style has the longhands as well. One that a keyword resets is not there, like one that is
+    // not declared, and does not come back from the shorthand.
+    [Theory]
+    [InlineData("container: main;", "main", "normal")]
+    [InlineData("container: side main / size;", "side main", "size")]
+    [InlineData("container: main / size; container-type: initial;", "main", "")]
+    [InlineData("container: main / size; container-name: unset;", "", "size")]
+    [InlineData("container: main / size; container: revert;", "", "")]
+    [InlineData("container: inherit;", "outer", "inline-size")]
+    [InlineData("container: main / size; container-type: inherit;", "main", "inline-size")]
+    [InlineData("--type: size; container: main / var(--type);", "main", "size")]
+    public void Shorthand_Sets_The_Longhands_Of_The_Computed_Style(string container, string name, string type)
+    {
+        var (engine, element) = BuildStyleScoped("", "container: outer / inline-size;");
+        element.SetAttribute("style", container);
+
+        var computed = engine.GetComputedStyle(element);
+        Assert.Equal((name, type), (computed.GetPropertyValue("container-name"), computed.GetPropertyValue("container-type")));
+
+        var cascaded = engine.GetCascadedStyle(element, includeInlineStyle: true);
+        Assert.Equal((name, type), (cascaded.GetValueOrDefault("container-name", ""), cascaded.GetValueOrDefault("container-type", "")));
+    }
+
     // Nesting past the engine's limit is a condition it gives up on.
     [Theory]
     [InlineData(20, true)]
