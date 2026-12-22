@@ -106,7 +106,8 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
     private bool _hasMemoizedResults;
     // Bumped only when the *stylesheets* or the environment change — never by a DOM mutation.
     // The rule index is a function of the sheets alone, and _cacheGeneration is bumped on every
-    // mutation, so keying the index on that would rebuild it constantly for no reason.
+    // mutation that could affect a style, so keying the index on that would rebuild it constantly for
+    // no reason.
     private int _sheetGeneration;
     // The cascade rule indexes for _sheetGeneration, one per render mode, each built on first use
     // (multithreading roadmap item #11). Building evaluates @media and @supports, and both read the
@@ -153,6 +154,7 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
         {
             _sheets.Add(new StyleSheetEntry(sheet, origin));
             _sheetGeneration++;
+            ForgetWhatRulesSee();
             InvalidateAll();
         }
     }
@@ -182,6 +184,7 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
                 return;
             _sheets.Clear();
             _sheetGeneration++;
+            ForgetWhatRulesSee();
             InvalidateAll();
         }
     }
@@ -509,7 +512,7 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
 
         // 4. Shorthand expansion and attr() length substitution.
         ExpandCssShorthands(computed);
-        ResolveLengthAttrFunctions(computed, element);
+        ResolveLengthAttrFunctions(computed, element, _attributesReadByAttr);
 
         // 5. Relative font-weight keywords need the inherited numeric weight.
         ResolveFontWeightKeywords(computed, parentProps);
@@ -789,7 +792,7 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
 
         // 5. Shorthand expansion and attr() length substitution.
         ExpandCssShorthands(computed);
-        ResolveLengthAttrFunctions(computed, element);
+        ResolveLengthAttrFunctions(computed, element, _attributesReadByAttr);
 
         // 6. Relative font-weight keywords need the inherited numeric weight.
         ResolveFontWeightKeywords(computed, parentStyle);

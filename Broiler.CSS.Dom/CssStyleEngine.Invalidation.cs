@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.Linq;
 using Broiler.Dom;
 
 namespace Broiler.CSS.Dom;
@@ -10,10 +11,15 @@ namespace Broiler.CSS.Dom;
 public sealed partial class CssStyleEngine
 {
     /// <summary>
-    /// Clears all memoized cascade/computed-style results. The HtmlBridge calls this when
-    /// it mutates the inline source supplied via <see cref="SetInlineStyleSource"/> — a
-    /// change the engine's DOM-mutation subscription does not observe.
+    /// Clears all memoized cascade/computed-style results. For a host that changes what the engine asks
+    /// it for: the inline source supplied via <see cref="SetInlineStyleSource"/>, or an answer of its
+    /// <see cref="ICssSelectorStateProvider"/>.
     /// </summary>
+    /// <remarks>
+    /// The engine follows the documents it styles by itself, but only for what it reads there. It keeps
+    /// its results through a change that no rule, no <c>attr()</c> and no form control's size depends on,
+    /// even if an answer of the host does.
+    /// </remarks>
     public void InvalidateComputedStyleCaches() => InvalidateAll();
 
     /// <summary>
@@ -96,7 +102,136 @@ public sealed partial class CssStyleEngine
         }
     }
 
-    private void OnDocumentMutated(DomMutationRecord record) => InvalidateAll();
+    private void OnDocumentMutated(DomMutationRecord record)
+    {
+        if (CanAffectStyle(record))
+            InvalidateAll();
+    }
+
+    /// <summary>
+    /// Whether <paramref name="record"/>, a change to a document this engine has styled, could make a
+    /// memoized result wrong.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Scripts keep writing <c>data-*</c> and <c>aria-*</c> attributes, classes that only other scripts look
+    /// for, and text. No rule sees most of that, and clearing everything for it made the next query of any
+    /// element resolve it and its ancestors again.
+    /// </para>
+    /// <para>
+    /// Every uncertainty is a yes, as in <see cref="CascadeInvalidationSet"/>: a result that is resolved
+    /// again for nothing costs time, and one that is kept wrongly shows a stale page. So a change that
+    /// adds, removes or moves an element is one: it can change what a selector matches all over the tree.
+    /// </para>
+    /// </remarks>
+    private bool CanAffectStyle(DomMutationRecord record)
+    {
+        if (WhatRulesSee() is not { } rules)
+            return true;
+
+        return record.Type switch
+        {
+            DomMutationType.Attributes when record.Target is DomElement element =>
+                AttributeCanAffectStyle(element, record, rules),
+            DomMutationType.CharacterData => TextCanAffectStyle(record, rules),
+            DomMutationType.ChildList when IsTextOnly(record.AddedNodes) && IsTextOnly(record.RemovedNodes) =>
+                TextCanAffectStyle(record, rules),
+            _ => true,
+        };
+
+        // Only text and comments came or went: every element is where it was.
+        static bool IsTextOnly(IReadOnlyList<DomNode>? nodes) =>
+            nodes is null || nodes.All(static node => node is DomCharacterData);
+    }
+
+    private bool AttributeCanAffectStyle(DomElement element, DomMutationRecord record, CascadeInvalidationSet rules)
+    {
+        // The set knows attributes by name, and :lang() finds xml:lang by its namespace, whatever its prefix.
+        if (record.AttributeNamespace is not null || record.AttributeName is not { } name)
+            return true;
+
+        return IsKeyword(name, "style") ||
+            IsReadForFormControlSize(element, name) ||
+            _attributesReadByAttr.ContainsKey(name) ||
+            rules.AffectsStyle(name, record.OldValue, record.NewValue);
+    }
+
+    /// <summary>Whether a change of text or comments, with every element left in its place, could change a style.</summary>
+    private static bool TextCanAffectStyle(DomMutationRecord record, CascadeInvalidationSet rules)
+    {
+        var parent = record.Type == DomMutationType.CharacterData ? record.Target.ParentNode : record.Target;
+
+        // The direction of an element with dir="auto" is that of the first letter in it.
+        if (rules.NamesPseudoClass("dir") || (rules.NamesPseudoClass("empty") && ChangesEmptiness(record, parent)))
+            return true;
+
+        // The text in a control is its value, or that of the select around it, and a button is sized by it.
+        for (var ancestor = parent as DomElement; ancestor is not null; ancestor = ancestor.ParentElement)
+        {
+            if (TagLower(ancestor) is "textarea" or "option" or "button")
+                return true;
+        }
+
+        return false;
+    }
+
+    /// <summary>Whether a change of text gave <paramref name="parent"/> its only content, or took that away.</summary>
+    private static bool ChangesEmptiness(DomMutationRecord record, DomNode? parent)
+    {
+        var changed = record.Type == DomMutationType.CharacterData ? [record.Target] : record.AddedNodes ?? [];
+        var hadContent = record.Type == DomMutationType.CharacterData
+            ? record.Target is DomText && record.OldValue is { Length: > 0 }
+            : record.RemovedNodes?.Any(CssSelectorMatcher.IsContent) ?? false;
+
+        return changed.Any(CssSelectorMatcher.IsContent) != hadContent &&
+            parent is not null && !parent.ChildNodes.Except(changed).Any(CssSelectorMatcher.IsContent);
+    }
+
+    // What the rules of the registered sheets can see of a change, once it has paid to find out. A function
+    // of the sheets alone, like the rule index. Guarded by _sync, as is the flag.
+    private CascadeInvalidationSet? _whatRulesSee;
+    private bool _sheetsHaveMetAChange;
+
+    private void ForgetWhatRulesSee()
+    {
+        _whatRulesSee = null;
+        _sheetsHaveMetAChange = false;
+    }
+
+    /// <summary>
+    /// What the rules can see of a change, or <see langword="null"/> when that is not worth asking: with
+    /// nothing memoized, or for the first change since the sheets were registered.
+    /// </summary>
+    /// <remarks>
+    /// Scanning the sheets of a large framework takes a few milliseconds. A renderer's engine styles a
+    /// document once and is dropped, and until it is collected it hears of the changes that follow. The
+    /// first of them clears its results unasked, and it never gets to a second with anything to lose.
+    /// </remarks>
+    private CascadeInvalidationSet? WhatRulesSee()
+    {
+        List<CssStyleSheet> sheets;
+        int generation;
+        lock (_sync)
+        {
+            if (!_hasMemoizedResults)
+                return null;
+            if (_whatRulesSee is not null)
+                return _whatRulesSee;
+            if (!_sheetsHaveMetAChange)
+            {
+                _sheetsHaveMetAChange = true;
+                return null;
+            }
+
+            sheets = _sheets.ConvertAll(static entry => entry.Sheet);
+            generation = _sheetGeneration;
+        }
+
+        // Scanned outside the lock, and kept only if the sheets are still the same.
+        var seen = CascadeInvalidationSet.Build(sheets);
+        lock (_sync)
+            return generation == _sheetGeneration ? _whatRulesSee = seen : null;
+    }
 
     private void InvalidateAll()
     {

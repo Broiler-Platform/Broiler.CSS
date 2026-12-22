@@ -894,8 +894,13 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
         return true;
     }
 
-    private static bool IsEmpty(DomElement element) =>
-        element.ChildNodes.All(child => child is DomComment || child is DomText text && text.Data.Length == 0);
+    private static bool IsEmpty(DomElement element) => !element.ChildNodes.Any(IsContent);
+
+    /// <summary>
+    /// Whether <paramref name="child"/> keeps its parent from being <c>:empty</c>: anything does but a
+    /// comment, or a text node without text.
+    /// </summary>
+    internal static bool IsContent(DomNode child) => child is not (DomComment or DomText { Data.Length: 0 });
 
     private static bool IsRoot(DomElement element) =>
         element.ParentNode is DomDocument || element.ParentNode is DomElement parent && parent.LocalName.StartsWith('#');

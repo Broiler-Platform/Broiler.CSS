@@ -125,6 +125,16 @@ public class CascadeInvalidationSetTests
         Assert.Equal(0, set.AttributeNameCount);
     }
 
+    // For what no attribute decides, the style engine asks whether a pseudo-class is there at all.
+    [Theory]
+    [InlineData("p:empty{color:red}", true)]
+    [InlineData("div:not(.a, :is(:EMPTY)) > p{color:red}", true)]
+    [InlineData("@media print{p{&:empty{color:red}}}", true)]
+    [InlineData("p:ch\\65 cked{color:red}", true)] // Conservative.
+    [InlineData("p::empty, .empty, #empty, [empty], [a=':empty']{color:red}", false)]
+    public void A_pseudo_class_is_filed_wherever_a_selector_names_it(string css, bool named) =>
+        Assert.Equal(named, Set(css).NamesPseudoClass("empty"));
+
     /// <summary>
     /// What a pseudo-class files is a list kept beside the matcher's own code for it, so this asks the
     /// matcher. It writes attributes on small documents, one at a time, and notes each pseudo-class

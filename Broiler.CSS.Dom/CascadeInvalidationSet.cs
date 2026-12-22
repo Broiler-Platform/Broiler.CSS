@@ -64,6 +64,12 @@ namespace Broiler.CSS.Dom;
 /// whether a mutation reaches the render tree at all — stays in Layout.
 /// </para>
 /// <para>
+/// <b>The style engine asks one too</b>, built over its own sheets, before it clears the styles it has
+/// cached for a change to the document. It also needs to know which pseudo-classes the selectors name:
+/// a change of text can make an element <c>:empty</c>, or turn its <c>:dir()</c>, and no attribute
+/// tells.
+/// </para>
+/// <para>
 /// <b>Immutable once built</b>, like the rule index (<see cref="CssCascadeRuleIndex"/>) it is the
 /// invalidation counterpart of, and for the same reason: it is a function of the stylesheets alone,
 /// so DOM churn must not throw it away.
@@ -77,6 +83,7 @@ public sealed class CascadeInvalidationSet
     private readonly HashSet<string> _attributeNames = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> _classNames = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> _ids = new(StringComparer.OrdinalIgnoreCase);
+    private readonly HashSet<string> _pseudoClassNames = new(StringComparer.Ordinal);
 
     private CascadeInvalidationSet(bool conservative) => IsConservative = conservative;
 
@@ -151,6 +158,12 @@ public sealed class CascadeInvalidationSet
 
         return sawSheet && !conservative ? set : Everything;
     }
+
+    /// <summary>
+    /// Whether any selector names the pseudo-class <paramref name="name"/> (lower-case), in whichever
+    /// compound or argument.
+    /// </summary>
+    internal bool NamesPseudoClass(string name) => IsConservative || _pseudoClassNames.Contains(name);
 
     /// <summary>
     /// Whether a write of <paramref name="attributeName"/> from <paramref name="oldValue"/> to
@@ -238,9 +251,10 @@ public sealed class CascadeInvalidationSet
     }
 
     /// <summary>
-    /// Files every class, id and attribute name mentioned anywhere in <paramref name="selector"/>, and
-    /// every attribute a pseudo-class in it tests. Returns <see langword="false"/> when the text
-    /// contains something it does not model, which makes the whole set conservative.
+    /// Files every class, id, attribute and pseudo-class name mentioned anywhere in
+    /// <paramref name="selector"/>, and every attribute a pseudo-class in it tests. Returns
+    /// <see langword="false"/> when the text contains something it does not model, which makes the whole
+    /// set conservative.
     /// </summary>
     /// <remarks>
     /// A flat scan rather than a parse, and it is flat on purpose: a <c>.name</c> inside
@@ -331,9 +345,10 @@ public sealed class CascadeInvalidationSet
                         return false;
 
                     // An escape in the name is given up on here too.
-                    var name = selector[(i + 1)..end];
-                    if (name.Contains('\\') || CssSelectorMatcher.AttributesReadBy(name.ToLowerInvariant()) is not { } tested)
+                    var name = selector[(i + 1)..end].ToLowerInvariant();
+                    if (name.Contains('\\') || CssSelectorMatcher.AttributesReadBy(name) is not { } tested)
                         return false;
+                    _pseudoClassNames.Add(name);
                     _attributeNames.UnionWith(tested);
                     i = end - 1;
                     break;
