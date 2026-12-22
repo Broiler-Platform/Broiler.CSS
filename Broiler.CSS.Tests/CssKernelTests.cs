@@ -248,6 +248,87 @@ public sealed class CssKernelTests
         Assert.Equal(2, sheet.Rules.Count);
     }
 
+    /// <summary>
+    /// The end of the sheet closes every block that is still open: a parse error, but the content counts
+    /// (CSS Syntax 3, "consume a simple block"). Each open block used to lose its last character, as if that
+    /// were the missing brace: <c>order: 12</c> came out as 1 and, two blocks deep, <c>100px</c> as 100.
+    /// </summary>
+    [Theory]
+    [InlineData("a { order: 12", "order: 12;")]
+    [InlineData("a { order: 1", "order: 1;")]
+    [InlineData("a { content: \"x\"", "content: \"x\";")]
+    [InlineData("a { color: red !important", "color: red !important;")]
+    [InlineData("a { { order: 1; } order: 12", "order: 12;")] // behind a block without a selector
+    public void Unclosed_Style_Rule_Keeps_Its_Last_Character(string css, string expected)
+    {
+        var sheet = new CssParser().ParseStyleSheet(css);
+
+        var rule = Assert.IsType<CssStyleRule>(Assert.Single(sheet.Rules));
+        Assert.Equal(expected, CssSerializer.Serialize(rule.Declarations).TrimEnd());
+        Assert.Equal(new CssSourceRange(0, css.Length), rule.Range);
+        Assert.Equal([("CSS1002", rule.Range)], CodesAndRanges(sheet));
+    }
+
+    [Fact]
+    public void Unclosed_Nested_Style_Rule_Keeps_Its_Last_Character()
+    {
+        const string css = ".a { .b { width: 100px";
+        var sheet = new CssParser().ParseStyleSheet(css);
+
+        Assert.Equal(2, sheet.Rules.Count);
+        var outer = Assert.IsType<CssStyleRule>(sheet.Rules[0]);
+        var inner = Assert.IsType<CssStyleRule>(sheet.Rules[1]);
+        Assert.Equal("100px", inner.Declarations.GetPropertyValue("width"));
+        Assert.Equal(new CssSourceRange(0, css.Length), outer.Range);
+        Assert.Equal(new CssSourceRange(5, css.Length - 5), inner.Range);
+        Assert.Equal([("CSS1002", outer.Range), ("CSS1002", inner.Range)], CodesAndRanges(sheet));
+    }
+
+    // What the outer block lost here was the brace of the inner one. That one is closed, but was reported
+    // as unterminated and lost its own last character as well.
+    [Fact]
+    public void Closed_Rule_In_An_Unclosed_One_Keeps_Its_Brace()
+    {
+        const string css = ".a { .b { width: 100px}";
+        var sheet = new CssParser().ParseStyleSheet(css);
+
+        Assert.Equal(2, sheet.Rules.Count);
+        var inner = Assert.IsType<CssStyleRule>(sheet.Rules[1]);
+        Assert.Equal("100px", inner.Declarations.GetPropertyValue("width"));
+        Assert.Equal(new CssSourceRange(5, css.Length - 5), inner.Range);
+        Assert.Equal([("CSS1002", new CssSourceRange(0, css.Length))], CodesAndRanges(sheet));
+    }
+
+    [Fact]
+    public void Unclosed_At_Rule_Keeps_Its_Last_Character()
+    {
+        const string css = "@font-face { font-family: Ahem";
+        var sheet = new CssParser().ParseStyleSheet(css);
+
+        var fontFace = Assert.IsType<CssAtRule>(Assert.Single(sheet.Rules));
+        Assert.Equal("Ahem", fontFace.Declarations!.GetPropertyValue("font-family"));
+        Assert.Equal(" font-family: Ahem", fontFace.BlockText);
+        Assert.Equal(new CssSourceRange(0, css.Length), fontFace.Range);
+        Assert.Equal([("CSS1004", fontFace.Range)], CodesAndRanges(sheet));
+    }
+
+    [Fact]
+    public void Unclosed_Style_Rule_In_An_Unclosed_At_Rule_Keeps_Its_Last_Character()
+    {
+        const string css = "@media screen { a { order: 12";
+        var sheet = new CssParser().ParseStyleSheet(css);
+
+        var media = Assert.IsType<CssAtRule>(Assert.Single(sheet.Rules));
+        var style = Assert.IsType<CssStyleRule>(Assert.Single(media.Rules));
+        Assert.Equal("12", style.Declarations.GetPropertyValue("order"));
+        Assert.Equal(new CssSourceRange(0, css.Length), media.Range);
+        Assert.Equal(new CssSourceRange(16, css.Length - 16), style.Range);
+        Assert.Equal([("CSS1004", media.Range), ("CSS1002", style.Range)], CodesAndRanges(sheet));
+    }
+
+    private static IEnumerable<(string, CssSourceRange)> CodesAndRanges(CssStyleSheet sheet) =>
+        sheet.Diagnostics.Select(static diagnostic => (diagnostic.Code, diagnostic.Range));
+
     [Fact]
     public void Unclosed_Parenthesis_In_Value_Swallows_Following_Braces_Until_Matched()
     {
