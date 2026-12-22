@@ -569,6 +569,53 @@ public sealed partial class CssStyleEngine
         HasExplicitSpecifiedSize(computed.GetValueOrDefault(physicalProperty)) ||
         HasExplicitSpecifiedSize(computed.GetValueOrDefault(logicalProperty));
 
+    /// <summary>
+    /// Leaves one name for a size in <paramref name="map"/> that is declared by two. A <c>width</c> and an
+    /// <c>inline-size</c> are the same property in a horizontal writing mode, and so are three more pairs. The
+    /// physical name gets the value that wins in the <paramref name="cascade"/>, and the logical one goes.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// A logical size alone keeps its name, as the renderer asks for what is declared. The exception is one
+    /// that inherits. It has what <paramref name="parent"/>, the element it inherits from, has on the same
+    /// axis, and by the parent's writing mode that can be its other logical size.
+    /// </para>
+    /// <para>All of this is as in Chromium, where the logical names stand for the physical ones.</para>
+    /// </remarks>
+    private void MergeSizes(
+        Dictionary<string, string> map,
+        CascadedDeclarations cascade,
+        IReadOnlyDictionary<string, string> customProperties,
+        DomElement? parent)
+    {
+        // Which names belong together is up to the writing mode. Few elements need to know.
+        if (cascade.Slots is null && !Inherits("inline-size") && !Inherits("block-size"))
+            return;
+
+        var inlineAxis = InlineAxisIn(map.GetValueOrDefault("writing-mode"));
+        if (inlineAxis == ContainerAxes.None)
+            inlineAxis = InheritedInlineAxis(parent);
+
+        var vertical = inlineAxis == ContainerAxes.Height;
+        Merge("width", vertical ? "block-size" : "inline-size");
+        Merge("height", vertical ? "inline-size" : "block-size");
+
+        bool Inherits(string logical) => IsKeyword(map.GetValueOrDefault(logical), "inherit");
+
+        void Merge(string physical, string logical)
+        {
+            if (!map.ContainsKey(logical) || (!map.ContainsKey(physical) && !Inherits(logical)))
+                return;
+
+            // By the logical name, for which a value is checked again once a var() is substituted.
+            map[physical] = ResolveLonghand(logical, cascade.ValueOf(physical, logical)!, customProperties);
+            map.Remove(logical);
+        }
+    }
+
+    /// <summary>
+    /// Gives each size under both its names. Only one of them has a value by now: see <see cref="MergeSizes"/>.
+    /// </summary>
     private static void ApplyLogicalSizeAliases(Dictionary<string, string> computed)
     {
         string writingMode = computed.GetValueOrDefault("writing-mode") ?? "horizontal-tb";

@@ -391,6 +391,11 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
     /// the renderer projects concrete values rather than CSS-wide keywords. Inline
     /// <c>style=</c> participates in the same cascade when <paramref name="includeInlineStyle"/>
     /// is set; the default remains stylesheet-only for declared-style consumers.
+    /// <para>
+    /// A <c>width</c> and an <c>inline-size</c> are one size in a horizontal writing mode, and so are three
+    /// more pairs. Where both names are declared, only the physical one is there, with the value that wins in
+    /// the cascade. A logical size without the other name keeps its name, unless it is <c>inherit</c>.
+    /// </para>
     /// </remarks>
     public IReadOnlyDictionary<string, string> GetCascadedStyle(
         DomElement element,
@@ -889,7 +894,8 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
     /// The map a style is computed in: the cascaded declarations of the element (or of its
     /// pseudo-element), their <c>var()</c> and <c>env()</c> functions substituted and what can be
     /// calculated calculated, with its resolved custom properties in place of the declared ones. A value
-    /// that is invalid then is <c>unset</c>, and that of a custom property empty.
+    /// that is invalid then is <c>unset</c>, and that of a custom property empty. A size that is declared by
+    /// both its names has only the physical one: see <see cref="MergeSizes"/>.
     /// </summary>
     /// <param name="room">How many more properties the caller expects to add.</param>
     private Dictionary<string, string> CreateStyleMap(
@@ -898,7 +904,8 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
         bool includeInlineStyle,
         int room = 0)
     {
-        var (declared, pending) = GetCascadedDeclarationMap(element, pseudoElement, includeInlineStyle);
+        var cascade = GetCascadedDeclarationMap(element, pseudoElement, includeInlineStyle);
+        var (declared, pending) = cascade;
         var customProperties = GetResolvedCustomProperties(element, pseudoElement, declared);
         var map = new Dictionary<string, string>(declared.Count + customProperties.Count + room, StringComparer.OrdinalIgnoreCase);
         PendingShorthand? substituted = null;
@@ -924,11 +931,12 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
             }
             else if (!IsCustomProperty(kv.Key))
             {
-                Add(kv.Key, ContainsSubstitutionFunction(kv.Value)
-                    ? SubstituteLonghand(kv.Key, kv.Value, customProperties) ?? "unset"
-                    : Calculate(kv.Key, kv.Value.Trim()));
+                Add(kv.Key, ResolveLonghand(kv.Key, kv.Value, customProperties));
             }
         }
+
+        if (cascade.HasLogicalSize)
+            MergeSizes(map, cascade, customProperties, InheritanceParent(element, pseudoElement));
 
         // A custom property is there also when it is invalid. The renderer would look for one that is
         // missing further up the tree.
@@ -939,6 +947,17 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
         void Add(string name, string value) =>
             map.Add(name, value == CustomPropertyInvalidMarker ? string.Empty : value);
     }
+
+    /// <summary>
+    /// The declared <paramref name="value"/> of <paramref name="property"/>, which is no shorthand that is
+    /// taken apart, as a style is computed from it: substituted and calculated, and <c>unset</c> if it is
+    /// invalid then.
+    /// </summary>
+    private static string ResolveLonghand(
+        string property, string value, IReadOnlyDictionary<string, string> customProperties) =>
+        ContainsSubstitutionFunction(value)
+            ? SubstituteLonghand(property, value, customProperties) ?? "unset"
+            : Calculate(property, value.Trim());
 
     /// <summary>
     /// The value of <paramref name="property"/>, a longhand, in <paramref name="cascade"/>, which is the one
@@ -1056,10 +1075,13 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
         /// </remarks>
         public ContainerBox? Container { get; set; }
 
+        /// <summary>Whether an <c>inline-size</c> or a <c>block-size</c> is declared.</summary>
+        public bool HasLogicalSize { get; init; }
+
         /// <summary>
         /// The declarations that <see cref="Values"/> has the winners of. Only they tell which of two
-        /// properties comes later in the cascade. Kept for a container that declares a logical size, and null
-        /// for any other element.
+        /// properties comes later in the cascade. Kept where that matters, for an element that declares both a
+        /// physical and a logical size, and null for any other.
         /// </summary>
         public Dictionary<string, CascadeSlot>? Slots { get; init; }
 
@@ -1073,8 +1095,9 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
         /// </remarks>
         public string? ValueOf(string physical, string logical)
         {
+            // Only one of the two is declared then, if any is.
             if (Slots is null)
-                return Values.GetValueOrDefault(physical);
+                return Values.GetValueOrDefault(physical) ?? Values.GetValueOrDefault(logical);
 
             var winners = new Dictionary<string, CascadeSlot>(1);
             foreach (var property in new[] { physical, logical })
@@ -1270,10 +1293,13 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
                 (pending ??= new(StringComparer.OrdinalIgnoreCase)).Add(prop, shorthand);
         }
 
-        // Nobody asks for the slots of any other element, so that they can go.
-        var isSizedLogically = map.ContainsKey("container-type") &&
-            (map.ContainsKey("inline-size") || map.ContainsKey("block-size"));
-        return new CascadedDeclarations(map, pending) { Slots = isSizedLogically ? winners : null };
+        var hasLogicalSize = map.ContainsKey("inline-size") || map.ContainsKey("block-size");
+        var hasBoth = hasLogicalSize && (map.ContainsKey("width") || map.ContainsKey("height"));
+        return new CascadedDeclarations(map, pending)
+        {
+            HasLogicalSize = hasLogicalSize,
+            Slots = hasBoth ? winners : null, // Nobody asks for those of any other element.
+        };
     }
 
     /// <summary>

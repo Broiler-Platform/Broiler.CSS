@@ -208,6 +208,83 @@ public sealed class CssDeclarationValidatorTests
         Assert.Equal(expected, CssDeclarationValidator.IsAcceptableDeclarationValue(property, value));
     }
 
+    // A logical size can win over a physical one that comes before it, so it has to be a size. The answers are
+    // those of CSS.supports() in Chromium 159.
+    [Theory]
+    [InlineData("auto", true)]
+    [InlineData("Min-Content", true)]
+    [InlineData("max-content", true)]
+    [InlineData("fit-content", true)]
+    [InlineData("stretch", true)]
+    [InlineData("-webkit-fill-available", true)]
+    [InlineData("-webkit-fit-content", true)]
+    [InlineData("-moz-available", false)]
+    [InlineData("-moz-fit-content", false)]
+    [InlineData("fill-available", false)]
+    [InlineData("-webkit-stretch", false)]
+    [InlineData("none", false)]
+    [InlineData("normal", false)]
+    [InlineData("medium", false)]
+    [InlineData("red", false)]
+    [InlineData("bogus", false)]
+    [InlineData("\"10px\"", false)]
+    [InlineData("auto auto", false)]
+    [InlineData("10px 20px", false)]
+    [InlineData("10 px", false)]
+    // Lengths and percentages, but none below zero.
+    [InlineData("0", true)]
+    [InlineData("-0px", true)]
+    [InlineData("1e2px", true)]
+    [InlineData("50%", true)]
+    [InlineData("10DVH", true)]
+    [InlineData("10", false)]
+    [InlineData("-5px", false)]
+    [InlineData("-5%", false)]
+    [InlineData("10deg", false)]
+    [InlineData("1fr", false)]
+    [InlineData("10xp", false)]
+    // Units that only layout can resolve.
+    [InlineData("10cqw", true)]
+    [InlineData("1.5cqmin", true)]
+    [InlineData("2rcap", true)]
+    [InlineData("-10cqw", false)]
+    [InlineData("cqw", false)]
+    [InlineData("10xcqw", false)]
+    // A calculation is brought into range, and a function that the engine does not know passes.
+    [InlineData("calc(-10px)", true)]
+    [InlineData("calc(10px + 5%)", true)]
+    [InlineData("calc(1)", false)]
+    [InlineData("min(10px, 5%)", true)]
+    [InlineData("calc-size(auto, size * 2)", true)]
+    [InlineData("anchor-size(--a width)", true)]
+    [InlineData("calc-size(auto, size) 10px", false)]
+    [InlineData("url(a.png)", false)]
+    [InlineData("var(--w)", true)]
+    [InlineData("inherit", true)]
+    public void A_Logical_Size_Has_To_Be_A_Size(string value, bool acceptable)
+    {
+        Assert.Equal(acceptable, CssDeclarationValidator.IsAcceptableDeclarationValue("inline-size", value));
+        Assert.Equal(acceptable, CssDeclarationValidator.IsAcceptableDeclarationValue("block-size", value));
+        Assert.Equal(acceptable, CssStyleEngine.EvaluatesSupportsCondition($"(inline-size: {value})"));
+    }
+
+    // In quirks mode a length needs no unit.
+    [Fact]
+    public void A_Logical_Size_Is_Read_In_Quirks_Mode_Without_A_Unit()
+    {
+        var before = CssDocumentMode.QuirksMode;
+        try
+        {
+            CssDocumentMode.QuirksMode = true;
+            Assert.True(CssDeclarationValidator.IsAcceptableDeclarationValue("inline-size", "10"));
+            Assert.False(CssDeclarationValidator.IsAcceptableDeclarationValue("inline-size", "-10"));
+        }
+        finally
+        {
+            CssDocumentMode.QuirksMode = before;
+        }
+    }
+
     [Fact]
     public void IsAcceptableDeclarationValue_Is_Case_Insensitive_On_Property_And_Value()
     {
