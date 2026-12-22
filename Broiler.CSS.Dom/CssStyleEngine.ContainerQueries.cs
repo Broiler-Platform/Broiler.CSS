@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Runtime.CompilerServices;
 using System.Text;
+using System.Threading;
 using Broiler.CSS.Cssom;
 using Broiler.Dom;
 
@@ -20,6 +21,12 @@ namespace Broiler.CSS.Dom;
 /// container of its own.
 /// </para>
 /// <para>
+/// An <c>inline-size</c> container has one axis, which is its width, or in a vertical writing mode its
+/// height. <c>width</c> and <c>height</c> are the same in every container; which of them
+/// <c>inline-size</c> and <c>block-size</c> are is up to the writing mode of the container that is asked,
+/// and not to that of the element.
+/// </para>
+/// <para>
 /// The engine resolves a query container's size from the container's own declared
 /// <c>width</c>/<c>height</c> (explicit lengths and viewport units) rather than from layout, because
 /// the cascade runs before layout. Explicitly-sized containers (the common modal / dialog /
@@ -32,7 +39,7 @@ namespace Broiler.CSS.Dom;
 /// <c>bool?</c> of the methods below: a feature it does not know, a malformed range, a bound it cannot
 /// read (one in percent or container units, or in viewport units where there is no viewport), a query
 /// function it does not support, a condition outside the grammar, and every size in a query that needs
-/// an axis no container has, such as the height where all are <c>inline-size</c> containers. As with
+/// axes no container has, such as width and height where all are <c>inline-size</c> containers. As with
 /// <see cref="MediaMatch"/>, a plain bool would let <c>not</c> turn a condition the engine cannot honour
 /// into one that matches everything. The operators <c>!</c>, <c>&amp;</c> and <c>|</c> of <c>bool?</c>
 /// are three-valued logic: <c>not</c> unknown is unknown, unknown <c>and</c> false is false, unknown
@@ -109,13 +116,13 @@ public sealed partial class CssStyleEngine
 
     /// <summary>
     /// Evaluates a condition against the containers found for its query. If the size container lacks an
-    /// axis that the query needs, all of the query, its widths too, is asked again of the next one
-    /// further out that has both axes. Every size in it is unknown if there is none.
+    /// axis that the query needs, all of the query, also for the size it has, is asked again of the next
+    /// one further out that lacks none. Every size in it is unknown if there is none.
     /// </summary>
     /// <remarks>
     /// <para>
-    /// Which axes a query needs shows only as its features are read. A query for only a width has its
-    /// answer then, and does not pay for a search further out.
+    /// Which axes a query needs shows only as its features are read. A query for only the size that the
+    /// container has gets its answer then, and does not pay for a search further out.
     /// </para>
     /// <para>
     /// Not inlined, for two reasons. The search in the caller goes up the tree recursively, and would
@@ -129,10 +136,10 @@ public sealed partial class CssStyleEngine
     {
         var containers = new QueryContainers { Size = sizeContainer, Style = styleContainer };
         var answer = EvaluateContainerCondition(condition, ref containers);
-        if (!containers.NeedsBlockAxis || sizeContainer is not { HasBlockAxis: false } nearest)
+        if (sizeContainer is null || !LacksAxis(sizeContainer, containers.Needed))
             return answer;
 
-        containers.Size = FindQueryContainer(nearest.Element, null, name, needsBlockAxis: true);
+        containers.Size = FindQueryContainer(sizeContainer.Element, null, name, containers.Needed);
         return EvaluateContainerCondition(condition, ref containers);
     }
 
@@ -225,11 +232,31 @@ public sealed partial class CssStyleEngine
     }
 
     /// <summary>
-    /// The size container found for a query. A size is null if it needs layout. An <c>inline-size</c>
+    /// The axes that the size features of a query need a container to have. The inline axis is not among
+    /// them, as every size container has it. It is up to the writing mode of the container which of the two
+    /// physical axes that is.
+    /// </summary>
+    [Flags]
+    private enum ContainerAxes
+    {
+        None = 0,
+        Width = 1,
+        Height = 2,
+        Block = 4,
+    }
+
+    /// <summary>
+    /// An element that is a size container. A size is null if it needs layout. An <c>inline-size</c>
     /// container has no block axis.
     /// </summary>
-    private readonly record struct ContainerBox(
-        DomElement Element, double? InlineSize, double? BlockSize, bool HasBlockAxis);
+    private sealed record ContainerBox(DomElement Element, double? Width, double? Height, bool HasBlockAxis)
+    {
+        /// <summary>
+        /// Which of the two sizes is on its inline axis, or <see cref="ContainerAxes.None"/> while that is up
+        /// to an ancestor that no query has asked yet: see <see cref="InlineAxisOf"/>.
+        /// </summary>
+        public ContainerAxes InlineAxis { get; set; }
+    }
 
     /// <summary>The containers a query is asked of, and what it turned out to need of them.</summary>
     private struct QueryContainers
@@ -241,10 +268,10 @@ public sealed partial class CssStyleEngine
         public DomElement? Style;
 
         /// <summary>
-        /// Set by a size feature that only a container with a block axis can answer, whether or not
-        /// <see cref="Size"/> has one.
+        /// The axes that the size features have asked for. Where <see cref="Size"/> lacks one of them, the
+        /// answer does not count.
         /// </summary>
-        public bool NeedsBlockAxis;
+        public ContainerAxes Needed;
     }
 
     /// <summary>
@@ -254,48 +281,71 @@ public sealed partial class CssStyleEngine
     /// <c>container-name</c> includes <paramref name="name"/> when one is given. For a pseudo-element the
     /// search includes the originating element itself (the pseudo is its child); for a real element it
     /// starts at the parent. Returns the container's resolved content-box sizes, or <c>null</c> when none
-    /// is found. With <paramref name="needsBlockAxis"/> an <c>inline-size</c> container does not do.
+    /// is found. A container that lacks one of the <paramref name="needed"/> axes does not do.
     /// </summary>
     private ContainerBox? FindQueryContainer(
-        DomElement element, string? pseudoElement, string? name, bool needsBlockAxis = false)
+        DomElement element, string? pseudoElement, string? name, ContainerAxes needed = ContainerAxes.None)
     {
         var start = pseudoElement is not null ? element : element.ParentElement;
         for (var ancestor = start; ancestor is not null; ancestor = ancestor.ParentElement)
         {
             var declared = GetCascadedDeclarationMap(ancestor, null, includeInlineStyle: true);
-            if (!IsSizeContainer(ancestor, declared, name, needsBlockAxis, out var hasBlockAxis, out var source))
-            {
-                // The elements in between inherit the same type, or the same names.
-                ancestor = source;
-                continue;
-            }
+            if (AsQueryContainer(ancestor, declared, name, needed, out var source) is { } container)
+                return container;
 
-            var inlineSize = ResolveContainerLength(declared.Values.GetValueOrDefault("width"));
-            var blockSize = hasBlockAxis ? ResolveContainerLength(declared.Values.GetValueOrDefault("height")) : null;
-            return new ContainerBox(ancestor, inlineSize, blockSize, hasBlockAxis);
+            // The elements in between inherit what does not fit.
+            ancestor = source;
         }
 
         return null;
     }
 
     /// <summary>
-    /// Whether <paramref name="element"/>, whose cascade is <paramref name="declared"/>, is a size container
-    /// that <see cref="FindQueryContainer"/> looks for. If it is not, the type or the names that do not fit
-    /// come from <paramref name="source"/>. Not inlined: that search goes up the tree recursively, and would
-    /// take more room on the stack at every level.
+    /// <paramref name="element"/>, whose cascade is <paramref name="declared"/>, as a container that
+    /// <see cref="FindQueryContainer"/> looks for, or null if it is none. What does not fit then comes from
+    /// <paramref name="source"/>. Not inlined: that search goes up the tree recursively, and would take more
+    /// room on the stack at every level.
     /// </summary>
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private bool IsSizeContainer(
-        DomElement element, CascadedDeclarations declared, string? name, bool needsBlockAxis,
-        out bool hasBlockAxis, out DomElement source)
+    private ContainerBox? AsQueryContainer(
+        DomElement element, CascadedDeclarations declared, string? name, ContainerAxes needed, out DomElement source)
     {
-        var type = ResolveContainerProperty(element, declared, "container-type", out source);
-        hasBlockAxis = HasKeyword(type, "size");
-        if (!hasBlockAxis && (needsBlockAxis || !HasKeyword(type, "inline-size")))
-            return false;
+        source = element;
+        var container = declared.Container ??= CreateContainer(element, declared, out source);
+        if (container is null)
+            return null;
+
+        // Another element can have an axis that this one lacks, even if it has the type from the same source:
+        // that is up to the writing mode.
+        source = element;
+        if (LacksAxis(container, needed))
+            return null;
 
         return name is null ||
-            ContainerNameMatches(ResolveContainerProperty(element, declared, "container-name", out source), name);
+            ContainerNameMatches(ResolveContainerProperty(element, declared, "container-name", out source), name)
+            ? container
+            : null;
+    }
+
+    /// <summary>
+    /// The size container that <paramref name="element"/> is by its cascade, <paramref name="declared"/>, or
+    /// null if its type, which comes from <paramref name="source"/>, makes it none.
+    /// </summary>
+    private ContainerBox? CreateContainer(DomElement element, CascadedDeclarations declared, out DomElement source)
+    {
+        var type = ResolveContainerProperty(element, declared, "container-type", out source);
+        var hasBlockAxis = HasKeyword(type, "size");
+        if (!hasBlockAxis && !HasKeyword(type, "inline-size"))
+            return null;
+
+        return new ContainerBox(
+            element,
+            ResolveContainerLength(declared.Values.GetValueOrDefault("width")),
+            ResolveContainerLength(declared.Values.GetValueOrDefault("height")),
+            hasBlockAxis)
+        {
+            InlineAxis = DeclaredInlineAxis(element, declared.Values),
+        };
     }
 
     /// <summary>
@@ -353,6 +403,125 @@ public sealed partial class CssStyleEngine
         }
 
         return false;
+    }
+
+    /// <summary>
+    /// Whether <paramref name="container"/> lacks one of the <paramref name="needed"/> axes. An
+    /// <c>inline-size</c> container has only its inline axis, which is the width, or in a vertical writing
+    /// mode the height.
+    /// </summary>
+    private bool LacksAxis(ContainerBox container, ContainerAxes needed)
+    {
+        if (container.HasBlockAxis)
+            return false;
+
+        // The writing mode is looked for only where the answer is up to it.
+        return needed switch
+        {
+            ContainerAxes.None => false,
+            ContainerAxes.Width or ContainerAxes.Height => needed != InlineAxisOf(container),
+            _ => true,
+        };
+    }
+
+    /// <summary>
+    /// Which of the two sizes of <paramref name="container"/> is on its inline axis: the width, or in a
+    /// vertical writing mode the height.
+    /// </summary>
+    private ContainerAxes InlineAxisOf(ContainerBox container)
+    {
+        // The answer can be kept here without a look at the generation: what makes it out of date drops the
+        // container too.
+        if (container.InlineAxis == ContainerAxes.None)
+            container.InlineAxis = InheritedInlineAxis(container.Element.ParentElement);
+        return container.InlineAxis;
+    }
+
+    /// <summary>
+    /// The inline axis that <paramref name="parent"/> passes down to its children with its writing mode.
+    /// </summary>
+    /// <remarks>
+    /// The writing mode is found in the cascades of the ancestors, and not in <c>GetComputedStyle</c>, for
+    /// the reason <see cref="ResolveStyleQueryProperty"/> gives. Any of them can declare one, if only in an
+    /// inline style that the host alone knows, so all of them have to be asked, but each only once. They
+    /// are walked up to the nearest one already known and resolved downwards from there, as in
+    /// <see cref="GetResolvedCustomProperties(DomElement, Dictionary{string, CustomPropertyRegistration})"/>.
+    /// </remarks>
+    private ContainerAxes InheritedInlineAxis(DomElement? parent)
+    {
+        var mode = RenderMode.Current;
+        var axis = ContainerAxes.Width; // Of horizontal-tb, the initial value.
+        var chain = new List<DomElement>();
+        int generation;
+        bool inSheets;
+        Dictionary<DomElement, ContainerAxes>? known;
+        lock (_sync)
+        {
+            generation = _cacheGeneration;
+            inSheets = GetOrBuildRuleIndex(mode).DeclaresWritingMode;
+            if (!_inheritedInlineAxes.TryGetValue(mode, out known))
+                _inheritedInlineAxes[mode] = known = [];
+
+            for (var current = parent; current is not null; current = current.ParentElement)
+            {
+                if (known.TryGetValue(current, out var found))
+                {
+                    axis = found;
+                    break;
+                }
+
+                chain.Add(current);
+            }
+        }
+
+        Interlocked.Add(ref _writingModeResolutionCount, chain.Count);
+        for (var index = chain.Count - 1; index >= 0; index--)
+        {
+            var current = chain[index];
+
+            // Where no rule declares a writing mode, only an inline style can. The cascade of an ancestor may
+            // not be known yet, and to compute it for all of them, only to find none, took a single
+            // GetCascadedDeclaredValues 28 times as long, 40 elements deep.
+            if (inSheets || InlineStyleOf(current)?.Contains("writing-mode", StringComparison.OrdinalIgnoreCase) == true)
+            {
+                var cascade = GetCascadedDeclarationMap(current, null, includeInlineStyle: true);
+                if (DeclaredInlineAxis(current, cascade.Values) is not ContainerAxes.None and var declared)
+                    axis = declared;
+            }
+
+            StoreIfCurrent(known, current, axis, generation);
+        }
+
+        return axis;
+    }
+
+    /// <summary>How many ancestors have been asked for their writing mode: a test's measure of the memo.</summary>
+    internal int WritingModeResolutionCount => _writingModeResolutionCount;
+
+    private int _writingModeResolutionCount;
+
+    /// <summary>
+    /// The inline axis in the writing mode that <paramref name="element"/> declares in its cascade, or
+    /// <see cref="ContainerAxes.None"/> if it takes that of its parent: where it declares none, a keyword
+    /// such as <c>unset</c>, or what is no writing mode, which a browser drops.
+    /// </summary>
+    private ContainerAxes DeclaredInlineAxis(DomElement element, IReadOnlyDictionary<string, string> declared)
+    {
+        if (!declared.TryGetValue("writing-mode", out var value))
+            return ContainerAxes.None;
+
+        if (ContainsSubstitutionFunction(value))
+        {
+            var customProperties = GetResolvedCustomProperties(element, CollectCustomPropertyRegistrations());
+            value = ResolveKnownCustomProperties(value, name => customProperties.GetValueOrDefault(name));
+        }
+
+        if (CssWritingMode.IsVertical(value))
+            return ContainerAxes.Height;
+
+        return IsKeyword(value, "horizontal-tb") || IsKeyword(value, "initial")
+            ? ContainerAxes.Width
+            : ContainerAxes.None;
     }
 
     /// <summary>
@@ -812,24 +981,35 @@ public sealed partial class CssStyleEngine
     /// <summary>
     /// The container's size on the axis the feature <paramref name="name"/> asks about, or null if it
     /// needs layout. Returns false, which makes the feature unknown, for a name the engine does not
-    /// evaluate and for an axis the container does not have.
+    /// evaluate and where there is no container. Notes what axis the container has to have for it.
     /// </summary>
-    private static bool TryGetAxisSize(string name, ref QueryContainers containers, out double? size)
+    private bool TryGetAxisSize(string name, ref QueryContainers containers, out double? size)
     {
         size = null;
+        var container = containers.Size;
         switch (name)
         {
-            case "width" or "inline-size":
-                size = containers.Size?.InlineSize;
-                return containers.Size is not null;
-            case "height" or "block-size":
-                containers.NeedsBlockAxis = true;
-                size = containers.Size?.BlockSize;
-                return containers.Size is { HasBlockAxis: true };
+            case "width":
+                containers.Needed |= ContainerAxes.Width;
+                size = container?.Width;
+                return container is not null;
+            case "height":
+                containers.Needed |= ContainerAxes.Height;
+                size = container?.Height;
+                return container is not null;
+            case "inline-size":
+                if (container is not null)
+                    size = InlineAxisOf(container) == ContainerAxes.Width ? container.Width : container.Height;
+                return container is not null;
+            case "block-size":
+                containers.Needed |= ContainerAxes.Block;
+                if (container is not null)
+                    size = InlineAxisOf(container) == ContainerAxes.Width ? container.Height : container.Width;
+                return container is not null;
             case "aspect-ratio" or "orientation":
                 // The engine does not evaluate these two. They take both axes though, which decides what
                 // container the rest of the query is asked of.
-                containers.NeedsBlockAxis = true;
+                containers.Needed |= ContainerAxes.Width | ContainerAxes.Height;
                 return false;
             default:
                 return false;
