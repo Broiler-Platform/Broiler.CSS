@@ -1462,7 +1462,13 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
     private bool SelectorMatchesComputedStyleTarget(DomElement element, string selector, string? pseudoElement)
     {
         if (pseudoElement is null)
-            return !ContainsPseudoElementSelector(selector) && _matcher.Matches(element, selector);
+        {
+            return !ContainsPseudoElementSelector(selector)
+                && _matcher.Matches(element, selector)
+                // One colon with more after it, as in `a:before:hover`, takes reading the selector to see, so
+                // that is left for the few that match.
+                && CssSelectorMatcher.PseudoElementStart(selector) < 0;
+        }
 
         if (!TryStripPseudoElementSelector(selector, pseudoElement, out var baseSelector))
             return false;
@@ -1471,8 +1477,8 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
     }
 
     /// <summary>
-    /// Whether <paramref name="selector"/> is for a pseudo-element, so that its rule does not style the
-    /// element itself.
+    /// Whether <paramref name="selector"/> is for a pseudo-element, which it ends in or spells with two
+    /// colons, so that its rule does not style the element itself.
     /// </summary>
     /// <remarks>
     /// A <c>::</c> in an argument or a value does not make it one. It used to, which lost the rules of
@@ -1486,7 +1492,7 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
             || EndsWithPseudoElement(selector, ":first-line")
             || EndsWithPseudoElement(selector, ":first-letter")
             // Asked last: it has to read the selector, and most that have a `::` end in one of these.
-            || CssSelectorMatcher.PseudoElementStart(selector) >= 0;
+            || CssSelectorMatcher.PseudoElementStart(selector, oneColon: false) >= 0;
     }
 
     /// <summary>
@@ -1502,25 +1508,24 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
     private static bool TryStripPseudoElementSelector(string selector, string pseudoElement, out string baseSelector)
     {
         baseSelector = selector;
-        // Ending the selector, it is not in an argument or a value: those would still have to be closed.
-        if (EndsWithPseudoElement(selector, pseudoElement))
-        {
-            // A bare pseudo-element selector (e.g. `::backdrop`) has an empty base
-            // and is equivalent to `*::backdrop`: it targets the pseudo-element of
-            // any originating element. Match it as the universal selector rather
-            // than rejecting it (which dropped author `::backdrop { … }` rules).
-            baseSelector = OriginatingSelector(selector[..^pseudoElement.Length]);
-            return true;
-        }
-
-        // The one-colon spelling, of a selector that names no other pseudo-element. A `::` in an argument
-        // or a value is not one: `a[title="::x"]:before` is for ::before.
-        var singleColonSuffix = pseudoElement[1..];
-        if (!EndsWithPseudoElement(selector, singleColonSuffix)
-            || CssSelectorMatcher.PseudoElementStart(selector) >= 0)
+        // Both spellings end like this, and hardly any selector does.
+        if (!EndsWithPseudoElement(selector, pseudoElement[1..]))
             return false;
 
-        baseSelector = OriginatingSelector(selector[..^singleColonSuffix.Length]);
+        // It has to be the first pseudo-element the selector names. A second one is not of the element:
+        // `x-button::part(label)::before` is for the box of an element in the button's shadow tree, and gave
+        // the button one, and `li::before::marker` is for the marker of a box. One in an argument or a value
+        // does not count, so `a[title="::x"]:before` is for ::before. Nor does `:marker`, which has only the
+        // two-colon spelling.
+        var start = CssSelectorMatcher.PseudoElementStart(selector);
+        if (start < 0 || NormalizePseudoElement(selector[start..]) != pseudoElement)
+            return false;
+
+        // A bare pseudo-element selector (e.g. `::backdrop`) has an empty base
+        // and is equivalent to `*::backdrop`: it targets the pseudo-element of
+        // any originating element. Match it as the universal selector rather
+        // than rejecting it (which dropped author `::backdrop { … }` rules).
+        baseSelector = OriginatingSelector(selector[..start]);
         return true;
     }
 

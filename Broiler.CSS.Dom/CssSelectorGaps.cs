@@ -7,16 +7,17 @@ namespace Broiler.CSS.Dom;
 public enum CssSelectorGapKind
 {
     /// <summary>
-    /// A pseudo-class the specs define and the matcher does not implement, or any vendor-prefixed
-    /// one (<c>:read-only</c>, <c>:-moz-focusring</c>, <c>:-webkit-autofill</c>): it matches EVERY
+    /// A pseudo-class the specs define and the matcher does not implement, or a vendor-prefixed one
+    /// (<c>:read-only</c>, <c>:-webkit-autofill</c>, <c>:-ms-input-placeholder</c>): it matches EVERY
     /// element, so its rule applies where a browser would apply it only to some.
     /// </summary>
     Guessed,
 
     /// <summary>
-    /// A pseudo-class no spec defines, or one browsers removed (<c>:bogus</c>, <c>:matches()</c>): it
-    /// matches nothing. A browser drops the whole rule; the cascade here drops only the selector it is
-    /// in, so the rest of a selector list still applies.
+    /// A pseudo-class no spec defines, one browsers removed, or one of Mozilla's own (<c>:bogus</c>,
+    /// <c>:matches()</c>, <c>:-moz-focusring</c>), or one its argument makes invalid
+    /// (<c>:host(::before)</c>): it matches nothing. A browser drops the whole rule; the cascade here
+    /// drops only the selector it is in, so the rest of a selector list still applies.
     /// </summary>
     Invalid,
 
@@ -42,9 +43,10 @@ public enum CssSelectorGapKind
 
     /// <summary>
     /// A pseudo-element the cascade does not style (<c>::placeholder</c>, <c>::-webkit-scrollbar</c>,
-    /// <c>::part()</c>, or a supported one followed by more, such as <c>::before:hover</c>): its rule
-    /// reaches nothing. One in the list of an <c>:is()</c> or <c>:where()</c> only takes its own selector
-    /// out of the list, as in a browser: <c>:is(.btn, .btn::before)</c> matches <c>.btn</c>.
+    /// <c>::part()</c>, or a supported one followed by more, such as <c>::before:hover</c> or
+    /// <c>::before::marker</c>): its rule reaches nothing. One in the list of an <c>:is()</c> or
+    /// <c>:where()</c> only takes its own selector out of the list, as in a browser:
+    /// <c>:is(.btn, .btn::before)</c> matches <c>.btn</c>.
     /// </summary>
     UnstyledPseudoElement,
 }
@@ -71,13 +73,13 @@ public sealed partial class CssSelectorMatcher
     /// <para>
     /// The selector arguments of <c>:is()</c>, <c>:where()</c>, <c>:not()</c>, <c>:has()</c>,
     /// <c>:-webkit-any()</c> and the <c>of S</c> of the <c>:nth-*()</c> pseudo-classes are looked into.
-    /// A pseudo-element is judged as the cascade judges it: by the text after the selector's last
-    /// <c>::</c> that is not in an argument or an attribute's value, which must be one
+    /// A pseudo-element is judged as the cascade judges it: by all of the selector from the first one on
+    /// that is not in an argument or an attribute's value, which must be one
     /// <see cref="CssStyleEngine.NormalizePseudoElement"/> knows. The legacy single-colon
     /// <c>:before</c>, <c>:after</c>, <c>:first-line</c> and <c>:first-letter</c> are pseudo-elements
-    /// the cascade styles. None is valid in an argument, in either spelling, and every one there is
-    /// reported. Parts the compound scanner skips without a pseudo-class (a namespace prefix, the column
-    /// combinator) are not.
+    /// the cascade styles where nothing follows them. None is valid in an argument, in either spelling,
+    /// and every one there is reported. Parts the compound scanner skips without a pseudo-class (a
+    /// namespace prefix, the column combinator) are not.
     /// </para>
     /// </remarks>
     public static IReadOnlyList<CssSelectorGap> DescribeGaps(string? selectorList)
@@ -98,21 +100,17 @@ public sealed partial class CssSelectorMatcher
         if (depth > 32)
             return;
 
-        var pseudoElement = PseudoElementStart(selector, last: true);
+        var pseudoElement = PseudoElementStart(selector);
         var subject = pseudoElement >= 0 ? selector[..pseudoElement] : selector;
         foreach (var part in SplitParts(subject))
         {
             foreach (var pseudo in ExtractPseudos(part.Compound))
             {
-                if (depth > 0 && IsOneColonPseudoElement(pseudo))
-                {
-                    gaps.Add(new CssSelectorGap(":" + pseudo.WrittenName, CssSelectorGapKind.UnstyledPseudoElement));
-                    continue;
-                }
-
                 var name = pseudo.Name.ToLowerInvariant();
                 if (ClassifyPseudoClass(name) is { } kind)
                 {
+                    if (kind == CssSelectorGapKind.Guessed && MakesSelectorInvalid(pseudo, depth))
+                        kind = CssSelectorGapKind.Invalid;
                     var text = pseudo.Argument is null ? ":" + pseudo.WrittenName : $":{pseudo.WrittenName}({pseudo.Argument})";
                     gaps.Add(new CssSelectorGap(text, kind));
                     continue;
@@ -126,8 +124,7 @@ public sealed partial class CssSelectorMatcher
         if (pseudoElement >= 0 && depth == 0)
         {
             var text = selector[pseudoElement..].Trim();
-            var normalized = CssStyleEngine.NormalizePseudoElement(text);
-            if (normalized is null || !normalized.Equals(text, StringComparison.OrdinalIgnoreCase))
+            if (CssStyleEngine.NormalizePseudoElement(text) is null)
                 gaps.Add(new CssSelectorGap(text, CssSelectorGapKind.UnstyledPseudoElement));
         }
         else if (pseudoElement >= 0)
@@ -180,7 +177,7 @@ public sealed partial class CssSelectorMatcher
         "hover" or "active" or "focus" or "focus-visible" or "focus-within" or "visited" or "target"
             or "autofill" or "user-valid" or "user-invalid" or "popover-open" or "modal" => CssSelectorGapKind.Interactive,
         "target-within" => CssSelectorGapKind.NotModeled,
-        _ when name.StartsWith('-') || RecognizedPseudoClasses.Contains(name) => CssSelectorGapKind.Guessed,
+        _ when IsGuessed(name) => CssSelectorGapKind.Guessed,
         _ => CssSelectorGapKind.Invalid,
     };
 

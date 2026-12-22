@@ -55,7 +55,7 @@ public sealed class CssSelectorMatcherPseudoElementTests
     [InlineData("a:nth-child(1 of a, :before)")]
     [InlineData("a:nth-of-type(n::before)")]
     [InlineData(":host(::before)")]
-    [InlineData("a:-moz-whatever(b::before)")]
+    [InlineData("a:-webkit-whatever(b::before)")]
     [InlineData("a:not(:host(::before))")]
     [InlineData(@"a:n\ot(::before)")]
     public void A_Pseudo_Element_In_An_Argument_Matches_Nothing(string selector)
@@ -84,6 +84,31 @@ public sealed class CssSelectorMatcherPseudoElementTests
     {
         Assert.True(new CssSelectorMatcher().TryMatch(CreateLink(), selector, out var matches));
         Assert.True(matches);
+    }
+
+    /// <summary>
+    /// One colon starts a pseudo-element before one of the four names, however that is written, and before no
+    /// other name. In a value or in the name of a class it starts nothing.
+    /// </summary>
+    [Theory]
+    [InlineData("a:is(:first-child)", true)]
+    [InlineData("a:not(:first-of-type)", false)]
+    [InlineData("a:not([title=\":before\"])", true)]
+    [InlineData(@"a:not(.x\:before)", true)]
+    [InlineData(@"a:not(b:b\65 fore)", false)]
+    [InlineData("a:is(:before(x), b)", false)]
+    public void Only_The_Four_Names_Make_One_Colon_A_Pseudo_Element(string selector, bool expected)
+    {
+        Assert.True(new CssSelectorMatcher().TryMatch(CreateLink(), selector, out var matches));
+        Assert.Equal(expected, matches);
+    }
+
+    /// <summary>It is left on the compound, unlike two colons, so an element of another type is a plain "no".</summary>
+    [Fact]
+    public void One_Colon_Has_A_Strict_No_For_Another_Element()
+    {
+        Assert.True(new CssSelectorMatcher().TryMatch(CreateLink().ParentElement!, "a:before", out var matches));
+        Assert.False(matches);
     }
 
     /// <summary>
