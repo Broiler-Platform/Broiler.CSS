@@ -10,21 +10,30 @@ namespace Broiler.CSS.Dom;
 /// rule applies its contents only when the element's query container satisfies the size condition.
 /// </summary>
 /// <remarks>
+/// <para>
 /// The engine resolves a query container's size from the container's own declared
 /// <c>width</c>/<c>height</c> (explicit lengths and viewport units) rather than from layout, because
-/// the cascade runs before layout. A container whose size cannot be resolved without layout
-/// (<c>auto</c>/percentage) — or a container that cannot be found, or a feature that is not a
-/// supported size feature (including <c>style()</c> queries) — makes the query <em>false</em>, which
-/// is exactly the pre-support behaviour of dropping the rule, so an unresolved query never applies a
-/// declaration that would not have applied before. Explicitly-sized containers (the common modal /
-/// dialog / fixed-width cases) evaluate correctly.
+/// the cascade runs before layout. Explicitly-sized containers (the common modal / dialog /
+/// fixed-width cases) evaluate correctly. Where there is no such size (<c>auto</c>, a percentage, an
+/// axis without containment, no size container at all) a size feature is <em>false</em>, and its
+/// negation therefore true.
+/// </para>
+/// <para>
+/// What the engine cannot judge is not false but <em>unknown</em>, which is null in the
+/// <c>bool?</c> of the methods below: a feature it does not know, a malformed range, a bound it cannot
+/// read, a query function it does not support. As with <see cref="MediaMatch"/>, a plain bool would let
+/// <c>not</c> turn a condition the engine cannot honour into one that matches everything. The
+/// operators <c>!</c>, <c>&amp;</c> and <c>|</c> of <c>bool?</c> are three-valued logic: <c>not</c>
+/// unknown is unknown, unknown <c>and</c> false is false, unknown <c>or</c> true is true. Chromium is
+/// stricter: there a query with anything unknown in it never applies, whatever the rest of it says.
+/// </para>
 /// </remarks>
 public sealed partial class CssStyleEngine
 {
     /// <summary>
     /// Evaluates an <c>@container</c> prelude for (<paramref name="element"/>,
     /// <paramref name="pseudoElement"/>): resolves the query container and tests the size condition
-    /// against it. Returns <c>false</c> (rule dropped) when no container matches or the size is
+    /// against it. Returns <c>false</c> (rule dropped) when no container matches or the condition is
     /// unknown.
     /// </summary>
     private bool EvaluateContainerQuery(string prelude, DomElement element, string? pseudoElement)
@@ -46,8 +55,9 @@ public sealed partial class CssStyleEngine
         if (sizeContainer is null && styleContainer is null)
             return false;
 
+        // Only here, where nothing is left to negate it, does unknown count as false.
         return EvaluateContainerCondition(
-            condition, sizeContainer?.InlineSize, sizeContainer?.BlockSize, styleContainer);
+            condition, sizeContainer?.InlineSize, sizeContainer?.BlockSize, styleContainer) ?? false;
     }
 
     /// <summary>
@@ -160,22 +170,22 @@ public sealed partial class CssStyleEngine
     /// Bounds <c>@container</c> condition nesting. Every recursion step consumes at least one
     /// character of the prelude, so no real query comes close to this; the cap exists because a
     /// .NET stack overflow cannot be caught and kills the process outright, so a future grammar gap
-    /// must degrade to "query false" (the rule is dropped) rather than take the host down.
+    /// must degrade to "query unknown" (the rule is dropped) rather than take the host down.
     /// </summary>
     private const int MaxContainerConditionDepth = 32;
 
-    private bool EvaluateContainerCondition(
+    private bool? EvaluateContainerCondition(
         string condition, double? inlineSize, double? blockSize, DomElement? styleContainer,
         int depth = 0)
     {
         if (depth > MaxContainerConditionDepth)
-            return false;
+            return null;
 
         var tokens = TokenizeContainerCondition(condition);
-        if (tokens.Count == 0)
-            return false;
 
+        // Null is the answer unknown, so it cannot also say that there was no operand yet.
         bool? accumulated = null;
+        var isFirstOperand = true;
         string? op = null;
         var negateNext = false;
 
@@ -200,12 +210,13 @@ public sealed partial class CssStyleEngine
                 negateNext = false;
             }
 
-            accumulated = accumulated is null
+            accumulated = isFirstOperand
                 ? value
-                : op == "or" ? accumulated.Value || value : accumulated.Value && value;
+                : op == "or" ? accumulated | value : accumulated & value;
+            isFirstOperand = false;
         }
 
-        return accumulated ?? false;
+        return accumulated;
     }
 
     /// <summary>Splits a condition into top-level tokens: parenthesised groups (nesting respected) and
@@ -279,7 +290,7 @@ public sealed partial class CssStyleEngine
         return tokens;
     }
 
-    private bool EvaluateContainerGroup(
+    private bool? EvaluateContainerGroup(
         string group, double? inlineSize, double? blockSize, DomElement? styleContainer, int depth)
     {
         var inner = group.Trim();
@@ -290,21 +301,26 @@ public sealed partial class CssStyleEngine
             return EvaluateStyleFeature(styleFeature, styleContainer);
 
         // Any other lone query function — anchored(), scroll-state(), a future one — is
-        // <general-enclosed> in css-conditional-5 and evaluates false, exactly like an unsupported
+        // <general-enclosed> in css-conditional-5 and unknown, exactly like an unsupported
         // feature. It has to be answered here rather than treated as nesting: its argument list is
         // parenthesised but is not a container condition, so recursing re-tokenized the identical
         // single token forever.
         if (IsFunctionToken(inner))
-            return false;
+            return null;
 
-        if (TryUnwrapGroup(inner, out var unwrapped))
-            inner = unwrapped;
+        // A feature has parentheses of its own. The words of `(width > 5px and height > 5px)` get here
+        // one by one, and none of them is a query: `height`, read as one, could be false and let a
+        // `not` match.
+        if (!TryUnwrapGroup(inner, out var unwrapped))
+            return null;
+
+        inner = unwrapped;
 
         if (TryReadStyleFeature(inner, out styleFeature))
             return EvaluateStyleFeature(styleFeature, styleContainer);
 
         if (IsFunctionToken(inner))
-            return false;
+            return null;
 
         // A nested query (a parenthesised group, or an and/or/not combination) recurses; otherwise
         // this is a single size feature.
@@ -327,7 +343,7 @@ public sealed partial class CssStyleEngine
     {
         // A leading '(' that never closes is malformed, not nesting. Recursing on it would hand the
         // same unbalanced text back to the tokenizer unchanged; treating it as a size feature makes
-        // the query false, which is how every other unparsable prelude already behaves.
+        // the query unknown, which is how every other unparsable prelude already behaves.
         if (inner.StartsWith('(') && MatchParen(inner, 0) > 0)
             return true;
 
@@ -418,24 +434,24 @@ public sealed partial class CssStyleEngine
     /// Only the custom-property form is supported. A registered (<c>@property</c>) or plain custom
     /// property is looked up on the container, its <c>contrast-color()</c> resolved, and compared
     /// to the queried value after whitespace normalisation — css-contain-3 compares computed
-    /// values, and for a custom property that is its token stream. A query naming a non-custom
-    /// property returns false, matching the pre-support behaviour of dropping the rule rather than
-    /// applying a declaration on a guess.
+    /// values, and for a custom property that is its token stream. A property the container does not
+    /// have is a mismatch. Any other query, one naming a non-custom property or giving no value, is
+    /// unknown, so that neither it nor its negation applies a declaration on a guess.
     /// </para>
     /// </summary>
-    private bool EvaluateStyleFeature(string feature, DomElement? container)
+    private bool? EvaluateStyleFeature(string feature, DomElement? container)
     {
         if (container is null)
-            return false;
+            return null;
 
         var colon = feature.IndexOf(':');
         if (colon < 0)
-            return false;
+            return null;
 
         var name = feature[..colon].Trim();
         var expected = feature[(colon + 1)..].Trim();
         if (!name.StartsWith("--", StringComparison.Ordinal) || expected.Length == 0)
-            return false;
+            return null;
 
         var actual = ResolveStyleQueryProperty(container, name);
         if (actual is null)
@@ -493,11 +509,9 @@ public sealed partial class CssStyleEngine
         return sb.ToString();
     }
 
-    private static bool EvaluateSizeFeature(string feature, double? inlineSize, double? blockSize)
+    private static bool? EvaluateSizeFeature(string feature, double? inlineSize, double? blockSize)
     {
         var f = feature.Trim();
-        if (f.Length == 0)
-            return false;
 
         string name;
         List<(MediaFeatureRange Range, string Value)> bounds;
@@ -525,29 +539,50 @@ public sealed partial class CssStyleEngine
         else if (!TryParseRangeCondition(f, out name, out bounds))
         {
             // Boolean form: `(width)` is true when the size is known and non-zero.
-            return AxisSize(f.ToLowerInvariant(), inlineSize, blockSize) is > 0;
+            return TryGetAxisSize(f.ToLowerInvariant(), inlineSize, blockSize, out var extent)
+                ? extent is > 0
+                : null;
         }
 
         // A malformed range has no bounds.
-        if (bounds.Count == 0 || AxisSize(name, inlineSize, blockSize) is not { } actual)
-            return false;
+        if (bounds.Count == 0 || !TryGetAxisSize(name, inlineSize, blockSize, out var size))
+            return null;
 
+        var matches = true;
         foreach (var (range, value) in bounds)
         {
-            if (ParseFeatureLength(value) is not { } bound ||
-                CompareBound(actual, bound, range, equalityEpsilon: 0.5) != MediaMatch.Match)
-                return false;
+            // Read every bound, also once one has failed: `(200px < width < 50%)` is unknown.
+            if (ParseFeatureLength(value) is not { } bound)
+                return null;
+
+            // A container without a size satisfies no bound: false and not unknown, see the remarks above.
+            matches &= size is { } actual &&
+                CompareBound(actual, bound, range, equalityEpsilon: 0.5) == MediaMatch.Match;
         }
 
-        return true;
+        return matches;
     }
 
-    private static double? AxisSize(string name, double? inlineSize, double? blockSize) => name switch
+    /// <summary>
+    /// The container's size on the axis the feature <paramref name="name"/> asks about, or null if it
+    /// has none. Returns false for a name that is not a size feature, which is a different matter: that
+    /// feature is unknown.
+    /// </summary>
+    private static bool TryGetAxisSize(string name, double? inlineSize, double? blockSize, out double? size)
     {
-        "width" or "inline-size" => inlineSize,
-        "height" or "block-size" => blockSize,
-        _ => null,
-    };
+        switch (name)
+        {
+            case "width" or "inline-size":
+                size = inlineSize;
+                return true;
+            case "height" or "block-size":
+                size = blockSize;
+                return true;
+            default:
+                size = null;
+                return false;
+        }
+    }
 
     private static double? ParseFeatureLength(string value)
     {
