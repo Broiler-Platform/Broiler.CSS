@@ -6,10 +6,10 @@ namespace Broiler.CSS.Dom.Tests;
 /// <see cref="CssSelectorMatcher.DescribeGaps"/> — which parts of a style rule's selector the cascade
 /// does not model as written, answered from the selector's text alone.
 /// <para>
-/// A page analysis needs this per rule, not per element: <c>.form-control:-ms-input-placeholder {
-/// color: #6c757d }</c> (Bootstrap 4) greys the text of every such field here, because a
-/// vendor-prefixed pseudo-class is a guess that matches everything, and the question "which rules of
-/// this sheet are guesses" has to be answerable without a document to match against.
+/// A page analysis needs this per rule, not per element: <c>input:read-only { background: #eee }</c>
+/// greys every field here, because a pseudo-class the matcher does not implement is a guess that
+/// matches everything, and the question "which rules of this sheet are guesses" has to be answerable
+/// without a document to match against.
 /// </para>
 /// </summary>
 public sealed class CssSelectorGapTests
@@ -29,7 +29,6 @@ public sealed class CssSelectorGapTests
     public void A_Modeled_Selector_Has_No_Gaps(string selector) => Assert.Empty(Gaps(selector));
 
     [Theory]
-    [InlineData("input:-ms-input-placeholder", "Guessed :-ms-input-placeholder")]
     [InlineData("input:-webkit-autofill", "Guessed :-webkit-autofill")]
     [InlineData("input:read-only", "Guessed :read-only")]
     [InlineData(":host(.dark) p", "Guessed :host(.dark)")]
@@ -37,6 +36,7 @@ public sealed class CssSelectorGapTests
     [InlineData(":host(:before)", "Invalid :host(:before)")]
     [InlineData("p:bogus", "Invalid :bogus")]
     [InlineData("button:-moz-focusring", "Invalid :-moz-focusring")]
+    [InlineData("input:-ms-input-placeholder", "Invalid :-ms-input-placeholder")]
     [InlineData("a:not(:-MOZ-any-link)", "Invalid :-MOZ-any-link")]
     [InlineData(":matches(h1, h2)", "Invalid :matches(h1, h2)")]
     [InlineData("a:hover", "Interactive :hover")]
@@ -112,7 +112,7 @@ public sealed class CssSelectorGapTests
         var matcher = new CssSelectorMatcher();
 
         var names = CssSelectorMatcher.RecognizedPseudoClassNames
-            .Concat(["-webkit-any", "matches", "any", "-moz-any", "-moz-focusring", "-webkit-autofill", "bogus"])
+            .Concat(["-webkit-any", "matches", "any", "-moz-any", "-moz-focusring", "-ms-input-placeholder", "-webkit-autofill", "bogus"])
             .Distinct()
             .ToArray();
         Assert.Contains("read-only", names);

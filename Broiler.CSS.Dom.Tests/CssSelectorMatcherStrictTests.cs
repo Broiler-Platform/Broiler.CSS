@@ -123,8 +123,8 @@ public sealed class CssSelectorMatcherStrictTests
     }
 
     /// <summary>
-    /// Mozilla's pseudo-classes are invalid too, as Chromium knows none of them, and so is what has one in
-    /// its argument unless that takes a forgiving list. The answers are Chromium's.
+    /// Mozilla's and Microsoft's pseudo-classes are invalid too, as Chromium knows none of them, and so is
+    /// what has one in its argument unless that takes a forgiving list. The answers are Chromium's.
     /// </summary>
     [Theory]
     [InlineData(":-moz-focusring", false)]
@@ -143,10 +143,18 @@ public sealed class CssSelectorMatcherStrictTests
     [InlineData("div:is(:-moz-focusring, .item)", true)]
     [InlineData("div:not(:is(:-moz-focusring))", true)]
     [InlineData("div:not(:where(:-moz-focusring, .missing))", true)]
+    [InlineData(":-ms-input-placeholder", false)]
+    [InlineData("div:-MS-Input-Placeholder", false)]
+    [InlineData("div:-ms-fullscreen", false)]
+    [InlineData("div:-ms-lang(en)", false)]
+    [InlineData("div:not(:-ms-input-placeholder)", false)]
+    [InlineData("div:has(:-ms-input-placeholder)", false)]
+    [InlineData("div:is(:-ms-input-placeholder, .item)", true)]
+    [InlineData("div:not(:is(:-ms-input-placeholder))", true)]
     // Chromium knows this one, and the matcher does not. A name that is only unknown may not cost a :not()
     // its answer.
     [InlineData("div:not(:target-current)", true)]
-    public void A_Pseudo_Class_Of_Mozillas_Is_Invalid(string selector, bool expected)
+    public void A_Pseudo_Class_Of_Another_Vendors_Is_Invalid(string selector, bool expected)
     {
         var (matcher, div, _) = CreateTree();
 
