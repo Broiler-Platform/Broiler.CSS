@@ -102,7 +102,7 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
     // Whether their color scheme is a dark one (IsDark), for the same reason.
     private readonly ConcurrentDictionary<(DomElement Element, RenderMode Mode), bool> _darkSchemeCache = new();
     // And their font size in the renderer (RendererFontSizeOf), for the same reason.
-    private readonly ConcurrentDictionary<(DomElement Element, RenderMode Mode), RendererFontSize> _fontSizeCache = new();
+    private readonly ConcurrentDictionary<(DomElement Element, RenderMode Mode), CssFontSize> _fontSizeCache = new();
     // The flow that elements pass down to their children (FlowOf), by render mode. Most documents declare
     // none, and without the memo each element with a flow-relative property and each size container would
     // mean a walk up to the root. Same lifecycle and generation guard as the others, but not sharded, and
@@ -478,6 +478,12 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
     /// element inherit what is written, and that would be of its own font size.
     /// </para>
     /// <para>
+    /// A font size that goes back to a keyword, as it does where nobody declares one, is smaller in the generic
+    /// <c>monospace</c> family. The renderer does that for a keyword, and not for <c>1.5em</c> of one. So an element that
+    /// has this family where its parent has another, or the other way round, has its font size in px here. It has that
+    /// even if it declares none, where the renderer would let it inherit a length.
+    /// </para>
+    /// <para>
     /// A <c>list-style</c> is here without its longhands, as the renderer takes it apart. Where another declaration
     /// has won for one of these they are here instead of it, because the renderer would undo that one.
     /// </para>
@@ -646,10 +652,11 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
         ExpandPhysicalShorthands(computed);
         ExpandAll(computed, pseudoElement, parentProps);
 
-        // 4. CSS-wide keywords (initial/unset/revert resolved; inherit preserved here), and attr() length
-        // substitution.
-        ResolveCssWideKeywordProperties(computed, parentProps, forRenderer: true);
+        // 4. attr() length substitution, and CSS-wide keywords (initial/unset/revert resolved; inherit
+        // preserved here).
         ResolveLengthAttrFunctions(computed, element, _attributesReadByAttr);
+        var declaredFontSize = TakeDeclaredFontSize(computed);
+        ResolveCssWideKeywordProperties(computed, parentProps, forRenderer: true);
 
         // 5. Relative font-weight keywords need the inherited numeric weight.
         ResolveFontWeightKeywords(computed, parentProps);
@@ -666,8 +673,12 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
         var cascade = GetCascadedDeclarationMap(element, pseudoElement, includeInlineStyle);
         NameForRenderer(computed, cascade);
         ResolveCurrentColorForRenderer(computed, element, pseudoElement);
-        if (MayHaveFontRelativeLengths(computed, cascade) && FontSizeInRenderer(computed, element, pseudoElement) is { } fontSize)
+        FitFontSizeToFamily(computed, declaredFontSize, element, pseudoElement);
+        if (MayHaveFontRelativeLengths(computed, cascade) &&
+            FontSizeInRenderer(computed, declaredFontSize, element, pseudoElement) is { } fontSize)
+        {
             ResolveFontRelativeLengths(computed, fontSize);
+        }
 
         return computed;
     }
@@ -753,8 +764,10 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
     // inherited, and the renderer sizes a keyword by the family it reaches (13px rather than 16px
     // for monospace), which a px value would lose. ex, ch, calc() and the like need font metrics or
     // arithmetic the engine does not have, and also stay as written.
-
-    private const double InitialFontSizePx = 16.0;
+    //
+    // A size in px can go back to a keyword as well: the initial one, and what is relative to a keyword.
+    // That is another size for a child whose family is of the other kind, so a style has a CssFontSize
+    // next to the text, and its children have theirs from that.
 
     // CSS Fonts 4 §2.5's absolute-size table, for medium = 16px.
     private static readonly Dictionary<string, double> AbsoluteSizeKeywordPx = new(StringComparer.OrdinalIgnoreCase)
@@ -772,23 +785,81 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
     // CSS Fonts 4 §2.5: larger/smaller scale the parent's size by this ratio.
     private const double RelativeSizeRatio = 1.2;
 
-    private void ResolveComputedFontSize(
+    /// <summary>
+    /// What <paramref name="style"/> declares for the font size, as it is written, or null. The style has the result of a
+    /// calculation after this, and what a CSS-wide keyword stands for soon, and neither says what it goes back to.
+    /// </summary>
+    private static string? TakeDeclaredFontSize(Dictionary<string, string> style)
+    {
+        if (style.TryGetValue("font-size", out var declared))
+            style["font-size"] = Calculate("font-size", declared);
+        return declared;
+    }
+
+    /// <summary>
+    /// The font size of an element that has <paramref name="declared"/> one and whose parent has the
+    /// <paramref name="inherited"/> one. Its style, <paramref name="computed"/>, gets it in px, unless it is a keyword or the
+    /// engine does not know it.
+    /// </summary>
+    private CssFontSize ResolveComputedFontSize(
         Dictionary<string, string> computed,
+        string? declared,
+        CssFontSize inherited,
         DomElement? parentElement,
-        IReadOnlyDictionary<string, string>? parentProps,
         HashSet<DomElement> ancestorsInProgress)
     {
-        if (!computed.TryGetValue("font-size", out var specified) || string.IsNullOrWhiteSpace(specified))
-            return;
+        var family = computed.GetValueOrDefault("font-family");
+        if (declared is null && family is null)
+            return inherited; // Like most elements.
 
-        // The root's parent font size is the initial one. A parent whose size could not be made
-        // absolute leaves a relative size as written rather than guessing a basis for it.
-        double? parentPx = parentProps is null
-            ? InitialFontSizePx
-            : TryGetComputedFontSizePx(parentProps, out var parentSize) ? parentSize : null;
+        var fontSize = FontSizeWith(declared, family, inherited, () => RootFontSizePx(parentElement, ancestorsInProgress));
+        if (fontSize.Px is not { } px)
+            return fontSize;
 
-        if (TryResolveFontSizePx(specified.Trim(), parentPx, () => RootFontSizePx(parentElement, ancestorsInProgress), out var px))
+        // One that is inherited without a change comes with the other inherited properties.
+        if (fontSize.Form != CssFontSizeForm.Keyword && (computed.ContainsKey("font-size") || px != inherited.Px))
             computed["font-size"] = FormatFontSizePx(px);
+
+        // What is relative to it goes by the size that can be read.
+        return fontSize with { Size = RoundFontSizePx(fontSize.Size!.Value) };
+    }
+
+    /// <summary>
+    /// The font size of an element that declares <paramref name="size"/> and <paramref name="family"/>, each null if it does
+    /// not, and whose parent has the <paramref name="inherited"/> one.
+    /// </summary>
+    /// <param name="size">The size as it is written, so that a CSS-wide keyword or a calculation can be told from a length.</param>
+    /// <param name="rootPx">Gives the font size of the root in px, or null if that is not known.</param>
+    private CssFontSize FontSizeWith(string? size, string? family, CssFontSize inherited, Func<double?> rootPx)
+    {
+        var isMonospace = family is null || (IsCssWideKeyword(family) && !IsKeyword(family, "initial"))
+            ? inherited.IsMonospace
+            : IsKeyword(family, "monospace");
+        if (size is null)
+            return isMonospace == inherited.IsMonospace ? inherited : inherited with { IsMonospace = isMonospace };
+
+        if (IsCssWideKeyword(size))
+        {
+            // The style has what the keyword stands for, and the initial size is in px there.
+            var source = IsKeyword(size, "initial") ? CssFontSize.Initial : inherited;
+            var form = source.Form == CssFontSizeForm.Keyword ? CssFontSizeForm.Keyword : CssFontSizeForm.Length;
+            return source with { IsMonospace = isMonospace, Form = form };
+        }
+
+        size = size.Trim();
+        if (AbsoluteSizeKeywordPx.TryGetValue(size, out var px))
+            return new(px, FollowsFamily: true, isMonospace, CssFontSizeForm.Keyword);
+
+        var value = Calculate("font-size", size);
+        if (TryResolveFontSizePx(value, parentPx: null, rootPx, out px))
+            return new(px, FollowsFamily: false, isMonospace, CssFontSizeForm.Length);
+
+        // Any other is relative to the size of the parent, and follows the family if that does. Chromium has an exception:
+        // an em that is calculated, as in `calc(1em * 1.2)`, makes a length of it. A percentage does not.
+        var isLength = value != size && value.EndsWith("em", StringComparison.OrdinalIgnoreCase);
+        return TryResolveFontSizePx(value, isLength ? inherited.Px : inherited.Size, rootPx, out px)
+            ? new(px, inherited.FollowsFamily && !isLength, isMonospace, CssFontSizeForm.Length)
+            : new(null, FollowsFamily: false, isMonospace, CssFontSizeForm.Length);
     }
 
     private bool TryResolveFontSizePx(string value, double? parentPx, Func<double?> rootPx, out double px)
@@ -849,45 +920,13 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
     }
 
     /// <summary>
-    /// The font size, in px, that a computed-style map gives: its px length, or the size its
-    /// absolute-size keyword stands for in its own family.
-    /// </summary>
-    private static bool TryGetComputedFontSizePx(IReadOnlyDictionary<string, string> computed, out double px)
-    {
-        px = 0;
-        if (!computed.TryGetValue("font-size", out var value) || string.IsNullOrWhiteSpace(value))
-            return false;
-
-        value = value.Trim();
-        if (AbsoluteSizeKeywordPx.TryGetValue(value, out var keywordPx))
-        {
-            // Browsers make `medium` 13px for the generic monospace family alone (see the
-            // renderer's MonospaceKeywordScale), and scale every keyword with it.
-            var family = computed.GetValueOrDefault("font-family")?.Trim();
-            px = string.Equals(family, "monospace", StringComparison.OrdinalIgnoreCase)
-                ? keywordPx * 13.0 / 16.0
-                : keywordPx;
-            return true;
-        }
-
-        if (CssValueParser.TryParseNumeric(value, out var numeric) && numeric.Unit == CssUnit.Px &&
-            !double.IsNaN(numeric.Number) && !double.IsInfinity(numeric.Number))
-        {
-            px = numeric.Number;
-            return true;
-        }
-
-        return false;
-    }
-
-    /// <summary>
     /// The root element's computed font size, which <c>rem</c> is relative to, found from the
     /// element a style inherits from; for the root itself, which has none, the initial font size.
     /// </summary>
     private double? RootFontSizePx(DomElement? inheritanceParent, HashSet<DomElement> ancestorsInProgress)
     {
         if (inheritanceParent is null)
-            return InitialFontSizePx;
+            return CssFontSize.Initial.Px;
 
         var root = inheritanceParent;
         while (ParentOf(root) is { } parent)
@@ -898,9 +937,7 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
 
         try
         {
-            return TryGetComputedFontSizePx(GetComputedStyleInternal(root, ancestorsInProgress).AsMap(), out var px)
-                ? px
-                : null;
+            return GetComputedStyleInternal(root, ancestorsInProgress).FontSize.Px;
         }
         finally
         {
@@ -909,7 +946,9 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
     }
 
     private static string FormatFontSizePx(double px) =>
-        $"{Math.Round(px, 4).ToString("0.####", CultureInfo.InvariantCulture)}px";
+        $"{RoundFontSizePx(px).ToString("0.####", CultureInfo.InvariantCulture)}px";
+
+    private static double RoundFontSizePx(double px) => Math.Round(px, 4);
 
     private CssComputedStyle GetComputedStyleInternal(DomElement element, HashSet<DomElement> ancestorsInProgress)
     {
@@ -991,10 +1030,11 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
         var rareNames = InheritRareProperties(computed, cascade.RareNames, reset, parent,
             leavesAttributes: sparseInheritance && element.NamespaceUri == DomNamespaces.Svg);
 
-        // 5. CSS-wide keywords (initial / unset / revert; inherit preserved), and attr() length
-        // substitution.
-        ResolveCssWideKeywordProperties(computed, parentStyle, forRenderer: false);
+        // 5. attr() length substitution, and CSS-wide keywords (initial / unset / revert; inherit
+        // preserved).
         ResolveLengthAttrFunctions(computed, element, _attributesReadByAttr);
+        var declaredFontSize = TakeDeclaredFontSize(computed);
+        ResolveCssWideKeywordProperties(computed, parentStyle, forRenderer: false);
 
         // 6. Relative font-weight keywords need the inherited numeric weight.
         ResolveFontWeightKeywords(computed, parentStyle);
@@ -1008,10 +1048,12 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
         // as `5em` drew a child five times its parent, and a body's `font-family: inherit` reached
         // every descendant as the literal keyword. The sparse-inheritance projection is the
         // bridge's own model, which folds `inherit` itself, and is left as it was.
+        var fontSize = parent?.FontSize ?? CssFontSize.Initial;
         if (!sparseInheritance)
         {
             FoldInheritKeyword(computed, parentStyle, forRenderer: false);
-            ResolveComputedFontSize(computed, InheritanceParent(element, pseudoElement), parentProps, ancestorsInProgress);
+            fontSize = ResolveComputedFontSize(
+                computed, declaredFontSize, fontSize, InheritanceParent(element, pseudoElement), ancestorsInProgress);
         }
 
         // 7. Inheritance backfill for the other inherited properties not otherwise set.
@@ -1024,14 +1066,13 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
             }
         }
 
-        // 7b. As in 6b, for the other lengths that are inherited. The font size can be inherited itself.
-        if (!sparseInheritance && MayHaveFontRelativeLengths(computed, cascade))
-        {
-            if (TryGetComputedFontSizePx(computed, out var fontSize))
-                ResolveFontRelativeLengths(computed, fontSize);
-            else if (!computed.ContainsKey("font-size"))
-                ResolveFontRelativeLengths(computed, InitialFontSizePx);
-        }
+        // An attr() that finds nothing leaves a font size that is not inherited. The initial one counts then (step 8).
+        if (!computed.ContainsKey("font-size"))
+            fontSize = CssFontSize.Initial;
+
+        // 7b. As in 6b, for the other lengths that are inherited.
+        if (!sparseInheritance && fontSize.Px is { } em && MayHaveFontRelativeLengths(computed, cascade))
+            ResolveFontRelativeLengths(computed, em);
 
         // 8. Initial values for everything still unset. Skipped for the sparse
         // projection (see GetSparseComputedStyle), whose consumers require an
@@ -1053,6 +1094,7 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
             CompleteRadius(computed, cascade.Values);
             return new CssComputedStyle(computed)
             {
+                FontSize = fontSize,
                 Flow = DeclaredFlow(element, pseudoElement, cascade, parent?.Flow ?? CssFlow.Initial),
                 InitialValues = RareInitialValues,
                 RareNames = rareNames,
@@ -1140,7 +1182,11 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
         string property, string value, IReadOnlyDictionary<string, string> customProperties) =>
         ContainsSubstitutionFunction(value)
             ? SubstituteLonghand(property, value, customProperties) ?? "unset"
-            : Calculate(property, value.Trim());
+            : CalculateLonghand(property, value.Trim());
+
+    /// <summary>A font size stays as it is written until <see cref="TakeDeclaredFontSize"/> has seen it.</summary>
+    private static string CalculateLonghand(string property, string value) =>
+        property.Equals("font-size", StringComparison.OrdinalIgnoreCase) ? value : Calculate(property, value);
 
     /// <summary>
     /// The value that a property has from <paramref name="slot"/>, as a style is computed from it: substituted
@@ -1235,7 +1281,7 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
         // A {} block had a var() in it to wait for, and is invalid now, also with the text of one: `{ a: "var(--x)" }`.
         return value != CustomPropertyInvalidMarker && !value.StartsWith('{') &&
             IsAcceptableDeclarationValue(readAs, value)
-            ? Calculate(property, value)
+            ? CalculateLonghand(property, value)
             : null;
     }
 

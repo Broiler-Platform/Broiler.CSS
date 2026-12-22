@@ -473,27 +473,30 @@ public sealed partial class CssStyleEngine
         foreach (var (key, value) in SnapshotWhere(computed, static (_, value) =>
             value is not null && value.Contains("attr(", StringComparison.OrdinalIgnoreCase)))
         {
-            computed[key] = LengthAttrFunctionPattern.Replace(
-                value,
-                match =>
-                {
-                    var attrName = match.Groups["name"].Value;
-                    var fallback = match.Groups["fallback"].Success
-                        ? match.Groups["fallback"].Value.Trim()
-                        : string.Empty;
-                    read?.TryAdd(attrName, true); // Before the value is read, so that a write after that finds it.
-                    var attributeValue = Attr(element, attrName)?.Trim() ?? string.Empty;
-
-                    if (!string.IsNullOrEmpty(attributeValue) && IsRecognizedLengthValue(attributeValue))
-                        return attributeValue;
-
-                    if (!string.IsNullOrEmpty(fallback) && IsRecognizedLengthValue(fallback))
-                        return fallback;
-
-                    return string.Empty;
-                });
+            computed[key] = ResolveLengthAttrFunctions(value, element, read);
         }
     }
+
+    private static string ResolveLengthAttrFunctions(string value, DomElement element, ConcurrentDictionary<string, bool>? read) =>
+        LengthAttrFunctionPattern.Replace(
+            value,
+            match =>
+            {
+                var attrName = match.Groups["name"].Value;
+                var fallback = match.Groups["fallback"].Success
+                    ? match.Groups["fallback"].Value.Trim()
+                    : string.Empty;
+                read?.TryAdd(attrName, true); // Before the value is read, so that a write after that finds it.
+                var attributeValue = Attr(element, attrName)?.Trim() ?? string.Empty;
+
+                if (!string.IsNullOrEmpty(attributeValue) && IsRecognizedLengthValue(attributeValue))
+                    return attributeValue;
+
+                if (!string.IsNullOrEmpty(fallback) && IsRecognizedLengthValue(fallback))
+                    return fallback;
+
+                return string.Empty;
+            });
 
     private static bool IsRecognizedLengthValue(string value)
     {
