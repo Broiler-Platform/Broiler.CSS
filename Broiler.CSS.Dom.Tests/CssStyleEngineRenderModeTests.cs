@@ -90,6 +90,24 @@ public sealed class CssStyleEngineRenderModeTests
     }
 
     /// <summary>
+    /// What a shorthand comes to with its <c>var()</c> substituted is valid or not by the document mode, and is
+    /// kept for every element and every engine.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void A_Shorthand_Out_Of_A_Var_Is_Valid_By_The_Document_Mode(bool quirksFirst)
+    {
+        var value = quirksFirst ? "201" : "202"; // One that no other test has asked about.
+        var (engine, div) = Build($"div {{ --m: {value}; margin: 1px; margin: var(--m) }}");
+
+        string? Margin(bool quirks) => InDocumentMode(quirks, () => engine.GetCascadedStyle(div).GetValueOrDefault("margin-top"));
+
+        Assert.Equal(quirksFirst ? value : "0px", Margin(quirksFirst));
+        Assert.Equal(quirksFirst ? "0px" : value, Margin(!quirksFirst));
+    }
+
+    /// <summary>
     /// <c>@supports</c> is decided when the rule index is built, and it validates its declaration in
     /// the thread's document mode — so the index itself has to be per mode, not only the memos.
     /// </summary>

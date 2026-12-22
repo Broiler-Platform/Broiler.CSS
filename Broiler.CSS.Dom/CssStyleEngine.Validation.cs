@@ -385,6 +385,49 @@ public sealed partial class CssStyleEngine
     }
 
     /// <summary>
+    /// Whether the <paramref name="longhands"/> that a <paramref name="shorthand"/> was split into have all of
+    /// its <paramref name="value"/>, and nothing that cannot be their own.
+    /// </summary>
+    /// <remarks>
+    /// Splitting passes over what it finds no place for. It makes a border of <c>1px 2px solid</c>, and of
+    /// <c>1px inherit</c> a margin with two sides like the parent's. Both are invalid, and a browser takes
+    /// nothing of them. Only where the engine knows every component can it tell: with a function or a unit
+    /// that is new to it, the value passes.
+    /// </remarks>
+    private static bool HaveAllOf(Longhand[] longhands, string shorthand, string value)
+    {
+        if (IsCssWideKeyword(value))
+            return true;
+
+        // The words of a string, such as the name of a font, are not components.
+        var components = SplitCssValues(value);
+        if (components.Any(IsCssWideKeyword) && !value.AsSpan().ContainsAny('"', '\''))
+            return false;
+        if (components.Any(IsUnknown))
+            return true;
+
+        // The components of these three are not the values of their longhands as they are written.
+        return longhands.All(CanHaveItsPart) &&
+            (shorthand.ToLowerInvariant() is "font" or "background" or "container" ||
+             components.All(component => longhands.Any(longhand => longhand.Value == component)));
+
+        static bool IsUnknown(string component) =>
+            (component.Contains('(') || component[0] is '-' or '+' or '.' || char.IsAsciiDigit(component[0]))
+            && !CssLengthParser.IsValidLength(component) && !IsColorValue(component);
+
+        static bool CanHaveItsPart(Longhand longhand)
+        {
+            var (name, part) = (longhand.Name, longhand.Value);
+            if (name.EndsWith("-color", StringComparison.Ordinal))
+                return IsColorValue(part);
+            if (name.EndsWith("-width", StringComparison.Ordinal))
+                return CssLengthParser.IsValidLength(part) || part.ToLowerInvariant() is "thin" or "medium" or "thick";
+            return !IsLengthPercentageProperty(name) || CssLengthParser.IsValidLength(part)
+                || (IsKeyword(part, "auto") && !name.StartsWith("padding", StringComparison.Ordinal));
+        }
+    }
+
+    /// <summary>
     /// CSS Display 3 §2.1: validate the two-value <c>display</c> syntax
     /// (<c>&lt;display-outside&gt; &amp;&amp; &lt;display-inside&gt;</c>), e.g.
     /// <c>inline grid</c> or <c>block flow-root</c>. The two keywords may appear

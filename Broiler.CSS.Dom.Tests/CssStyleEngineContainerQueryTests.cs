@@ -737,6 +737,17 @@ public sealed class CssStyleEngineContainerQueryTests
     [InlineData("container: / inline-size", false, false, false)]
     [InlineData("container: main / inline-size; container: other / foo", true, true, true)]
     [InlineData("container-name: main; container-type: inline-size; container: / size", true, true, true)]
+    // What comes out of a var() counts, and not how that is written. If it is invalid, both longhands are reset.
+    [InlineData("--box: main / inline-size; container: var(--box)", true, true, true)]
+    [InlineData("--type: inline-size; container: main / var(--type)", true, true, true)]
+    [InlineData("--name: main; container: var(--name)", true, false, false)]
+    [InlineData("container: var(--none, main / inline-size)", true, true, true)]
+    [InlineData("container-type: inline-size; container: var(--none, main)", true, false, false)]
+    [InlineData("--box: main / inline-size; container: var(--box); container-type: normal", true, false, false)]
+    [InlineData("container: main / inline-size; container: var(--none, initial)", false, false, false)]
+    [InlineData("container: main / inline-size; container: var(--none)", false, false, false)]
+    [InlineData("container: main / var(--none)", false, false, false)]
+    [InlineData("--box: main / foo; container: var(--box)", false, false, false)]
     public void Shorthand_Declares_A_Name_And_A_Type(string container, bool byName, bool byNameAndSize, bool bySize)
     {
         container += "; width: 100px;";
@@ -773,6 +784,7 @@ public sealed class CssStyleEngineContainerQueryTests
     [InlineData("@layer { #card { container: main; } } .card { container-type: inline-size; }", true, true, true)]
     // A keyword takes both back, and an invalid value neither.
     [InlineData("@layer { .card { container: main / inline-size; } } .card { container: revert-layer; }", true, true, true)]
+    [InlineData("@layer { .card { container: var(--none, main / inline-size); } } .card { container: other; container: var(--none, revert-layer); }", true, true, true)]
     [InlineData(".card { container: main / inline-size; } #card { container: initial; }", false, false, false)]
     [InlineData(".card { container: main / inline-size; } #card { container: other / foo; }", true, true, true)]
     public void Shorthand_In_A_Sheet_Competes_With_The_Longhands(
@@ -804,6 +816,7 @@ public sealed class CssStyleEngineContainerQueryTests
     [InlineData("container: inherit;", "outer", "inline-size")]
     [InlineData("container: main / size; container-type: inherit;", "main", "inline-size")]
     [InlineData("--type: size; container: main / var(--type);", "main", "size")]
+    [InlineData("--box: main / size; container: var(--box);", "main", "size")]
     public void Shorthand_Sets_The_Longhands_Of_The_Computed_Style(string container, string name, string type)
     {
         var (engine, element) = BuildStyleScoped("", "container: outer / inline-size;");

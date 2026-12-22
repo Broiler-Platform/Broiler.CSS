@@ -144,7 +144,7 @@ public sealed partial class CssStyleEngine
         for (var ancestor = start; ancestor is not null; ancestor = ancestor.ParentElement)
         {
             var declared = GetCascadedDeclarationMap(ancestor, null, includeInlineStyle: true);
-            if (ContainerNameMatches(declared.GetValueOrDefault("container-name"), name))
+            if (ContainerNameMatches(ContainerLonghand(ancestor, declared, "container-name"), name))
                 return ancestor;
         }
 
@@ -226,20 +226,34 @@ public sealed partial class CssStyleEngine
         for (var ancestor = start; ancestor is not null; ancestor = ancestor.ParentElement)
         {
             var declared = GetCascadedDeclarationMap(ancestor, null, includeInlineStyle: true);
-            var type = (declared.GetValueOrDefault("container-type") ?? "normal").Trim().ToLowerInvariant();
+            var type = (ContainerLonghand(ancestor, declared, "container-type") ?? "normal").Trim().ToLowerInvariant();
             var hasBlockAxis = type == "size";
             if (!hasBlockAxis && (needsBlockAxis || type != "inline-size"))
                 continue;
 
-            if (name is not null && !ContainerNameMatches(declared.GetValueOrDefault("container-name"), name))
+            if (name is not null && !ContainerNameMatches(ContainerLonghand(ancestor, declared, "container-name"), name))
                 continue;
 
-            var inlineSize = ResolveContainerLength(declared.GetValueOrDefault("width"));
-            var blockSize = hasBlockAxis ? ResolveContainerLength(declared.GetValueOrDefault("height")) : null;
+            var inlineSize = ResolveContainerLength(declared.Values.GetValueOrDefault("width"));
+            var blockSize = hasBlockAxis ? ResolveContainerLength(declared.Values.GetValueOrDefault("height")) : null;
             return new ContainerBox(ancestor, inlineSize, blockSize, hasBlockAxis);
         }
 
         return null;
+    }
+
+    /// <summary>
+    /// The declared value of <c>container-name</c> or <c>container-type</c>, or its part of a <c>container</c>
+    /// shorthand with a <c>var()</c>, which it has only when that is substituted. The custom properties of
+    /// an element do not depend on what is in it (see <see cref="ResolveStyleQueryProperty"/>).
+    /// </summary>
+    private string? ContainerLonghand(DomElement element, CascadedDeclarations declared, string longhand)
+    {
+        if (declared.Pending is not { } pending || !pending.ContainsKey(longhand))
+            return declared.Values.GetValueOrDefault(longhand);
+
+        var customProperties = GetResolvedCustomProperties(element, CollectCustomPropertyRegistrations());
+        return new ShorthandSubstitution(pending, customProperties).ValueOf(longhand);
     }
 
     private static bool ContainerNameMatches(string? declaredNames, string queryName)

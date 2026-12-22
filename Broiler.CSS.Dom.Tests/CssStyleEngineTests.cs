@@ -819,7 +819,7 @@ public sealed class CssStyleEngineTests
     [InlineData("background: red left / cover", "background-size")]
     [InlineData("background: red content-box", "background-origin")]
     [InlineData("background: red content-box", "background-clip")]
-    // The cascade does not see these parts of a var() or an env().
+    // The cascade does not see what is in a var() or an env().
     [InlineData("--o: 1px solid red; outline: var(--o)", "outline-width")]
     [InlineData("outline: env(none, 1px solid red)", "outline-style")]
     public void A_Longhand_That_A_Keyword_Resets_Does_Not_Get_The_Shorthands_Value(string shorthand, string longhand)
@@ -851,10 +851,9 @@ public sealed class CssStyleEngineTests
         }
     }
 
-    // A shorthand sets all its longhands, also where a var() hides what to until it is substituted: the
-    // cascade sees a color in `outline: var(--o)`, and nothing in `font: var(--f)`. A longhand declared with
-    // less weight came through. The values are Chromium's, but for "", an outline-width that is reset, which
-    // is 3px there.
+    // A shorthand sets all its longhands, also where a var() hides what to until it is substituted. A longhand
+    // declared with less weight came through. The values are Chromium's, but for "", an outline-width that is
+    // reset, which is 3px there.
     [Theory]
     [InlineData("#t { outline: var(--o) }", "outline-width", "1px")]
     [InlineData("#t { outline: var(--o) }", "outline-style", "solid")]
@@ -885,7 +884,7 @@ public sealed class CssStyleEngineTests
     [InlineData("#t { font-size: 9px; font: var(--none, inherit) }", "font-size", "30px")]
     [InlineData("#t { font-size: 9px; font: var(--none) }", "font-size", "30px")]
     [InlineData("#t { outline-width: 5px; outline: var(--none) }", "outline-width", "")]
-    // Two shorthands compete for a longhand with the parts of them that the cascade does see.
+    // Two shorthands compete for the longhands they share, in either order.
     [InlineData("#t { border: 1px solid var(--none, red); border-top: 2px dotted var(--none, red) }", "border-top-width", "2px")]
     [InlineData("#t { border-top: 2px dotted var(--none, red); border: 1px solid var(--none, red) }", "border-top-width", "1px")]
     public void A_Shorthand_With_A_Var_Competes_For_All_Its_Longhands(string css, string property, string expected)
@@ -900,14 +899,310 @@ public sealed class CssStyleEngineTests
         Assert.Equal(expected, EngineWith(css).GetComputedStyle(div).GetPropertyValue(property));
     }
 
-    // Until then such a longhand has no declared value, and in particular not that of another declaration.
-    [Fact]
-    public void A_Longhand_That_Waits_For_A_Var_Has_No_Declared_Value()
+    // Until then such a longhand has no declared value, and in particular not that of another declaration, or
+    // a part of the text that the shorthand is declared with.
+    [Theory]
+    [InlineData("body { font-size: 9px; font: var(--f); }", "font: var(--f)")]
+    [InlineData("body { border: 1px solid red; border: var(--b); }", "border: var(--b)")]
+    [InlineData("body { margin: 0 var(--m); margin-left: 3px; }", "margin: 0 var(--m); margin-left: 3px")]
+    [InlineData("@layer { body { outline: var(--o); } } body { outline: 5px solid blue; outline-width: revert-layer; }",
+        "outline: 5px solid blue; outline-style: solid; outline-color: blue")]
+    public void A_Longhand_That_Waits_For_A_Var_Has_No_Declared_Value(string css, string expected)
     {
         var (_, _, body) = NewDocument();
-        var engine = EngineWith("body { font-size: 9px; font: var(--f); }");
+        var declared = EngineWith(css).GetCascadedDeclaredValues(body);
 
-        Assert.Equal(["font"], engine.GetCascadedDeclaredValues(body).Keys);
+        Assert.Equal(expected, string.Join("; ", declared.Select(static entry => $"{entry.Key}: {entry.Value}")));
+    }
+
+    // Which part of a shorthand with a var() a longhand gets shows when that is substituted. It was split as
+    // it is written, and `border: var(--line)` was a border without a width, in the color `1px solid red`. The
+    // values are Chromium's, in the engine's spelling.
+    [Theory]
+    [InlineData("border: var(--line)", "border-top-width: 1px; border-top-style: solid; border-top-color: red; border-left-width: 1px")]
+    [InlineData("border: var(--w) solid var(--c)", "border-top-width: 4px; border-top-style: solid; border-top-color: teal")]
+    [InlineData("border: calc(var(--w) * 2) solid", "border-top-width: 8px; border-top-style: solid")]
+    [InlineData("border-inline: var(--line)", "border-left-width: 1px; border-right-style: solid; border-right-color: red; border-top-style: none")]
+    [InlineData("border-width: var(--two)", "border-top-width: 1px; border-right-width: 2px; border-bottom-width: 1px; border-left-width: 2px")]
+    [InlineData("outline: var(--line)", "outline-width: 1px; outline-style: solid; outline-color: red")]
+    [InlineData("margin: var(--two)", "margin-top: 1px; margin-right: 2px; margin-bottom: 1px; margin-left: 2px")]
+    [InlineData("margin: var(--w) var(--two)", "margin-top: 4px; margin-right: 1px; margin-bottom: 2px; margin-left: 1px")]
+    [InlineData("margin: var(--empty) var(--w)", "margin-top: 4px; margin-left: 4px")]
+    [InlineData("padding: env(safe-area-inset-top) var(--none, 1px 2px)", "padding-top: 0px; padding-right: 1px; padding-bottom: 2px; padding-left: 1px")]
+    [InlineData("padding-block: var(--two)", "padding-top: 1px; padding-bottom: 2px; padding-left: 0px")]
+    [InlineData("inset: var(--two)", "top: 1px; right: 2px; bottom: 1px; left: 2px")]
+    [InlineData("background: var(--image)", "background-image: url(a.png); background-attachment: fixed; background-color: transparent")]
+    [InlineData("background: var(--c) url(a.png) center/var(--w)", "background-color: teal; background-image: url(a.png); background-position: center; background-size: 4px")]
+    [InlineData("font: var(--font)", "font-style: italic; font-weight: 700; font-size: 20px; line-height: 2; font-family: cursive")]
+    [InlineData("font: var(--font), serif", "font-size: 20px; font-family: cursive, serif")]
+    [InlineData("container: var(--box)", "container-name: main; container-type: size")]
+    // The text of a var() in a string or behind a longer name is none.
+    [InlineData("background: url('var(--none).png') red", "background-color: red; background-image: url('var(--none).png')")]
+    [InlineData("border: 1px solid env(none, var(--c))", "border-top-width: 1px; border-top-color: teal")]
+    public void A_Shorthand_Is_Split_When_Its_Var_Is_Substituted(string declaration, string expected) =>
+        AssertStyle($"#t {{ {declaration} }}", expected);
+
+    // The longhands of two shorthands that overlap are each from the declaration that wins it, and not from the
+    // shorthand that happens to be split first.
+    [Theory]
+    [InlineData("#t { border: var(--line); border-top: 2px dotted var(--c) }",
+        "border-top-width: 2px; border-top-style: dotted; border-top-color: teal; border-left-width: 1px; border-left-style: solid; border-left-color: red")]
+    [InlineData("#t { border-top: 2px dotted var(--c); border: var(--line) }",
+        "border-top-width: 1px; border-top-style: solid; border-top-color: red; border-left-width: 1px")]
+    [InlineData("#t { border: var(--line); border-top: 2px dotted blue }", "border-top-width: 2px; border-top-color: blue; border-left-width: 1px")]
+    [InlineData("#t { border: 5px double blue; border-top: var(--line) }", "border-top-width: 1px; border-top-color: red; border-left-width: 5px")]
+    [InlineData("#t { border: var(--line); border-inline: var(--dots); border-left: 3px double blue }",
+        "border-top-width: 1px; border-right-width: 2px; border-right-color: teal; border-left-width: 3px; border-left-style: double")]
+    [InlineData("#t { border: var(--line); border-width: var(--sides) }",
+        "border-top-width: 7px; border-left-width: 8px; border-left-style: solid; border-left-color: red")]
+    [InlineData("#t { border-width: var(--sides); border: var(--line) }", "border-top-width: 1px; border-left-width: 1px")]
+    [InlineData("#t { margin: var(--two); margin-inline: var(--sides) }", "margin-top: 1px; margin-right: 8px; margin-bottom: 1px; margin-left: 7px")]
+    [InlineData("#t { margin-inline: var(--sides); margin: var(--two) }", "margin-top: 1px; margin-right: 2px; margin-bottom: 1px; margin-left: 2px")]
+    [InlineData("#t { margin: var(--two); margin-inline: var(--sides); margin-left: 9px }", "margin-top: 1px; margin-right: 8px; margin-left: 9px")]
+    [InlineData("#t { padding: var(--two); padding-block: 9px; }", "padding-top: 9px; padding-right: 2px; padding-bottom: 9px; padding-left: 2px")]
+    [InlineData("#t { background: var(--image); background-color: var(--c) }", "background-image: url(a.png); background-attachment: fixed; background-color: teal")]
+    // The one that wins need not come last.
+    [InlineData("#t { border-top: var(--dots) } .c { border: var(--line) }", "border-top-width: 2px; border-top-style: dotted; border-left-width: 1px")]
+    [InlineData("#t { border: var(--line) } .c { border-top: var(--dots) }", "border-top-width: 1px; border-top-style: solid")]
+    [InlineData(".c { margin-inline: var(--sides) !important } #t { margin: var(--two) }", "margin-top: 1px; margin-right: 8px; margin-left: 7px")]
+    [InlineData(".c { margin-inline: var(--sides) } @layer { #t { margin: var(--two) } }", "margin-top: 1px; margin-right: 8px; margin-left: 7px")]
+    // `revert-layer` goes to the declaration in the layer below, and takes the same part of that.
+    [InlineData("@layer { .c { outline: var(--none, 1px solid red) } } .c { outline: 5px solid blue; outline-width: revert-layer }",
+        "outline-width: 1px; outline-style: solid; outline-color: blue")]
+    [InlineData("@layer { .c { border: var(--line) } } .c { border: 5px double blue; border-top: revert-layer }",
+        "border-top-width: 1px; border-top-style: solid; border-top-color: red; border-left-width: 5px")]
+    [InlineData("@layer a, b; @layer a { .c { margin: 1px 2px } } @layer b { .c { margin: var(--none, 3px 4px) } } .c { margin: 9px; margin-inline: revert-layer }",
+        "margin-top: 9px; margin-right: 4px; margin-left: 4px")]
+    public void Shorthands_With_A_Var_Share_Their_Longhands_By_The_Cascade(string css, string expected) => AssertStyle(css, expected);
+
+    /// <summary>The shorthands the engine splits, each with two values that have nothing in common.</summary>
+    public static TheoryData<string, string, string> SplitShorthands => new()
+    {
+        { "border", "1px solid red", "2px dotted teal" },
+        { "border-top", "1px solid red", "2px dotted teal" },
+        { "border-right", "1px solid red", "2px dotted teal" },
+        { "border-bottom", "1px solid red", "2px dotted teal" },
+        { "border-left", "1px solid red", "2px dotted teal" },
+        { "border-inline", "1px solid red", "2px dotted teal" },
+        { "border-block", "1px solid red", "2px dotted teal" },
+        { "border-width", "1px 2px", "3px 4px 5px" },
+        { "border-style", "solid dotted", "dashed double" },
+        { "border-color", "red teal", "blue lime navy" },
+        { "outline", "1px solid red", "2px dotted teal" },
+        { "margin", "1px 2px", "3px 4px 5px auto" },
+        { "margin-inline", "1px 2px", "3px 4px" },
+        { "margin-block", "1px 2px", "3px 4px" },
+        { "padding", "1px 2px", "3px 4px 5px 6px" },
+        { "padding-inline", "1px 2px", "3px 4px" },
+        { "padding-block", "1px 2px", "3px 4px" },
+        { "inset", "1px 2px", "3px auto" },
+        { "background", "url(a.png) no-repeat fixed 1px 2px / 3px content-box, red", "url(b.png) center/cover teal" },
+        { "font", "italic 700 20px/2 cursive", "small-caps 300 9px/1 serif" },
+        { "container", "main / size", "card / inline-size" },
+    };
+
+    // A value that comes out of a var() makes the same style as one that is written out.
+    [Theory]
+    [MemberData(nameof(SplitShorthands))]
+    public void A_Shorthand_Out_Of_A_Var_Is_Like_One_That_Is_Written_Out(string shorthand, string value, string other)
+    {
+        var expected = StylesOver(shorthand, value, other, value);
+        Assert.Equal(expected, StylesOver(shorthand, value, other, "var(--value)"));
+        Assert.Equal(expected, StylesOver(shorthand, value, other, "var(--none, var(--value))"));
+        Assert.Equal(expected, StylesOver(shorthand, value, other, $"env(none, {value})"));
+
+        // With only its first component in a var().
+        var first = value.Split(' ')[0];
+        Assert.Equal(expected, StylesOver(shorthand, value, other, $"var(--none, {first}){value[first.Length..]}"));
+    }
+
+    // So does a CSS-wide keyword, which goes to every longhand. `revert-layer` gives them those of the layer below.
+    [Theory]
+    [MemberData(nameof(SplitShorthands))]
+    public void A_Keyword_Out_Of_A_Var_Is_Like_One_That_Is_Written_Out(string shorthand, string value, string other)
+    {
+        foreach (var keyword in new[] { "initial", "inherit", "unset", "revert", "Revert-Layer" })
+        {
+            var expected = StylesOver(shorthand, value, other, keyword);
+            Assert.Equal(expected, StylesOver(shorthand, value, other, $"var(--none, {keyword})"));
+            Assert.Equal(expected, StylesOver(shorthand, value, other, $"var(--empty) env(none, {keyword})"));
+        }
+
+        Assert.NotEqual(StylesOver(shorthand, value, other, "unset"), StylesOver(shorthand, value, other, "revert-layer"));
+    }
+
+    // One that comes to nothing valid unsets its longhands. By then the cascade is over, and no declaration that
+    // it won against can stand in.
+    [Theory]
+    [MemberData(nameof(SplitShorthands))]
+    public void A_Shorthand_That_A_Var_Makes_Invalid_Is_Unset(string shorthand, string value, string other)
+    {
+        var expected = StylesOver(shorthand, value, other, "unset");
+        foreach (var invalid in new[]
+        {
+            "var(--none)", "env(none)", "var(--empty)", "var(--loop)", $"{value} var(--none)", $"var(--loop) {value}",
+            "var(--none, inherit) var(--value)", "var(--value) var(--none, revert-layer)",
+        })
+        {
+            Assert.Equal(expected, StylesOver(shorthand, value, other, invalid));
+        }
+    }
+
+    // A browser drops these where they are written out.
+    [Theory]
+    [InlineData("border", "1px 2px solid")]
+    [InlineData("border", "solid 1px dotted")]
+    [InlineData("border", "1px solid foo")]
+    [InlineData("border", "1px solid red blue")]
+    [InlineData("border-top", "solid / 1px")]
+    [InlineData("border-inline", "auto solid 1px")]
+    [InlineData("border-width", "1px red")]
+    [InlineData("border-style", "solid foo")]
+    [InlineData("border-color", "red foo")]
+    [InlineData("border-color", "red blue teal navy lime")]
+    [InlineData("outline", "red blue")]
+    [InlineData("margin", "red")]
+    [InlineData("margin", "5")]
+    [InlineData("margin", "1px 2px 3px 4px 5px")]
+    [InlineData("margin-inline", "1px 2px 3px")]
+    [InlineData("padding", "1px auto")]
+    [InlineData("inset", "none")]
+    [InlineData("background", "red blue")]
+    [InlineData("background", "foo")]
+    [InlineData("font", "20px")]
+    [InlineData("font", "italic serif")]
+    [InlineData("container", "main / foo")]
+    public void A_Shorthand_Is_Unset_By_A_Var_With_An_Invalid_Value(string shorthand, string value)
+    {
+        var (_, _, other) = SplitShorthands.Select(static row => row.Data).Single(row => row.Item1 == shorthand);
+        Assert.Equal(StylesOver(shorthand, value, other, "unset"), StylesOver(shorthand, value, other, "var(--value)"));
+    }
+
+    // And these are valid. The engine does not know the units and the functions, which is no reason to drop the rest.
+    [Theory]
+    [InlineData("border", "0")]
+    [InlineData("border", "none")]
+    [InlineData("border", "THICK SOLID ButtonBorder")]
+    [InlineData("border", "1px solid color-mix(in srgb, red, blue)")]
+    [InlineData("border", "round(1px, 2px) solid contrast-color(red)")]
+    [InlineData("border-width", "1rch thin")]
+    [InlineData("border-color", "currentcolor #12345678 transparent")]
+    [InlineData("outline", "auto 1px -webkit-link")]
+    [InlineData("margin", "2cqw AUTO -1px .5em")]
+    [InlineData("margin-inline", "calc(100% - 1px) attr(data-m type(<length>), 3px)")]
+    [InlineData("padding", "max(1px, 2%) 1lh")]
+    [InlineData("inset", "anchor(top) auto auto 0")]
+    [InlineData("background", "red")]
+    [InlineData("background", "linear-gradient(red, blue) 0 0/10px 20px, none")]
+    [InlineData("font", "12px 'A B', serif")]
+    [InlineData("font", "12px 'Drop Initial Caps', serif")]
+    [InlineData("container", "a b")]
+    public void A_Shorthand_Keeps_What_The_Engine_Does_Not_Know(string shorthand, string value)
+    {
+        var (_, _, other) = SplitShorthands.Select(static row => row.Data).Single(row => row.Item1 == shorthand);
+        var expected = StylesOver(shorthand, value, other, value);
+
+        Assert.Equal(expected, StylesOver(shorthand, value, other, "var(--value)"));
+        Assert.NotEqual(StylesOver(shorthand, value, other, "unset"), expected);
+    }
+
+    // What comes out of a var() is kept for the next element that has the same, unless it is long.
+    [Fact]
+    public void A_Long_Shorthand_Out_Of_A_Var_Is_Like_One_That_Is_Written_Out()
+    {
+        var value = $"url(data:image/png;base64,{new string('A', 10_000)}) no-repeat fixed";
+        Assert.Equal(StylesOver("background", value, "red", value), StylesOver("background", value, "red", "var(--value)"));
+    }
+
+    [Fact]
+    public void A_Shorthand_Of_A_Pseudo_Element_Takes_Its_Own_Custom_Properties()
+    {
+        var engine = EngineWith("#t { --line: 5px double blue } #t::before { --line: 3px dotted lime; border: var(--line) } #t::after { border: var(--line) }");
+        var div = NewDivWithShorthandVariables();
+
+        Assert.Equal("3px", engine.GetComputedStyle(div, pseudoElement: "::before").GetPropertyValue("border-top-width"));
+        Assert.Equal("lime", engine.GetCascadedStyle(div, "::before")["border-left-color"]);
+        Assert.Equal("double", engine.GetCascadedStyle(div, "::after")["border-top-style"]);
+    }
+
+    // The renderer splits `border-inline` and `border-block` itself, and applies the entries of a style in their
+    // order. Behind the longhand that overrides it, the shorthand would win there.
+    [Theory]
+    [InlineData("border-inline: var(--line); border-left-width: 5px", "border-inline", "border-left-width")]
+    [InlineData("border-block: 1px solid red; border-top: var(--dots)", "border-block", "border-top-width")]
+    [InlineData("border-block: var(--line); border-top: var(--dots)", "border-block", "border-top-width")]
+    public void A_Shorthand_Stands_Before_The_Longhand_That_Overrides_It(string declarations, string shorthand, string longhand)
+    {
+        var style = EngineWith($"#t {{ {declarations} }}").GetCascadedStyle(NewDivWithShorthandVariables()).Keys.ToList();
+
+        Assert.Contains(shorthand, style);
+        Assert.True(style.IndexOf(shorthand) < style.IndexOf(longhand));
+    }
+
+    /// <summary>
+    /// A <c>div</c> with the id <c>t</c> and the class <c>c</c>. Its parent has custom properties for the
+    /// tests, and a value for every property they look at that a <c>div</c> can inherit only explicitly.
+    /// </summary>
+    private static DomElement NewDivWithShorthandVariables(string? value = null)
+    {
+        var (document, _, body) = NewDocument();
+        body.SetAttribute("style",
+            "border: 6px groove blue; outline: 6px groove blue; margin: 11px; padding: 11px; inset: 11px; background: url(p.png) blue; " +
+            "font: 30px fantasy; container: outer / inline-size; " +
+            "--line: 1px solid red; --dots: 2px dotted teal; --w: 4px; --c: teal; --two: 1px 2px; --sides: 7px 8px; --image: url(a.png) fixed; " +
+            $"--font: italic 700 20px/2 cursive; --box: main / size; --empty: ; --loop: var(--loop); --value: {value}");
+        var div = document.CreateElement("div");
+        div.Id = "t";
+        div.ClassName = "c";
+        body.AppendChild(div);
+        return div;
+    }
+
+    /// <summary>The style of the <c>div</c> as the engine computes it, without initial values, and for the renderer.</summary>
+    private static Dictionary<string, string>[] StylesOf(string css, DomElement div)
+    {
+        var engine = EngineWith(css);
+        return
+        [
+            new(engine.GetComputedStyle(div).Properties),
+            new(engine.GetSparseComputedStyle(div)),
+            new(engine.GetCascadedStyle(div)),
+        ];
+    }
+
+    /// <summary>
+    /// The styles of an element whose <paramref name="shorthand"/> is <paramref name="declared"/>, over a
+    /// declaration with <paramref name="other"/> and over a layer. <c>--value</c> is <paramref name="value"/>.
+    /// </summary>
+    private static Dictionary<string, string>[] StylesOver(string shorthand, string value, string other, string declared)
+    {
+        // The value in the layer is neither of the two, so that it shows where it comes from.
+        var layered = shorthand switch
+        {
+            "font" => "oblique 15px/3 fantasy",
+            "background" => "url(c.png) lime",
+            "container" => "layered / size",
+            "border-style" => "ridge",
+            "border-color" => "lime",
+            _ when shorthand.StartsWith("border", StringComparison.Ordinal) && shorthand != "border-width" || shorthand == "outline" => "9px ridge lime",
+            _ => "9px",
+        };
+        return StylesOf(
+            $"@layer {{ #t {{ {shorthand}: {layered} }} }} #t {{ {shorthand}: {other}; {shorthand}: {declared} }}",
+            NewDivWithShorthandVariables(value));
+    }
+
+    private static void AssertStyle(string css, string expected)
+    {
+        foreach (var style in StylesOf(css, NewDivWithShorthandVariables()))
+        {
+            foreach (var declaration in expected.Split("; "))
+            {
+                var (property, value) = (declaration[..declaration.IndexOf(':')], declaration[(declaration.IndexOf(':') + 2)..]);
+                // Only the computed style has the initial values.
+                Assert.Equal((property, value), (property, style.GetValueOrDefault(property) ?? CssComputedDefaults.InitialValues.GetValueOrDefault(property)));
+            }
+        }
     }
 
     [Fact]

@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
@@ -25,10 +26,7 @@ public sealed partial class CssStyleEngine
         ExpandCssShorthands(declarations);
 
     /// <summary>Adds the longhands of the shorthands in <paramref name="computed"/> to it.</summary>
-    /// <param name="cascaded">
-    /// Whether the map comes from the cascade, which has expanded every shorthand it could already.
-    /// </param>
-    private static void ExpandCssShorthands(IDictionary<string, string> computed, bool cascaded = false)
+    private static void ExpandCssShorthands(IDictionary<string, string> computed)
     {
         if (computed.TryGetValue("font", out var fontVal))
             ExpandFontShorthand(computed, fontVal);
@@ -97,10 +95,109 @@ public sealed partial class CssStyleEngine
         if (computed.TryGetValue("background", out var bgVal))
             ExpandBackgroundShorthand(computed, bgVal);
 
-        // The cascade has set both longhands of a container already. If one is missing here, a CSS-wide
-        // keyword has reset it, and it must not come back.
-        if (!cascaded && computed.TryGetValue("container", out var containerVal))
+        if (computed.TryGetValue("container", out var containerVal))
             ExpandContainerShorthand(computed, containerVal);
+    }
+
+    /// <summary>
+    /// Gives the <paramref name="pending"/> properties of an element their values (see
+    /// <see cref="CascadeSlot.Shorthand"/>), with its <paramref name="customProperties"/>.
+    /// </summary>
+    private sealed class ShorthandSubstitution(
+        IReadOnlyDictionary<string, CascadeSlot> pending, IReadOnlyDictionary<string, string> customProperties)
+    {
+        // A declaration is substituted once, for all the longhands it has won. There are only a few, and one
+        // is the same two strings in all its slots.
+        private readonly List<(string Shorthand, string Value, Longhand[] Parts)> _substituted = [];
+
+        /// <summary>The value of <paramref name="property"/>, or null if it is not pending.</summary>
+        public string? ValueOf(string property)
+        {
+            if (!pending.TryGetValue(property, out var slot))
+                return null;
+
+            while (true)
+            {
+                var value = slot.Shorthand is { } shorthand
+                    ? PartOf(property, shorthand, slot.Value)
+                    : Substitute(property, slot.Value, name => customProperties.GetValueOrDefault(name));
+
+                // The cascade could not see that a var() comes to this, and went no further.
+                if (slot.NextTier is not { } next || !IsKeyword(value, "revert-layer"))
+                    return value;
+
+                slot = next;
+            }
+        }
+
+        /// <summary>
+        /// What <paramref name="property"/> gets of a <paramref name="shorthand"/> declared with
+        /// <paramref name="value"/>. It is unset if that comes to nothing valid, and also if it leaves the
+        /// property out, which resets it: <c>outline: solid</c> has neither a width nor a color.
+        /// </summary>
+        private string PartOf(string property, string shorthand, string value)
+        {
+            foreach (var part in PartsOf(shorthand, value))
+            {
+                if (string.Equals(part.Name, property, StringComparison.OrdinalIgnoreCase))
+                    return part.Value;
+            }
+
+            return "unset";
+        }
+
+        private Longhand[] PartsOf(string shorthand, string value)
+        {
+            foreach (var known in _substituted)
+            {
+                if (ReferenceEquals(known.Value, value) && ReferenceEquals(known.Shorthand, shorthand))
+                    return known.Parts;
+            }
+
+            // A reference to a property that does not exist is not left as it is written, as it is in the value
+            // of a longhand. It could stand for any part.
+            var substituted = Substitute(shorthand, value,
+                name => customProperties.GetValueOrDefault(name, CustomPropertyInvalidMarker));
+            var parts = SplitSubstitutedShorthand(shorthand, substituted);
+            _substituted.Add((shorthand, value, parts));
+            return parts;
+        }
+    }
+
+    // Kept like the longhands of a declaration (LonghandCache): on a page, the same few values come out of its
+    // shorthands for most elements. Not a long one, as a short sheet can make up any number of those. The
+    // mode decides on what is valid.
+    private static readonly ConcurrentDictionary<(string Shorthand, string Value, bool QuirksMode), Longhand[]> SubstitutedShorthandCache = new();
+    private const int LongestCachedShorthand = 256;
+
+    /// <summary>
+    /// A <paramref name="shorthand"/> and its longhands, each with its part of <paramref name="value"/>, in which
+    /// the functions are substituted. None if that is invalid.
+    /// </summary>
+    private static Longhand[] SplitSubstitutedShorthand(string shorthand, string value)
+    {
+        var key = (shorthand, value, CssDocumentMode.QuirksMode);
+        if (SubstitutedShorthandCache.TryGetValue(key, out var cached))
+            return cached;
+
+        Longhand[] parts = [];
+        if (value != CustomPropertyInvalidMarker &&
+            FindNextSubstitutionFunction(value, 0, out _) < 0 && // As in `var(b)`, which is not a reference.
+            IsAcceptableDeclarationValue(shorthand, value))
+        {
+            var longhands = SplitShorthand(shorthand, value);
+            if (longhands.Length > 0 && HaveAllOf(longhands, shorthand, value))
+                parts = [new(shorthand, value), .. longhands];
+        }
+
+        if (value.Length <= LongestCachedShorthand)
+        {
+            if (SubstitutedShorthandCache.Count >= LonghandCacheLimit)
+                SubstitutedShorthandCache.Clear();
+            SubstitutedShorthandCache.TryAdd(key, parts);
+        }
+
+        return parts;
     }
 
     /// <summary>
