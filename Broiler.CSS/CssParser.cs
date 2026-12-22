@@ -1084,7 +1084,7 @@ public sealed class CssParser
             return true;
         }
 
-        if (HasColonWithoutName(CssSyntax.RemoveComments(prelude)))
+        if (HasColonWithoutName(prelude))
         {
             AddDiagnostic(
                 "CSS1001",
@@ -1116,18 +1116,31 @@ public sealed class CssParser
     // Whether a colon in the selectors has something else right behind it than the name of a pseudo-class or a
     // pseudo-element, as in `color: red` and `width:1px`. Which names there are is not known here, so that
     // `color:red` may be a selector.
-    private static bool HasColonWithoutName(string selectors)
+    private static bool HasColonWithoutName(string prelude)
     {
-        for (var colon = selectors.Contains(':') ? FindTopLevelColon(selectors) : -1; colon >= 0;)
+        // Every rule is asked, and nearly every colon has a name behind it, whatever it is in. That is quick to see.
+        var colon = prelude.IndexOf(':');
+        while (colon >= 0 && IsBeforeName(prelude, colon))
+            colon = prelude.IndexOf(':', colon + 1);
+        if (colon < 0)
+            return false;
+
+        // One in a string, in brackets or in a comment is not the selectors' own.
+        var selectors = CssSyntax.RemoveComments(prelude);
+        for (colon = FindTopLevelColon(selectors); colon >= 0; colon = FindTopLevelDelimiter(selectors, colon + 1, ':').Index)
         {
-            var name = colon + 1;
-            if (name < selectors.Length && selectors[name] == ':')
-                name++;
-            if (name == selectors.Length || !(CssSyntax.IsNameStart(selectors[name]) || selectors[name] is '-' or '\\'))
+            if (!IsBeforeName(selectors, colon))
                 return true;
-            colon = FindTopLevelDelimiter(selectors, name, ':').Index;
         }
         return false;
+
+        static bool IsBeforeName(string text, int colon)
+        {
+            var name = colon + 1;
+            if (name < text.Length && text[name] == ':')
+                name++;
+            return name < text.Length && (CssSyntax.IsNameStart(text[name]) || text[name] is '-' or '\\');
+        }
     }
 
     // For a rule that is dropped because a closer in its prelude closes nothing.
