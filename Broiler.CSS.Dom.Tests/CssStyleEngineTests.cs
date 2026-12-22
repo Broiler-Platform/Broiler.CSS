@@ -1427,6 +1427,139 @@ public sealed class CssStyleEngineTests
         Assert.Equal("5px", engine.GetCascadedStyle(paragraph, includeInlineStyle: true)["margin-left"]);
     }
 
+    // A custom property takes the value of the one it refers to. It took the text that one is declared
+    // with, so where `--c` was `inherit`, `--d: var(--c)` inherited `--d`. The colors in this test and
+    // the next two are Chromium's.
+    [Theory]
+    [InlineData("div { --c: red; --d: blue; } p { --c: inherit; --d: var(--c); }", "red")]
+    [InlineData("div { --c: red; --d: blue; } p { --c: unset; --d: var(--c); }", "red")]
+    [InlineData("div { --c: red; --d: blue; } p { --c: revert; --d: var(--c); }", "red")]
+    [InlineData("div { --c: red; --d: blue; } p { --c: revert-layer; --d: var(--c); }", "red")]
+    [InlineData("div { --c: red; --d: blue; } p { --d: var(--c); --c: INHERIT; }", "red")]
+    [InlineData("div { --c: red; --d: blue; } p { --c: initial; --d: var(--c); }", "lime")]
+    [InlineData("div { --c: red; --d: blue; } p { --c: initial; --d: var(--c, teal); }", "teal")]
+    [InlineData("div { --d: blue; } p { --c: inherit; --d: var(--c); }", "lime")]
+    // A keyword may also come out of a fallback.
+    [InlineData("div { --c: red; --d: blue; } p { --c: var(--none, inherit); --d: var(--c); }", "red")]
+    [InlineData("div { --c: red; --d: blue; } p { --d: var(--c); --c: var(--none, initial); }", "lime")]
+    // A registered initial value counts before a fallback does.
+    [InlineData("@property --c { syntax: \"*\"; inherits: false; initial-value: teal; } div { --c: red; } p { --d: var(--c, blue); }", "teal")]
+    [InlineData("@property --c { syntax: \"*\"; inherits: false; initial-value: teal; } div { --c: red; } p { --c: inherit; --d: var(--c, blue); }", "red")]
+    public void A_Custom_Property_Takes_The_Value_Of_The_One_It_Refers_To(string css, string expected) =>
+        AssertColorOfD(css, expected);
+
+    // A property that refers to one without a value has none either. It kept the text of the reference,
+    // which a child then resolved with its own properties.
+    [Theory]
+    [InlineData("div { --d: blue; } p { --d: var(--none); }", "lime")]
+    [InlineData("div { --d: blue; } p { --d: env(none); }", "lime")]
+    [InlineData("div { --d: var(--c); } p { --c: red; }", "lime")]
+    [InlineData("@property --d { syntax: \"*\"; inherits: true; initial-value: teal; } div { --d: var(--none); }", "lime")]
+    [InlineData("@property --d { syntax: \"*\"; inherits: true; initial-value: teal; } div { --d: var(--none); } p { --d: inherit; }", "lime")]
+    // One registered with a type is `unset` instead.
+    [InlineData("@property --d { syntax: \"<color>\"; inherits: true; initial-value: teal; } div { --d: red; } p { --d: var(--none); }", "red")]
+    [InlineData("@property --d { syntax: \"<color>\"; inherits: false; initial-value: teal; } div { --d: red; } p { --d: var(--none); }", "teal")]
+    public void A_Custom_Property_That_Refers_To_Nothing_Has_No_Value(string css, string expected) =>
+        AssertColorOfD(css, expected);
+
+    // Every property in a cycle is invalid, whatever its fallback, and one outside uses its own. A
+    // fallback that is not used closes no cycle.
+    [Theory]
+    [InlineData("p { --d: var(--d, red); }", "lime")]
+    [InlineData("p { --d: var(--c, red); --c: var(--d, blue); }", "lime")]
+    [InlineData("p { --c: var(--d, blue); --d: var(--c, red); }", "lime")]
+    [InlineData("div { --d: red; } p { --d: var(--d); }", "lime")]
+    [InlineData("p { --c: var(--c); --d: var(--c, blue); }", "blue")]
+    [InlineData("p { --d: var(--c, var(--d)); --c: blue; }", "blue")]
+    public void A_Custom_Property_In_A_Cycle_Has_No_Value(string css, string expected) =>
+        AssertColorOfD(css, expected);
+
+    /// <summary>Asserts what <c>p { color: var(--d, lime); }</c> makes of a paragraph in a div.</summary>
+    private static void AssertColorOfD(string css, string expected)
+    {
+        var (_, _, body) = NewDocument();
+        var div = body.OwnerDocument.CreateElement("div");
+        body.AppendChild(div);
+        var paragraph = body.OwnerDocument.CreateElement("p");
+        div.AppendChild(paragraph);
+
+        var engine = EngineWith("p { color: var(--d, lime); } " + css);
+
+        Assert.Equal(expected, engine.GetComputedStyle(paragraph).GetPropertyValue("color"));
+        Assert.Equal(expected, engine.GetCascadedStyle(paragraph)["color"]);
+    }
+
+    // The renderer looks further up the tree for a custom property that a style lacks. One without a value
+    // is therefore there and empty, which is what getComputedStyle has for it as well.
+    [Theory]
+    [InlineData("p { --d: initial; }")]
+    [InlineData("p { --d: var(--none); }")]
+    [InlineData("p { --d: var(--d); }")]
+    [InlineData("p { --d: env(none); }")]
+    [InlineData("@property --d { syntax: \"*\"; inherits: false; }")]
+    public void A_Custom_Property_Without_A_Value_Is_Empty_And_Not_Missing(string css)
+    {
+        var (_, _, body) = NewDocument();
+        var div = body.OwnerDocument.CreateElement("div");
+        body.AppendChild(div);
+        var paragraph = body.OwnerDocument.CreateElement("p");
+        div.AppendChild(paragraph);
+
+        var engine = EngineWith("div { --d: red; } " + css);
+
+        Assert.Equal("", engine.GetCascadedStyle(paragraph)["--d"]);
+        Assert.Equal("", engine.GetComputedStyle(paragraph).GetPropertyValue("--d"));
+    }
+
+    // An empty custom property is not a missing one: a reference to it takes nothing, and not its fallback.
+    // The values are Chromium's.
+    [Theory]
+    [InlineData("p { --c: ; --d: [var(--c, red)]; }")]
+    [InlineData("p { --c: red; --c: ; --d: [var(--c, red)]; }")]
+    [InlineData("p { --c: var(--none,); --d: [var(--c, red)]; }")]
+    [InlineData("div { --c: ; } p { --d: [var(--c, red)]; }")]
+    [InlineData("div { --c: ; } p { --c: inherit; --d: [var(--c, red)]; }")]
+    [InlineData("div { --c: ; } p { --c: unset; --d: [var(--c, red)]; }")]
+    public void An_Empty_Custom_Property_Is_Not_A_Missing_One(string css)
+    {
+        var (_, _, body) = NewDocument();
+        var div = body.OwnerDocument.CreateElement("div");
+        body.AppendChild(div);
+        var paragraph = body.OwnerDocument.CreateElement("p");
+        div.AppendChild(paragraph);
+
+        Assert.Equal("[]", EngineWith(css).GetComputedStyle(paragraph).GetPropertyValue("--d"));
+    }
+
+    // The text of a string is not a reference, and neither is the end of another function's name.
+    [Theory]
+    [InlineData("\"var(--c)\"")]
+    [InlineData("'it\\'s var(--none)'")]
+    [InlineData("myvar(--c)")]
+    public void What_Only_Looks_Like_A_Reference_Is_Left_Alone(string value)
+    {
+        var (_, _, body) = NewDocument();
+        var engine = EngineWith($"body {{ --c: red; --d: {value}; }}");
+
+        Assert.Equal(value, engine.GetComputedStyle(body).GetPropertyValue("--d"));
+    }
+
+    // Declared in reverse, a chain needs its last property first, and is too long to follow on the stack.
+    // The other one took twice the time for each property more: each of them refers back to the first.
+    [Fact]
+    public void A_Long_Chain_Of_Custom_Properties_Takes_Neither_The_Stack_Nor_Forever()
+    {
+        var (_, _, body) = NewDocument();
+        var reversed = string.Concat(Enumerable.Range(0, 10_000).Select(index => $"--r{10_000 - index}: var(--r{9_999 - index});"));
+        var looped = string.Concat(Enumerable.Range(0, 200).Select(index => $"--l{index}: var(--l{index + 1}, 1px) var(--l0, 1px);"));
+
+        var style = EngineWith(
+            $"body {{ {reversed} --r0: 3px; {looped} margin-left: var(--r10000); margin-right: var(--l0, 2px); }}").GetComputedStyle(body);
+
+        Assert.Equal("3px", style.GetPropertyValue("margin-left"));
+        Assert.Equal("2px", style.GetPropertyValue("margin-right"));
+    }
+
     [Fact]
     public void GetCascadedDeclaredValues_Returns_A_Copy_Of_The_Memo()
     {

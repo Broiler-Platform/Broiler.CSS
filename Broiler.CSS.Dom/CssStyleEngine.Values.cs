@@ -12,7 +12,8 @@ namespace Broiler.CSS.Dom;
 // unit-testable in isolation.
 public sealed partial class CssStyleEngine
 {
-    private const int MaxCustomPropertyResolutionPasses = 4;
+    // How deep the fallback of a var() or an env() may be nested in the fallback of another.
+    private const int MaxFallbackNesting = 32;
 
     // CSS Custom Properties: a var() reference is substituted with the
     // referenced property's value, which may itself contain further var()s.
@@ -30,7 +31,8 @@ public sealed partial class CssStyleEngine
     // referencing var() with a fallback uses the fallback when the referenced
     // property is guaranteed-invalid, but uses the empty value when it is
     // merely empty. The marker propagates up unchanged (it contains no
-    // `var(`) and is scrubbed from any non-custom property before output.
+    // `var(`) and a child inherits it. No caller sees it: CreateStyleMap makes
+    // it empty.
     // Uses U+FFFF/U+FFFE noncharacters so it can never collide with real CSS.
     private const string CustomPropertyInvalidMarker = "￿￾css-guaranteed-invalid￾￿";
 
@@ -90,35 +92,24 @@ public sealed partial class CssStyleEngine
 
     // ---- var() resolution --------------------------------------------------
 
-    private static void ResolveKnownCustomProperties(IDictionary<string, string> computed)
+    /// <summary>
+    /// <paramref name="value"/> with its <c>var()</c> and <c>env()</c> functions substituted, or
+    /// <see cref="CustomPropertyInvalidMarker"/> if that makes it invalid.
+    /// </summary>
+    /// <param name="valueOf">
+    /// The value of a custom property. The marker makes the reference invalid unless it has a fallback,
+    /// and null leaves it as it is written.
+    /// </param>
+    private static string ResolveKnownCustomProperties(string value, Func<string, string?> valueOf, int depth = 0)
     {
-        foreach (var (key, value) in SnapshotWhere(computed, static (key, value) =>
-            !IsCustomProperty(key) && ContainsSubstitutionFunction(value)))
-        {
-            var resolved = ResolveKnownCustomProperties(value, computed);
-            // A non-custom property whose value overflowed substitution is
-            // guaranteed-invalid; drop it (it never reaches the renderer) so the
-            // marker can't leak into output. An empty custom property leaves the space
-            // around its reference, which is no part of a value at either end.
-            computed[key] = resolved == CustomPropertyInvalidMarker ? string.Empty : resolved.Trim();
-        }
-    }
-
-    private static string ResolveKnownCustomProperties(
-        string value,
-        IDictionary<string, string> computed,
-        int depth = 0,
-        HashSet<string>? visiting = null)
-    {
-        if (string.IsNullOrEmpty(value)
-            || depth >= 8
-            || !ContainsSubstitutionFunction(value))
-        {
+        if (!ContainsSubstitutionFunction(value))
             return value;
-        }
+        if (depth > MaxFallbackNesting)
+            return CustomPropertyInvalidMarker;
 
         var sb = new StringBuilder(value.Length);
         bool changed = false;
+        bool invalid = false;
         int position = 0;
 
         while (position < value.Length)
@@ -139,8 +130,8 @@ public sealed partial class CssStyleEngine
             {
                 string inner = value[(openParenIndex + 1)..];
                 string recovered = isEnv
-                    ? ResolveEnvFunction(inner, computed, depth + 1, visiting)
-                    : ResolveVarFunction(inner, computed, depth + 1, visiting);
+                    ? ResolveEnvFunction(inner, valueOf, depth + 1)
+                    : ResolveVarFunction(inner, valueOf, depth + 1);
                 if (recovered == $"{(isEnv ? "env" : "var")}({inner})")
                 {
                     sb.Append(value, fnIndex, value.Length - fnIndex);
@@ -161,8 +152,8 @@ public sealed partial class CssStyleEngine
             string functionInner =
                 value.Substring(openParenIndex + 1, closeParenIndex - openParenIndex - 1);
             string replacement = isEnv
-                ? ResolveEnvFunction(functionInner, computed, depth + 1, visiting)
-                : ResolveVarFunction(functionInner, computed, depth + 1, visiting);
+                ? ResolveEnvFunction(functionInner, valueOf, depth + 1)
+                : ResolveVarFunction(functionInner, valueOf, depth + 1);
 
             if (replacement == function)
             {
@@ -171,8 +162,9 @@ public sealed partial class CssStyleEngine
             else if (replacement == CustomPropertyInvalidMarker)
             {
                 // A nested substitution was guaranteed-invalid; the whole value
-                // is too. Propagate the marker rather than embedding it.
-                return CustomPropertyInvalidMarker;
+                // is too. The rest is still read, for the properties it refers to:
+                // they may be in a cycle with this one.
+                invalid = true;
             }
             else
             {
@@ -190,14 +182,12 @@ public sealed partial class CssStyleEngine
             position = closeParenIndex + 1;
         }
 
+        if (invalid)
+            return CustomPropertyInvalidMarker;
         return changed ? sb.ToString() : value;
     }
 
-    private static string ResolveVarFunction(
-        string inner,
-        IDictionary<string, string> computed,
-        int depth,
-        HashSet<string>? visiting = null)
+    private static string ResolveVarFunction(string inner, Func<string, string?> valueOf, int depth)
     {
         string propertyName = inner.Trim();
         string fallback = string.Empty;
@@ -214,37 +204,13 @@ public sealed partial class CssStyleEngine
         if (!propertyName.StartsWith("--", StringComparison.Ordinal))
             return $"var({inner})";
 
-        if (computed.TryGetValue(propertyName, out var propertyValue))
-        {
-            // Cycle detection (CSS Custom Properties §3): if this custom property is
-            // already being resolved further up the chain, the reference forms a
-            // dependency cycle. Every property in the cycle is invalid at
-            // computed-value time, so substitute the guaranteed-invalid value
-            // (empty) instead of recursing — without this the cyclic value is
-            // re-expanded each pass and grows exponentially until the process runs
-            // out of memory (WPT css-variables/css-properties-values-api cycles).
-            visiting ??= new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            if (!visiting.Add(propertyName))
-                return string.Empty;
+        // The fallback stands in for a property that is missing or guaranteed-invalid, and not for
+        // one that is merely empty.
+        var propertyValue = valueOf(propertyName);
+        if (hasFallback && propertyValue is null or CustomPropertyInvalidMarker)
+            return ResolveKnownCustomProperties(fallback, valueOf, depth);
 
-            var resolved = ResolveKnownCustomProperties(propertyValue, computed, depth, visiting);
-            visiting.Remove(propertyName);
-
-            // A custom property that resolved to the guaranteed-invalid value
-            // (empty because it is part of a cycle, or the overflow marker
-            // because its substitution blew up) makes the referencing var() fall
-            // back to its provided default when one exists (CSS Custom Properties §3).
-            bool invalid = string.IsNullOrEmpty(resolved) || resolved == CustomPropertyInvalidMarker;
-            if (invalid && hasFallback)
-                return ResolveKnownCustomProperties(fallback, computed, depth, visiting);
-
-            return resolved;
-        }
-
-        if (hasFallback)
-            return ResolveKnownCustomProperties(fallback, computed, depth, visiting);
-
-        return $"var({inner})";
+        return propertyValue ?? $"var({inner})";
     }
 
     // ---- env() resolution --------------------------------------------------
@@ -257,20 +223,31 @@ public sealed partial class CssStyleEngine
             || value.Contains("env(", StringComparison.OrdinalIgnoreCase));
 
     // Index of the earliest var()/env() function at or after <paramref name="start"/>,
-    // or -1 if neither occurs. <paramref name="isEnv"/> reports which one won.
+    // or -1 if neither occurs. <paramref name="isEnv"/> reports which one won. The text
+    // of one in a string is no function, and nor is the end of a longer name.
     private static int FindNextSubstitutionFunction(string value, int start, out bool isEnv)
     {
-        int varIndex = value.IndexOf("var(", start, StringComparison.OrdinalIgnoreCase);
-        int envIndex = value.IndexOf("env(", start, StringComparison.OrdinalIgnoreCase);
-
-        if (envIndex >= 0 && (varIndex < 0 || envIndex < varIndex))
+        char quote = '\0';
+        for (int i = start; i < value.Length; i++)
         {
-            isEnv = true;
-            return envIndex;
+            char c = value[i];
+            if (c == '\\')
+                i++;
+            else if (quote != '\0')
+                quote = c == quote ? '\0' : quote;
+            else if (c is '"' or '\'')
+                quote = c;
+            else if (c == '(' && i - 3 >= start && (i == 3 || !CssSyntax.IsNameCharacter(value[i - 4])))
+            {
+                var name = value.AsSpan(i - 3, 3);
+                isEnv = name.Equals("env", StringComparison.OrdinalIgnoreCase);
+                if (isEnv || name.Equals("var", StringComparison.OrdinalIgnoreCase))
+                    return i - 3;
+            }
         }
 
         isEnv = false;
-        return varIndex;
+        return -1;
     }
 
     // Resolves an env() reference (CSS Environment Variables §env). Broiler models
@@ -281,11 +258,7 @@ public sealed partial class CssStyleEngine
     // invalid at computed-value time — the guaranteed-invalid value, which resets
     // the referencing property to its initial value rather than reviving an
     // earlier cascaded declaration.
-    private static string ResolveEnvFunction(
-        string inner,
-        IDictionary<string, string> computed,
-        int depth,
-        HashSet<string>? visiting = null)
+    private static string ResolveEnvFunction(string inner, Func<string, string?> valueOf, int depth)
     {
         string nameSpec = inner.Trim();
         string fallback = string.Empty;
@@ -310,7 +283,7 @@ public sealed partial class CssStyleEngine
             return uaValue;
 
         if (hasFallback)
-            return ResolveKnownCustomProperties(fallback, computed, depth, visiting);
+            return ResolveKnownCustomProperties(fallback, valueOf, depth);
 
         return CustomPropertyInvalidMarker;
     }
