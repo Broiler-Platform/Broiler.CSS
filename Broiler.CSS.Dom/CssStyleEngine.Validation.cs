@@ -219,6 +219,9 @@ public sealed partial class CssStyleEngine
             case "background":
                 return IsAcceptableBackgroundShorthand(v);
 
+            case "container":
+                return IsContainerShorthand(v);
+
             case "color":
             case "background-color":
             case "border-color":
@@ -333,6 +336,52 @@ public sealed partial class CssStyleEngine
         }
 
         return true;
+    }
+
+    /// <summary>
+    /// CSS Conditional 5 §container-shorthand:
+    /// <c>&lt;'container-name'&gt; [ / &lt;'container-type'&gt; ]?</c>. Only the shorthand is checked: of the
+    /// two longhands, any value is still accepted.
+    /// </summary>
+    private static bool IsContainerShorthand(string value)
+    {
+        var (name, type) = SplitContainerShorthand(value);
+        return IsContainerNameList(name) && IsContainerTypeValue(type);
+    }
+
+    // none | <custom-ident>+
+    private static bool IsContainerNameList(string value)
+    {
+        if (value == "none")
+            return true;
+
+        var index = 0;
+        do
+        {
+            // White space ends a name, unless it is part of an escape.
+            var start = index;
+            while (index < value.Length && !char.IsWhiteSpace(value[index]))
+                index = CssSyntax.IsValidEscape(value, index) ? CssSyntax.ConsumeEscape(value, index) : index + 1;
+
+            if (!IsContainerName(value[start..index]))
+                return false;
+
+            while (index < value.Length && char.IsWhiteSpace(value[index]))
+                index++;
+        }
+        while (index < value.Length);
+
+        return true;
+    }
+
+    // normal | [ [ size | inline-size ] || scroll-state || anchored ], the last of which CSS Anchor
+    // Positioning 2 adds. No keyword comes twice, and the two sizes count as one.
+    private static bool IsContainerTypeValue(string value)
+    {
+        var keywords = value.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
+        return keywords is ["normal"] || (keywords.Length > 0
+            && keywords.All(static keyword => keyword is "size" or "inline-size" or "scroll-state" or "anchored")
+            && keywords.DistinctBy(static keyword => keyword == "inline-size" ? "size" : keyword).Count() == keywords.Length);
     }
 
     /// <summary>
