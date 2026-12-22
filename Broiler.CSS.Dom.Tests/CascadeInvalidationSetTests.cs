@@ -184,6 +184,7 @@ public class CascadeInvalidationSetTests
         // Each is what a control or another element is like when an attribute of it matters.
         ObserveWrites(names, seen, "p");
         ObserveWrites(names, seen, "a");
+        ObserveWrites(names, seen, "svg:a");
         ObserveWrites(names, seen, "details");
         ObserveWrites(names, seen, "input", ("dir", "auto"));
         ObserveWrites(names, seen, "input", ("placeholder", "name"));
@@ -240,7 +241,9 @@ public class CascadeInvalidationSetTests
         var document = new DomDocument();
         var form = document.CreateElement("form");
         var fieldset = document.CreateElement("fieldset");
-        var element = document.CreateElement(subject);
+        var element = subject.StartsWith("svg:", StringComparison.Ordinal)
+            ? document.CreateElementNS(DomNamespaces.Svg, subject)
+            : document.CreateElement(subject);
         var option = document.CreateElement("option");
         var radio = document.CreateElement("input");
         document.AppendChild(form);
@@ -284,6 +287,8 @@ public class CascadeInvalidationSetTests
             element.RemoveAttributeByQualifiedName(name);
         else if (name.StartsWith("xml:", StringComparison.Ordinal))
             element.SetAttributeNS(DomNamespaces.Xml, name, value);
+        else if (name.StartsWith("xlink:", StringComparison.Ordinal))
+            element.SetAttributeNS(DomNamespaces.XLink, name, value);
         else
             element.SetAttribute(name, value);
     }
