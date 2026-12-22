@@ -380,14 +380,26 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
         // also every descendant's inheritance source, so the caller gets a copy: handing out the
         // cached instance let a caller that owns its result, as documented, edit later answers.
         if (sparseInheritance && pseudoElement is null)
-            return new Dictionary<string, string>(GetSparseComputedStyleInternal(element, []).AsMap(), StringComparer.OrdinalIgnoreCase);
+            return ResolveColors(GetSparseComputedStyleInternal(element, []));
 
-        return ComputeStyle(
+        return ResolveColors(ComputeStyle(
             element,
             NormalizePseudoElement(pseudoElement),
             [],
             backfillInitials: false,
-            sparseInheritance: sparseInheritance).AsMap();
+            sparseInheritance: sparseInheritance));
+    }
+
+    /// <summary>
+    /// A new map with what is in that of <paramref name="style"/>, but for each color that is <c>currentcolor</c> the
+    /// value that it reads as.
+    /// </summary>
+    private static Dictionary<string, string> ResolveColors(CssComputedStyle style)
+    {
+        var map = new Dictionary<string, string>(style.AsMap(), StringComparer.OrdinalIgnoreCase);
+        foreach (var (property, value) in SnapshotWhere(map, static (_, value) => IsKeyword(value, "currentcolor")))
+            map[property] = CssComputedStyle.Resolve(map, property, value);
+        return map;
     }
 
     /// <summary>
@@ -446,6 +458,10 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
     /// A flow-relative longhand and the physical one that it stands for on this element are one property, and
     /// what wins in the cascade is there by the physical name. Only in vertical text a size that is declared by
     /// its flow-relative name alone keeps that, by which the renderer knows the axis.
+    /// </para>
+    /// <para>
+    /// The color of a border that is declared without one is <c>currentcolor</c>, for the renderer to resolve: the
+    /// color of the text can come from an attribute, which is not in the cascade.
     /// </para>
     /// </remarks>
     public IReadOnlyDictionary<string, string> GetCascadedStyle(
@@ -1028,6 +1044,10 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
         // missing further up the tree.
         foreach (var kv in customProperties)
             Add(kv.Key, kv.Value);
+
+        // For the color itself, the keyword stands for the inherited one.
+        if (map.TryGetValue("color", out var color) && IsKeyword(color, "currentcolor"))
+            map["color"] = "inherit";
         return map;
 
         void Add(string name, string value) =>

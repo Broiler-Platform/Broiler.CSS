@@ -367,10 +367,7 @@ public sealed partial class CssStyleEngine
 
         style ??= "none";
         width ??= style.Trim().ToLowerInvariant() is "none" or "hidden" ? "0px" : "medium";
-        // The engine projects border-*-color's initial `currentcolor` as the computed initial
-        // colour, so take it from the same table rather than emitting the keyword — a consumer
-        // reading the cascaded map gets one spelling either way it was omitted.
-        color ??= CssInitialValues.GetValueOrDefault("border-top-color") ?? "currentcolor";
+        color ??= CssInitialValues["border-top-color"];
         return (width, style, color);
     }
 

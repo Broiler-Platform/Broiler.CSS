@@ -39,7 +39,8 @@ public readonly record struct CssEnvironment(int ViewportWidth, int ViewportHeig
 /// </summary>
 /// <remarks>
 /// A flow-relative longhand, such as <c>margin-inline-start</c>, has the value of the physical one that it stands
-/// for on the element, whichever of the two is declared, if any.
+/// for on the element, whichever of the two is declared, if any. A color that is <c>currentcolor</c>, as that of a
+/// border is initially, reads as the color of the element.
 /// </remarks>
 public sealed class CssComputedStyle(IReadOnlyDictionary<string, string> properties)
 {
@@ -50,9 +51,10 @@ public sealed class CssComputedStyle(IReadOnlyDictionary<string, string> propert
     /// </summary>
     internal CssFlow? Flow { get; init; }
 
-    /// <summary>The computed property name/value pairs, each name once.</summary>
+    /// <summary>The property names, each once and with the value that <see cref="GetPropertyValue"/> returns.</summary>
     public IEnumerable<KeyValuePair<string, string>> Properties =>
-        Flow is null ? properties : properties.Concat(FlowRelativeProperties(Flow));
+        (Flow is null ? properties : properties.Concat(FlowRelativeProperties(Flow)))
+            .Select(entry => KeyValuePair.Create(entry.Key, Resolve(properties, entry.Key, entry.Value)));
 
     /// <summary>
     /// Returns the computed value of <paramref name="propertyName"/>, or the empty
@@ -63,14 +65,12 @@ public sealed class CssComputedStyle(IReadOnlyDictionary<string, string> propert
         if (propertyName is null)
             return string.Empty;
 
-        if (properties.TryGetValue(propertyName, out var value))
-            return value;
-
-        return Flow?.PhysicalNameOf(propertyName) is { } physical
-            ? properties.GetValueOrDefault(physical, string.Empty)
-            : string.Empty;
+        var value = properties.GetValueOrDefault(propertyName) ??
+            (Flow?.PhysicalNameOf(propertyName) is { } physical ? properties.GetValueOrDefault(physical) : null);
+        return value is null ? string.Empty : Resolve(properties, propertyName, value);
     }
 
+    /// <summary>The flow-relative longhands, each with what the map has for the physical one.</summary>
     private IEnumerable<KeyValuePair<string, string>> FlowRelativeProperties(CssFlow flow)
     {
         foreach (var (logical, physical) in flow.Longhands)
@@ -81,10 +81,31 @@ public sealed class CssComputedStyle(IReadOnlyDictionary<string, string> propert
     }
 
     /// <summary>
-    /// The map that the style is made of, without what it finds by its <see cref="Flow"/>. A style that inherits from
-    /// this one goes by the physical names.
+    /// The style as an element inherits it. It has each <c>currentcolor</c>: the element that inherits a border takes
+    /// its own color for it, and not that of its parent (CSS Color 4). It does not have what this style finds by its
+    /// <see cref="Flow"/>, as a side is inherited by its physical name.
     /// </summary>
     internal IReadOnlyDictionary<string, string> AsMap() => properties;
+
+    /// <summary>
+    /// The <paramref name="value"/> that <paramref name="property"/> has in <paramref name="style"/>, or the color
+    /// there if it is a color and <c>currentcolor</c>.
+    /// </summary>
+    internal static string Resolve(IReadOnlyDictionary<string, string> style, string property, string value)
+    {
+        if (!value.Equals("currentcolor", StringComparison.OrdinalIgnoreCase) ||
+            property.StartsWith("--", StringComparison.Ordinal) ||
+            !(property.EndsWith("color", StringComparison.OrdinalIgnoreCase) ||
+                property.Equals("fill", StringComparison.OrdinalIgnoreCase) ||
+                property.Equals("stroke", StringComparison.OrdinalIgnoreCase)))
+        {
+            return value;
+        }
+
+        // A sparse style can leave an `inherit` to who asks for it, and has no color to give then.
+        var color = style.GetValueOrDefault("color") ?? CssComputedDefaults.InitialValues["color"];
+        return color.Equals("inherit", StringComparison.OrdinalIgnoreCase) ? value : color;
+    }
 
     /// <summary>The empty computed style, returned for missing or detached elements.</summary>
     public static readonly CssComputedStyle Empty = 

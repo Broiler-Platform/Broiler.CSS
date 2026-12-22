@@ -201,6 +201,10 @@ public sealed class CssStyleEngineLogicalPropertyTests
     [InlineData("all: inherit; direction: rtl", "margin-inline-start", "2px")]
     [InlineData("width: inherit; writing-mode: vertical-rl", "block-size", "5px")]
     [InlineData("MARGIN-LEFT: 10px", "Margin-Inline-Start", "10px")]
+    // A border without a color has that of the text.
+    [InlineData("color: rgb(3, 3, 3)", "border-inline-start-color", "rgb(3, 3, 3)")]
+    [InlineData("color: rgb(3, 3, 3); border-left: 1px solid; direction: rtl", "border-inline-end-color", "rgb(3, 3, 3)")]
+    [InlineData("color: rgb(3, 3, 3); border: 1px solid red; border-color: currentcolor", "border-block-end-color", "rgb(3, 3, 3)")]
     // What is not declared has its initial value.
     [InlineData("", "margin-inline-start", "0px")]
     [InlineData("", "padding-block-end", "0px")]
