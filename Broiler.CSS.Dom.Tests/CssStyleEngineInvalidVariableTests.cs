@@ -88,6 +88,8 @@ public sealed class CssStyleEngineInvalidVariableTests
     [InlineData("width: 9px; width: var(--number)", "width: auto")] // a length needs a unit
     [InlineData("width: 9px; width: var(--word)", "width: auto")]
     [InlineData("height: 9px; height: calc(100% - var(--number))", "height: auto")]
+    [InlineData("min-width: 9px; min-width: var(--word)", "min-width: 0px")]
+    [InlineData("max-height: 9px; max-height: calc(100% - var(--number))", "max-height: none")]
     public void A_Longhand_Is_Checked_With_Its_Variables_Filled_In(string declarations, string expected) =>
         AssertStyle(expected, declarations);
 
