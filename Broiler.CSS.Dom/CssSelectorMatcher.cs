@@ -1086,10 +1086,14 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
     {
         var result = new List<Pseudo>();
         var brackets = 0;
+        char quote = '\0';
         for (var index = 0; index < compound.Length; index++)
         {
             // An escaped character is part of a name: `.sm\:flex` has no pseudo-class in it.
             if (CssSyntax.IsValidEscape(compound, index)) { index = CssSyntax.ConsumeEscape(compound, index) - 1; continue; }
+            // Nor has the value of an attribute: the string of `[title="]:x"]` does not close the bracket.
+            if (quote != '\0') { if (compound[index] == quote) quote = '\0'; continue; }
+            if (brackets > 0 && compound[index] is '"' or '\'') { quote = compound[index]; continue; }
             if (compound[index] == '[') { brackets++; continue; }
             if (compound[index] == ']') { brackets = Math.Max(0, brackets - 1); continue; }
             if (brackets > 0 || compound[index] != ':' ||
@@ -1433,6 +1437,7 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
         var result = new StringBuilder(selector.Length + 4);
         var brackets = 0;
         var parentheses = 0;
+        char quote = '\0';
         for (var index = 0; index < selector.Length; index++)
         {
             var character = selector[index];
@@ -1445,7 +1450,11 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
                 index = escapeEnd - 1;
                 continue;
             }
-            if (character == '[') brackets++;
+            // A bracket in the value of an attribute is text. Counted, that of `[title="]a*"]` ended the
+            // attribute selector, and the space below went into the value.
+            if (quote != '\0') { if (character == quote) quote = '\0'; }
+            else if (brackets > 0 && character is '"' or '\'') quote = character;
+            else if (character == '[') brackets++;
             else if (character == ']') brackets--;
             else if (character == '(') parentheses++;
             else if (character == ')') parentheses--;

@@ -640,7 +640,9 @@ public sealed class CssParser
                 continue;
             }
 
-            if (character == '(') parentheses++;
+            // The `/*` of `url(http://x.test/a/*b.png)` opens no comment. Taken for one, it hid the end of
+            // the declaration, and with it the rest of the sheet.
+            if (character == '(') { parentheses++; index = CssSyntax.SkipUrlWithCommentMark(text, index); }
             else if (character == ')') parentheses--;
             else if (character == '[') brackets++;
             else if (character == ']') brackets--;
@@ -696,6 +698,8 @@ public sealed class CssParser
                 index = commentEnd + 1;
                 continue;
             }
+            if (character == '(')
+                index = CssSyntax.SkipUrlWithCommentMark(text, index);
 
             switch (character)
             {

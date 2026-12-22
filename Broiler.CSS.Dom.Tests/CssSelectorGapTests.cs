@@ -26,6 +26,7 @@ public sealed class CssSelectorGapTests
     [InlineData("a:any-link:has(> img)")]
     [InlineData("input:placeholder-shown + label")]
     [InlineData("a[title=\"::x\"], a[title='::x']:before")]
+    [InlineData("a[title=\"]:x\"], a:not([title=\"[\"]:first-child), a[title=']:x']:before")]
     public void A_Modeled_Selector_Has_No_Gaps(string selector) => Assert.Empty(Gaps(selector));
 
     [Theory]
@@ -58,6 +59,8 @@ public sealed class CssSelectorGapTests
     [InlineData(":is(.btn, .btn:Before).x", "UnstyledPseudoElement :Before")]
     [InlineData("a:not(:after):after", "UnstyledPseudoElement :after")]
     [InlineData("a:is([title=\"::x\"], :bogus)", "Invalid :bogus")]
+    [InlineData("a[title=\"[\"]:bogus", "Invalid :bogus")]
+    [InlineData("a[title=\"]:x\"]:hover", "Interactive :hover")]
     public void A_Gap_Is_Named_With_How_The_Cascade_Answers(string selector, string gap) =>
         Assert.Equal([gap], Gaps(selector));
 
