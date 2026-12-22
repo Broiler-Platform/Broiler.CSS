@@ -479,7 +479,9 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
     /// </para>
     /// <para>
     /// A <c>list-style</c> is here without its longhands, as the renderer takes it apart. Where another declaration
-    /// has won for one of these they are here instead of it, because the renderer would undo that one.
+    /// has won for one of these they are here instead of it, because the renderer would undo that one. A
+    /// <c>border-radius</c> it takes apart as well. Both have white space between their parts, also where the style sheet
+    /// has none, as in <c>10%5px</c>.
     /// </para>
     /// <para>
     /// A border that is declared without a color is <c>currentcolor</c>, and so can a background be. The renderer
@@ -1137,10 +1139,15 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
     /// invalid then.
     /// </summary>
     private static string ResolveLonghand(
-        string property, string value, IReadOnlyDictionary<string, string> customProperties) =>
-        ContainsSubstitutionFunction(value)
+        string property, string value, IReadOnlyDictionary<string, string> customProperties)
+    {
+        value = ContainsSubstitutionFunction(value)
             ? SubstituteLonghand(property, value, customProperties) ?? "unset"
             : Calculate(property, value.Trim());
+
+        // The renderer takes these two apart itself, and needs the white space that a style sheet can leave out.
+        return IsKeyword(property, "border-radius") || IsKeyword(property, ListStyle) ? SeparateParts(value) : value;
+    }
 
     /// <summary>
     /// The value that a property has from <paramref name="slot"/>, as a style is computed from it: substituted

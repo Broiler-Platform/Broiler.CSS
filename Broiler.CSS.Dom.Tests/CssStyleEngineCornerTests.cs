@@ -223,6 +223,8 @@ public sealed class CssStyleEngineCornerTests
         "calc(1em + 1px) calc(1em + 2px), calc(1em + 1px) calc(1em + 2px), 0, calc(1em + 1px) calc(1em + 2px)",
         "calc(1em + 1px) calc(1em + 1px) 0 / calc(1em + 2px) calc(1em + 2px) 0")]
     [InlineData("border-radius: calc(1em + 1px)0/2px; border-end-end-radius: 0;", "calc(1em + 1px) 2px, 0 2px, 0, 0 2px", "calc(1em + 1px) 0 0 / 2px 2px 0")]
+    [InlineData("border-radius: 10%5px/5%.5em; border-end-end-radius: 0;", "10% 5%, 5px .5em, 0, 5px .5em", "10% 5px 0 / 5% .5em 0")]
+    [InlineData("border-top-left-radius: 10%5px;", "10%5px, 0px, 0px, 0px", "10% 0px 0px / 5px 0px 0px")] // a corner stays as it is written
     [InlineData("--r: 1px 2px / 3px; border-radius: var(--r); border-start-start-radius: 4px;", "4px, 2px 3px, 1px 3px, 2px 3px", "4px 2px 1px / 4px 3px 3px")]
     public void A_Corner_Can_Be_Elliptical(string declarations, string corners, string all)
     {
@@ -231,6 +233,24 @@ public sealed class CssStyleEngineCornerTests
 
         Assert.Equal(corners, string.Join(", ", Corners.Select(corner => script[corner])));
         Assert.Equal(all, script["border-radius"]);
+    }
+
+    // CSS needs no white space after a percentage or a function. The renderer does, as it takes a border-radius apart itself.
+    // One with a percentage like that was dropped, and an earlier one counted.
+    [Theory]
+    [InlineData("border-radius: 10%calc(3px*1.5);", "10%, 4.5px, 10%, 4.5px", "10% 4.5px")]
+    [InlineData("border-radius: 10%5px;", "10%, 5px, 10%, 5px", "10% 5px")]
+    [InlineData("border-radius: 10%.5em 1px+2px;", "10%, .5em, 1px, +2px", "10% .5em 1px +2px")]
+    [InlineData("border-radius: max(1em,5%)0;", "max(1em,5%), 0, max(1em,5%), 0", "max(1em,5%) 0")]
+    [InlineData("--r: 10%5px; border-radius: var(--r);", "10%, 5px, 10%, 5px", "10% 5px")]
+    [InlineData("--r: 10%5px; border-radius: var(--none, var(--r));", "10%, 5px, 10%, 5px", "10% 5px")]
+    [InlineData("border-radius: 10%5px; border-end-end-radius: 0;", "10%, 5px, 0, 5px", "10% 5px 0")]
+    public void The_Radii_Are_Apart_For_The_Renderer(string declarations, string corners, string all)
+    {
+        var (engine, div) = Build($"div {{ border-radius: 9px; {declarations} }}");
+
+        AssertRadii(corners, engine, div);
+        Assert.Equal(all, engine.GetComputedStyle(div).GetPropertyValue("border-radius"));
     }
 
     [Theory]

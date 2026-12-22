@@ -29,7 +29,7 @@ public sealed partial class CssStyleEngine
     private static bool IsRadius(string property, string value)
     {
         if (IsCorner(property))
-            return AreRadii(SplitCssValues(SeparateParts(value)), most: 2);
+            return AreRadii(SplitCssValues(value), most: 2);
 
         var (horizontal, vertical) = SplitRadii(value);
         return AreRadii(horizontal, most: 4) && AreRadii(vertical, most: 4);
@@ -93,7 +93,7 @@ public sealed partial class CssStyleEngine
     /// </summary>
     private static (string[] Horizontal, string[] Vertical) SplitRadii(string value)
     {
-        var parts = SplitCssValues(SeparateParts(value), slash: true);
+        var parts = SplitCssValues(value, slash: true);
         var slash = Array.IndexOf(parts, "/");
         return slash < 0 ? (parts, parts) : (parts[..slash], parts[(slash + 1)..]);
     }

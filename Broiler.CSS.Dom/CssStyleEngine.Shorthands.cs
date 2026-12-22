@@ -607,7 +607,7 @@ public sealed partial class CssStyleEngine
     private static (string Type, string Position, string Image)? SplitListStyle(string value)
     {
         string? type = null, position = null, image = null;
-        var parts = SplitCssValues(SeparateParts(value));
+        var parts = SplitCssValues(value);
         var nones = 0;
         foreach (var part in parts)
         {
@@ -726,12 +726,13 @@ public sealed partial class CssStyleEngine
     }
 
     /// <summary>
-    /// Splits <paramref name="value"/> at the white space outside parentheses and strings. With
-    /// <paramref name="slash"/>, a slash there is a part too, with white space around it or not:
-    /// <c>center/cover</c> is three.
+    /// Splits <paramref name="value"/> into its parts: at the white space outside parentheses and strings, and where CSS
+    /// needs none (<see cref="SeparateParts"/>). With <paramref name="slash"/>, a slash there is a part too, with white
+    /// space around it or not: <c>center/cover</c> is three.
     /// </summary>
     private static string[] SplitCssValues(string value, bool slash = false)
     {
+        value = SeparateParts(value);
         var parts = new List<string>();
         var sb = new StringBuilder();
         int depth = 0;

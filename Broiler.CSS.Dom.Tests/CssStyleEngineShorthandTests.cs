@@ -92,6 +92,80 @@ public sealed class CssStyleEngineShorthandTests
     public void Shorthand_Fills_In_Its_Longhands(string declarations, string added) =>
         Assert.Equal(added, Expand(declarations));
 
+    // CSS needs no white space between two parts that cannot be read as one, and minifiers leave it out. A shorthand was
+    // split at white space alone: `inset: 0 100%auto auto`, from the style sheet of @clr/ui, had `100%auto` on the right
+    // and on the left.
+    [Theory]
+    // After a function, a percentage and a string,
+    [InlineData("inset: 0 100%auto auto", "top: 0; right: 100%; bottom: auto; left: auto")]
+    [InlineData("margin: calc(100% - 20px)3px",
+        "margin-top: calc(100% - 20px); margin-right: 3px; margin-bottom: calc(100% - 20px); margin-left: 3px")]
+    [InlineData("margin: calc(10px * max(1, 2))3px",
+        "margin-top: calc(10px * max(1, 2)); margin-right: 3px; margin-bottom: calc(10px * max(1, 2)); margin-left: 3px")]
+    [InlineData("padding: 5%5px 1%.5%", "padding-top: 5%; padding-right: 5px; padding-bottom: 1%; padding-left: .5%")]
+    [InlineData("border-width: calc(1em + 1px)thin",
+        "border-top-width: calc(1em + 1px); border-right-width: thin; border-bottom-width: calc(1em + 1px); border-left-width: thin")]
+    [InlineData("border: rgb(0 0 0)2px solid",
+        "border-width: 2px; border-style: solid; border-color: rgb(0 0 0); " +
+        "border-top-width: 2px; border-right-width: 2px; border-bottom-width: 2px; border-left-width: 2px; " +
+        "border-top-style: solid; border-right-style: solid; border-bottom-style: solid; border-left-style: solid; " +
+        "border-top-color: rgb(0 0 0); border-right-color: rgb(0 0 0); border-bottom-color: rgb(0 0 0); border-left-color: rgb(0 0 0)")]
+    [InlineData("background: url(a.png)no-repeat",
+        "background-color: transparent; background-image: url(a.png); background-repeat: no-repeat; background-attachment: scroll; " +
+        "background-position: 0% 0%; background-size: auto; background-origin: padding-box; background-clip: border-box")]
+    [InlineData("background: 3%center navy",
+        "background-color: navy; background-image: none; background-repeat: repeat; background-attachment: scroll; " +
+        "background-position: 3% center; background-size: auto; background-origin: padding-box; background-clip: border-box")]
+    [InlineData("background: url(\"a.png\")0 5%/50%auto,linear-gradient(red, blue)50%/cover#00f",
+        "background-color: #00f; background-image: url(\"a.png\"), linear-gradient(red, blue); background-repeat: repeat, repeat; " +
+        "background-attachment: scroll, scroll; background-position: 0 5%, 50%; background-size: 50% auto, cover; " +
+        "background-origin: padding-box, padding-box; background-clip: border-box, border-box")]
+    [InlineData("font: 12px/150%serif",
+        "font-style: normal; font-variant: normal; font-weight: normal; font-size: 12px; line-height: 150%; font-family: serif")]
+    [InlineData("list-style: \"- \"inside", "list-style-type: \"- \"; list-style-position: inside; list-style-image: none")]
+    [InlineData("list-style: '- 'inside", "list-style-type: '- '; list-style-position: inside; list-style-image: none")]
+    // and before a string and a hash.
+    [InlineData("font: calc(1em + 2px)/calc(1em + 3px)'A'",
+        "font-style: normal; font-variant: normal; font-weight: normal; font-size: calc(1em + 2px); line-height: calc(1em + 3px); font-family: 'A'")]
+    [InlineData("font: italic 12px\"A B\",serif",
+        "font-style: italic; font-variant: normal; font-weight: normal; font-size: 12px; line-height: normal; font-family: \"A B\",serif")]
+    [InlineData("list-style: inside'- '", "list-style-type: '- '; list-style-position: inside; list-style-image: none")]
+    [InlineData("border-left: 1px solid#ccc", "border-left-width: 1px; border-left-style: solid; border-left-color: #ccc")]
+    [InlineData("border-left: solid#123.5px", "border-left-width: .5px; border-left-style: solid; border-left-color: #123")]
+    [InlineData("border-color: rgb(0 0 0)red#0f0",
+        "border-top-color: rgb(0 0 0); border-right-color: red; border-bottom-color: #0f0; border-left-color: red")]
+    [InlineData("outline: 2px solid#f00", "outline-width: 2px; outline-style: solid; outline-color: #f00")]
+    // Nor before the sign or the dot of a number. A hyphen is part of the name or the unit before it, if there is one.
+    [InlineData("inset: -100vh 0 0-100vw", "top: -100vh; right: 0; bottom: 0; left: -100vw")] // from @clr/ui as well
+    [InlineData("margin: 1px+2px.5em -3px", "margin-top: 1px; margin-right: +2px; margin-bottom: .5em; margin-left: -3px")]
+    [InlineData("margin: auto.5px 0e-1-.5px", "margin-top: auto; margin-right: .5px; margin-bottom: 0e-1; margin-left: -.5px")]
+    // The flow-relative ones are split as well.
+    [InlineData("margin-inline: 5%auto", "margin-inline-start: 5%; margin-inline-end: auto")]
+    [InlineData("padding-block: calc(100% - 20px)3px", "padding-block-start: calc(100% - 20px); padding-block-end: 3px")]
+    [InlineData("inset-inline: 0-1px", "inset-inline-start: 0; inset-inline-end: -1px")]
+    [InlineData("scroll-padding-block: 5%auto", "scroll-padding-block-start: 5%; scroll-padding-block-end: auto")]
+    [InlineData("border-block-width: calc(1em + 1px)thin", "border-block-start-width: calc(1em + 1px); border-block-end-width: thin")]
+    [InlineData("border-inline-color: rgb(0 0 0)red", "border-inline-start-color: rgb(0 0 0); border-inline-end-color: red")]
+    [InlineData("border-block-end: rgb(0 0 0)2px solid",
+        "border-block-end-width: 2px; border-block-end-style: solid; border-block-end-color: rgb(0 0 0)")]
+    [InlineData("border-inline: 2px solid#f00",
+        "border-inline-start-width: 2px; border-inline-start-style: solid; border-inline-start-color: #f00; " +
+        "border-inline-end-width: 2px; border-inline-end-style: solid; border-inline-end-color: #f00")]
+    public void Parts_That_Touch_Are_Split(string declarations, string added) =>
+        Assert.Equal(added, Expand(declarations));
+
+    [Theory]
+    [InlineData("margin: 1e+1px 2E+0px", "margin-top: 1e+1px; margin-right: 2E+0px; margin-bottom: 1e+1px; margin-left: 2E+0px")]
+    [InlineData("margin: calc(5%*2)", "margin-top: calc(5%*2); margin-right: calc(5%*2); margin-bottom: calc(5%*2); margin-left: calc(5%*2)")]
+    [InlineData("margin-block: 5%calc(1px + 5%", "margin-block-start: 5%; margin-block-end: calc(1px + 5%")] // the end closes it
+    [InlineData("border-left: 1px solid rgb(0 0 0/50%)", "border-left-width: 1px; border-left-style: solid; border-left-color: rgb(0 0 0/50%)")]
+    [InlineData("list-style: \"100%auto#f00\"", "list-style-type: \"100%auto#f00\"; list-style-position: outside; list-style-image: none")]
+    [InlineData("list-style: url(a%20b#c+.5-1.png)", "list-style-type: disc; list-style-position: outside; list-style-image: url(a%20b#c+.5-1.png)")]
+    [InlineData("font: 12px A\\%B\\#C\\\"D\\)E,serif",
+        "font-style: normal; font-variant: normal; font-weight: normal; font-size: 12px; line-height: normal; font-family: A\\%B\\#C\\\"D\\)E,serif")]
+    public void What_Css_Reads_As_One_Is_Not_Split(string declarations, string added) =>
+        Assert.Equal(added, Expand(declarations));
+
     // The slash before the size of a background needs no space around it, and few style sheets have any.
     // `center/cover` was taken for the color, and the image had neither position nor size.
     [Theory]

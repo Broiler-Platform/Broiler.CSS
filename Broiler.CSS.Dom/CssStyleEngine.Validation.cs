@@ -93,7 +93,7 @@ public sealed partial class CssStyleEngine
         // value. In quirks mode, too, it has no length without a unit.
         if (CssFlow.IsLogical(property))
         {
-            if (HasUnitlessNonZeroLength(v) || !IsLogicalValue(property, SeparateParts(v)))
+            if (HasUnitlessNonZeroLength(v) || !IsLogicalValue(property, v))
                 return false;
 
             // The checks that follow know the physical names only, and are the same for each side.
@@ -276,13 +276,13 @@ public sealed partial class CssStyleEngine
                 return v is "inside" or "outside";
 
             case "list-style-image":
-                return v == "none" || (SplitCssValues(SeparateParts(v)) is [var image] && IsImagePart(image));
+                return v == "none" || (SplitCssValues(v) is [var image] && IsImagePart(image));
 
             case "border-collapse":
                 return v is "collapse" or "separate";
 
             case "border-spacing":
-                return SplitCssValues(SeparateParts(v)) is { Length: 1 or 2 } spacing &&
+                return SplitCssValues(v) is { Length: 1 or 2 } spacing &&
                     spacing.All(static part => part is not ("thin" or "medium" or "thick") && IsLineWidth(part));
 
             case "list-style-type":
@@ -448,9 +448,8 @@ public sealed partial class CssStyleEngine
     }
 
     /// <summary>
-    /// Whether <paramref name="value"/>, in which white space separates the parts, is one for
-    /// <paramref name="property"/>, which is flow-relative. A unit or a function that the engine does not know
-    /// passes.
+    /// Whether <paramref name="value"/> is one for <paramref name="property"/>, which is flow-relative. A unit or a
+    /// function that the engine does not know passes.
     /// </summary>
     private static bool IsLogicalValue(string property, string value)
     {
@@ -773,8 +772,8 @@ public sealed partial class CssStyleEngine
     private static readonly string[] ResolutionUnits = ["dppx", "dpcm", "dpi", "x"];
 
     /// <summary>
-    /// Whether any space-separated component of a <c>&lt;length-percentage&gt;</c> value is a bare
-    /// non-zero number — <c>width: 200</c>, <c>margin: 0 10</c> — which is only a length in quirks
+    /// Whether any component of a <c>&lt;length-percentage&gt;</c> value is a bare non-zero number —
+    /// <c>width: 200</c>, <c>margin: 0 10</c>, <c>margin: 5%10</c> — which is only a length in quirks
     /// mode (CSS2.1 §4.3.2 / https://quirks.spec.whatwg.org/#the-unitless-length-quirk).
     /// </summary>
     /// <remarks>
@@ -787,7 +786,7 @@ public sealed partial class CssStyleEngine
         if (value.Contains('(', StringComparison.Ordinal))
             return false;
 
-        foreach (var token in value.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries))
+        foreach (var token in SplitCssValues(value))
         {
             if (!double.TryParse(token, NumberStyles.Float, CultureInfo.InvariantCulture, out var number))
                 continue;

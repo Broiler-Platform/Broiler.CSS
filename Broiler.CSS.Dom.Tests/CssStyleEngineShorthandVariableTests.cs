@@ -94,10 +94,13 @@ public sealed class CssStyleEngineShorthandVariableTests
     [InlineData("--v: 1px 2px 3px 4px 5px; margin: var(--v)")]
     [InlineData("--v: 1px red; margin: var(--v)")]
     [InlineData("--v: 1px 2; margin: var(--v)")]
+    [InlineData("--v: 5%2; margin: var(--v)")]
+    [InlineData("--v: 1px 2-3px; margin: var(--v)")]
     [InlineData("--v: calc(1 + 1); margin: var(--v)")]
     [InlineData("--v: 1deg; margin: var(--v)")]
     [InlineData("--v: 1px; margin: var(--v) var(--none, inherit)")]
     [InlineData("--v: 1px 2px 3px; margin-block: var(--v)")]
+    [InlineData("--v: 1%2%3%; margin-block: var(--v)")]
     [InlineData("--v: 1px 2px 3px; margin-inline: var(--v)")]
     [InlineData("--v: 1px solid; inset: var(--v)")]
     [InlineData("--v: 1px 2px 3px; inset-block: var(--v)")]
@@ -107,6 +110,7 @@ public sealed class CssStyleEngineShorthandVariableTests
     [InlineData("--v: -1px; scroll-padding-block: var(--v)")]
     [InlineData("--v: auto 1px 2px; scroll-padding-inline: var(--v)")]
     [InlineData("--v: -1px; padding: var(--v)")]
+    [InlineData("--v: 5%-1px; padding: var(--v)")]
     [InlineData("--v: -1dvh; padding: 1px var(--v)")]
     [InlineData("--v: auto; padding: var(--v)")]
     [InlineData("--v: 1px 2px 3px; padding: var(--v) var(--v)")]
@@ -291,6 +295,97 @@ public sealed class CssStyleEngineShorthandVariableTests
     public void Tokens_That_Touch_Stay_Apart(string declarations, string expected) =>
         AssertStyle($"div {{ {declarations} }}", expected);
 
+    // A variable can bring them along as well.
+    [Theory]
+    [InlineData("--v: 5%auto 0-1px; margin: var(--v)", "margin-top: 5%; margin-right: auto; margin-bottom: 0; margin-left: -1px")]
+    [InlineData("--v: 5%1px+2px.5em; padding: var(--v)", "padding-top: 5%; padding-right: 1px; padding-bottom: +2px; padding-left: .5em")]
+    [InlineData("--v: auto.5px; inset-inline: var(--v)", "left: auto; right: .5px")]
+    [InlineData("--v: 3%center navy; background: var(--v)", "background-position: 3% center; background-color: navy")]
+    [InlineData("--v: url(a.png)0 5%/50%auto#fff; background: var(--v)",
+        "background-image: url(a.png); background-position: 0 5%; background-size: 50% auto; background-color: #fff")]
+    [InlineData("--v: 12px/150%serif; font: var(--v)", "font-size: 12px; line-height: 18px; font-family: serif")]
+    [InlineData("--v: italic.5rem\"A B\",serif; font: var(--v)", "font-style: italic; font-family: \"A B\",serif")]
+    public void Parts_That_Touch_In_A_Variable_Are_Split(string declarations, string expected) =>
+        AssertStyle($"div {{ {declarations} }}", expected);
+
+    // Without a variable, a shorthand was split at white space alone, and one of its checks could drop it for that.
+    [Theory]
+    [InlineData("inset: 0 100%auto auto", "top: 0; right: 100%; bottom: auto; left: auto")]
+    [InlineData("inset: -100vh 0 0-100vw", "top: -100vh; right: 0; bottom: 0; left: -100vw")]
+    [InlineData("margin: calc(100% - 20px)3px",
+        "margin-top: calc(100% - 20px); margin-right: 3px; margin-bottom: calc(100% - 20px); margin-left: 3px")]
+    [InlineData("margin: 9px; margin: calc(10px * max(1, 2))3px", "margin-top: 20px; margin-right: 3px; margin-bottom: 20px; margin-left: 3px")]
+    [InlineData("background: url(a.png)no-repeat", "background-image: url(a.png); background-repeat: no-repeat; background-color: transparent")]
+    [InlineData("background: red; background: 3%center navy", "background-color: navy; background-position: 3% center; background-image: none")]
+    [InlineData("border: rgb(0 0 0)2px solid", "border-top-width: 2px; border-right-style: solid; border-bottom-color: rgb(0 0 0)")]
+    [InlineData("border-radius: 9px; border-radius: 10%calc(3px*1.5)", "border-radius: 10% 4.5px")]
+    [InlineData("margin-inline: 9px; margin-inline: 5%auto", "margin-left: 5%; margin-right: auto")]
+    [InlineData("direction: rtl; margin-inline: 9px; margin-inline: 5%auto", "margin-left: auto; margin-right: 5%")]
+    [InlineData("writing-mode: vertical-rl; padding-block: calc(100% - 20px)3px", "padding-right: calc(100% - 20px); padding-left: 3px")]
+    [InlineData("border-inline: rgb(0 0 0)2px solid", "border-left-width: 2px; border-right-style: solid; border-left-color: rgb(0 0 0)")]
+    [InlineData("border-block-end: 2px solid#f00", "border-bottom-width: 2px; border-bottom-style: solid; border-bottom-color: #f00")]
+    // An invalid one is still dropped, for a number without a unit and for a color too many.
+    [InlineData("margin: 9px; margin: 5%3", "margin-top: 9px; margin-right: 9px")]
+    [InlineData("background: blue; background: red#00f", "background-color: blue")]
+    public void Parts_That_Touch_Are_Split_Without_A_Variable_Too(string declarations, string expected) =>
+        AssertStyle($"div {{ {declarations} }}", expected);
+
+    // Only a shorthand is split. A longhand may have several parts as well, and stays as it is written.
+    [Theory]
+    [InlineData("background-position", "3%center")]
+    [InlineData("background-size", "50%auto")]
+    [InlineData("border-spacing", "calc(1px + 1vw)3px")]
+    [InlineData("box-shadow", "0 0 5px rgb(0 0 0)inset")]
+    [InlineData("text-shadow", "0 0 0#000")]
+    [InlineData("transform", "translateX(5%)scale(2)")]
+    public void A_Longhand_Stays_As_It_Is_Written(string property, string value) =>
+        AssertStyle($"div {{ {property}: {value} }}", $"{property}: {value}");
+
+    /// <summary>
+    /// A shorthand has the same style with and without the white space at each <c>|</c> in <paramref name="value"/>, where
+    /// CSS needs none, written out or with a variable.
+    /// </summary>
+    [Theory]
+    [InlineData("margin", "5%|auto|+1px|.5em")]
+    [InlineData("padding", "calc(1em + 1px)|5%|calc(100% - 1px)|0")]
+    [InlineData("inset", "0|-1px auto|.5em")]
+    [InlineData("border", "rgb(1, 2, 3)|2px dashed")]
+    [InlineData("border-left", "solid|#f00|+2px")]
+    [InlineData("border-width", "calc(1em + 1px)|thin|.5em|+1px")]
+    [InlineData("border-color", "red|#0f08 rgb(1 2 3)|hsl(120, 50%, 50%)")]
+    [InlineData("border-radius", "5%|1px|.5em / 1%|calc(1em + 1px)|2%")]
+    [InlineData("outline", "auto|#f00|.5em")]
+    [InlineData("font", "italic|.5em/150%|\"A B\", serif")]
+    [InlineData("font", "bold calc(1em + 1px)/calc(1em + 2px)|Open Sans, 'B'")]
+    [InlineData("background", "url(a.png)|1%|2% / 3%|auto no-repeat|#f00")]
+    [InlineData("background", "linear-gradient(red, blue)|round, url(\"b.png\")|left|+1px top|.5px, url(c.png)|navy")]
+    [InlineData("list-style", "url(a.png)|\"- \"|inside")]
+    [InlineData("margin-block", "5%|auto")]
+    [InlineData("margin-inline", "0|-1px")]
+    [InlineData("padding-block", "1px|+2%")]
+    [InlineData("padding-inline", "calc(1em + 1px)|0")]
+    [InlineData("inset-block", "auto|.5em")]
+    [InlineData("inset-inline", "5%|5%")]
+    [InlineData("scroll-margin-block", "1px|+2px")]
+    [InlineData("scroll-padding-inline", "5%|auto")]
+    [InlineData("border-block", "dotted|#f00")]
+    [InlineData("border-inline", "rgb(1, 2, 3)|thick double")]
+    [InlineData("border-inline-start", "solid|.5em red")]
+    [InlineData("border-block-width", "calc(1em + 1px)|thin")]
+    [InlineData("border-inline-color", "red|#0f0")]
+    public void White_Space_That_Css_Does_Not_Need_Changes_Nothing(string shorthand, string value)
+    {
+        var (apart, touching) = (value.Replace('|', ' '), value.Replace("|", ""));
+
+        // The renderer takes two of them apart itself, and gets the white space for that. The others stay as they are written.
+        var itself = shorthand is "border-radius" or "list-style" ? "" : shorthand;
+        var expected = StyleOf($"{shorthand}: {apart}", itself);
+
+        Assert.NotEqual(StyleOf("", itself), expected);
+        Assert.Equal(expected, StyleOf($"{shorthand}: {touching}", itself));
+        Assert.Equal(expected, StyleOf($"--v: {touching}; {shorthand}: var(--v)", itself));
+    }
+
     // The end of a sheet closes the reference.
     [Fact]
     public void A_Token_That_Touches_An_Open_Reference_Stays_Apart() =>
@@ -322,6 +417,18 @@ public sealed class CssStyleEngineShorthandVariableTests
         Assert.False(declared.ContainsKey("font-size"));
     }
 
+    /// <summary>They have no white space either that the page has not.</summary>
+    [Fact]
+    public void A_Declared_Shorthand_Stays_As_It_Is_Written()
+    {
+        var declared = EngineWith("div { margin: 5%auto; border-radius: 10%5px; }").GetCascadedDeclaredValues(Box());
+
+        Assert.Equal("5%auto", declared["margin"]);
+        Assert.Equal("5%", declared["margin-top"]);
+        Assert.Equal("auto", declared["margin-left"]);
+        Assert.Equal("10%5px", declared["border-radius"]);
+    }
+
     /// <summary>
     /// Asserts <paramref name="expected"/>, both for the computed style and for the renderer's cascade. In that the
     /// color of a border that has none is <c>currentcolor</c>.
@@ -340,13 +447,16 @@ public sealed class CssStyleEngineShorthandVariableTests
         }
     }
 
-    /// <summary>All of the style that <paramref name="declarations"/> make, for the computed style and for the renderer's cascade.</summary>
-    private static string StyleOf(string declarations)
+    /// <summary>
+    /// All of the style that <paramref name="declarations"/> make, but for the property <paramref name="except"/>, for the
+    /// computed style and for the renderer's cascade.
+    /// </summary>
+    private static string StyleOf(string declarations, string except = "")
     {
         var box = Box();
         var engine = EngineWith($"section {{ font: italic bold 20px/2 Section; }} div {{ {declarations} }}");
         return string.Join('\n', engine.GetComputedStyle(box).Properties.Concat(engine.GetCascadedStyle(box))
-            .Where(static property => property.Key != "--v").Select(static property => $"{property.Key}: {property.Value}").Order());
+            .Where(property => property.Key != "--v" && property.Key != except).Select(static property => $"{property.Key}: {property.Value}").Order());
     }
 
     private static CssStyleEngine EngineWith(string css)

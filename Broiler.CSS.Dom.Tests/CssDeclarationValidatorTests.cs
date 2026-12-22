@@ -575,6 +575,47 @@ public sealed class CssDeclarationValidatorTests
         }
     }
 
+    // CSS needs no white space after a function, a percentage and a string, nor before a string, a hash, and the sign or
+    // the dot of a number. What touches there was checked as one part. So a valid value was dropped, and an invalid one could
+    // pass. The answers are those of CSS.supports() in Chromium 159.
+    [Theory]
+    [InlineData("background", "3%center navy", true)]
+    [InlineData("background", "url(a.png)no-repeat 5%/cover#fff", true)]
+    [InlineData("background", "red#00f", false)]
+    [InlineData("background", "url(a.png)red blue", false)]
+    [InlineData("margin", "calc(10px * max(1, 2))3px", true)]
+    [InlineData("gap", "calc(10px * max(1, 2))5%", true)]
+    [InlineData("margin", "min(0, 100%)3px", false)]
+    [InlineData("margin", "5%0", true)]
+    [InlineData("margin", "5%3", false)]
+    [InlineData("text-indent", "5%3", false)]
+    [InlineData("inset", "-100vh 0 0-100vw", true)]
+    [InlineData("inset", "0 1-2px", false)]
+    [InlineData("inset", "1px+2", false)]
+    [InlineData("border-color", "rgb(1, 2, 3)red", true)]
+    [InlineData("border-color", "rgb(1, 2)red", false)]
+    [InlineData("list-style", "\"a\"inside", true)]
+    [InlineData("list-style", "\"a\"\"b\"", false)]
+    [InlineData("margin-inline", "5%auto", true)]
+    [InlineData("margin-inline", "5%auto 1px", false)]
+    [InlineData("margin-inline-start", "5%5px", false)]
+    [InlineData("padding-block", "5%5px", true)]
+    [InlineData("padding-block", "5%-1px", false)]
+    [InlineData("inset-block", "1px+2px", true)]
+    [InlineData("inset-block", "1px+2px.5em", false)]
+    [InlineData("scroll-padding-inline", "5%auto", true)]
+    [InlineData("border-block-color", "rgb(0 0 0)red", true)]
+    [InlineData("border-inline", "2px solid#f00", true)]
+    [InlineData("border-inline", "2px solid#f00#0f0", false)]
+    [InlineData("border-radius", "10%calc(3px*1.5)", true)]
+    [InlineData("border-radius", "10%5px/5%.5em", true)]
+    [InlineData("border-radius", "10%5", false)]
+    [InlineData("border-radius", "10%5px/5%-1px", false)]
+    [InlineData("border-top-left-radius", "10%5px", true)]
+    [InlineData("border-start-end-radius", "10%5px 1px", false)]
+    public void Parts_That_Touch_Are_Checked_One_By_One(string property, string value, bool acceptable) =>
+        Assert.Equal(acceptable, CssDeclarationValidator.IsAcceptableDeclarationValue(property, value));
+
     // As in Chromium, a unit can be missing in quirks mode, but not by the names that quirks mode is older than.
     [Theory]
     [InlineData("width", "10", true)]
@@ -596,6 +637,8 @@ public sealed class CssDeclarationValidatorTests
     [InlineData("margin-inline-start", "10", false)]
     [InlineData("margin-inline-start", "0", true)]
     [InlineData("padding-inline", "0 10", false)]
+    [InlineData("padding-inline", "5%10", false)]
+    [InlineData("padding", "5%10", true)]
     [InlineData("border-inline-start", "10 solid", false)]
     public void A_Size_In_Quirks_Mode(string property, string value, bool acceptable)
     {

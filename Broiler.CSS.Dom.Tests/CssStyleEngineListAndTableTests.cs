@@ -128,6 +128,17 @@ public sealed class CssStyleEngineListAndTableTests
         Assert.Equal(Longhands.Order(), engine.GetCascadedStyle(element).Keys.Order());
     }
 
+    /// <summary>The renderer splits the shorthand at white space, which a style sheet can leave out.</summary>
+    [Theory]
+    [InlineData("list-style: url(a.png)inside\"- \"")]
+    [InlineData("--v: url(a.png)inside\"- \"; list-style: var(--v)")]
+    public void The_Renderer_Gets_The_Parts_Of_List_Style_Apart(string declarations)
+    {
+        var (element, engine) = Build($"#i {{ {declarations} }}");
+
+        Assert.Equal("url(a.png) inside \"- \"", engine.GetCascadedStyle(element)["list-style"]);
+    }
+
     /// <summary>
     /// The style sheet of a browser sets how the borders of a table are drawn, and the marker of a list. So these do not have
     /// it from what they are in, but when they are told to. A host may have no such sheet: then it is initial.

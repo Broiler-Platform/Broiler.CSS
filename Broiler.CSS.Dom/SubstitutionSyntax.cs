@@ -326,8 +326,11 @@ internal static class SubstitutionSyntax
         return text[index - 1] == '\r' && index < text.Length && text[index] == '\n' ? index + 1 : index;
     }
 
-    // All that is written together. If that starts with a digit, it is a number with its unit.
-    private static int ConsumeName(string text, int index)
+    /// <summary>
+    /// The index past all that is written together from <paramref name="index"/> on, or <paramref name="index"/> itself
+    /// if that is no part of a name. If it starts with a digit, it is a number with its unit.
+    /// </summary>
+    public static int ConsumeName(string text, int index)
     {
         while (index < text.Length)
         {
@@ -342,7 +345,11 @@ internal static class SubstitutionSyntax
         return index;
     }
 
-    private static int ConsumeString(string text, int index, out bool isBroken)
+    /// <summary>
+    /// The index past the string that starts at <paramref name="index"/>, which is broken if it has a newline in it. The
+    /// end of the text closes it, too.
+    /// </summary>
+    public static int ConsumeString(string text, int index, out bool isBroken)
     {
         isBroken = false;
         var quote = text[index++];
