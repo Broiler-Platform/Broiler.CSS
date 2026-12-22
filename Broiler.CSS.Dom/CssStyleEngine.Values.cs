@@ -48,10 +48,11 @@ public sealed partial class CssStyleEngine
         foreach (var (key, value) in SnapshotWhere(computed, static (key, value) =>
             !IsCustomProperty(key) && IsCssWideKeyword(value) && !IsKeyword(value, "inherit")))
         {
-            if (forRenderer && InheritedByRenderer.TryGetValue(key, out var initial))
+            if (forRenderer && RareInitialValues.TryGetValue(key, out var initial))
             {
-                // It inherits what is not there.
-                if (IsKeyword(value, "initial"))
+                // It inherits what is not there. It can take a `currentcolor` for black, so it gets an initial one only in
+                // place of another color.
+                if (IsKeyword(value, "initial") && (initial != "currentcolor" || parentProps.Value?.ContainsKey(key) == true))
                     computed[key] = initial;
                 else
                     computed.Remove(key);
@@ -70,31 +71,6 @@ public sealed partial class CssStyleEngine
             else
                 computed[key] = replacement;
         }
-    }
-
-    private const string PointerEvents = "pointer-events";
-
-    /// <summary>
-    /// Resolves a keyword by which <c>pointer-events</c> is inherited in <paramref name="computed"/>, a
-    /// sparse-inheritance projection. The parent's value replaces it, and if that is absent, so is this one.
-    /// </summary>
-    /// <remarks>
-    /// The hit test of HtmlBridge looks further up by itself where the property is absent. At the top of a shadow tree
-    /// it goes on at the host, which this engine does not know as the parent when the sheets came without their tree.
-    /// The initial value would end its search. That is what <see cref="ResolveCssWideKeywordProperties"/> makes of an
-    /// <c>unset</c> with nothing to inherit, and HtmlBridge of an <c>inherit</c>.
-    /// </remarks>
-    private static void ResolveInheritedPointerEvents(
-        Dictionary<string, string> computed, IReadOnlyDictionary<string, string>? parentProps)
-    {
-        if (!computed.TryGetValue(PointerEvents, out var value) || !IsCssWideKeyword(value) || IsKeyword(value, "initial"))
-            return;
-
-        // In SVG `revert-layer` goes back to the attribute that sets the property, and `revert` does not.
-        if (!IsKeyword(value, "revert-layer") && parentProps?.GetValueOrDefault(PointerEvents) is { } inherited)
-            computed[PointerEvents] = inherited;
-        else
-            computed.Remove(PointerEvents);
     }
 
     /// <summary>

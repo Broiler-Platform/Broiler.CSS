@@ -616,7 +616,7 @@ public sealed partial class CssStyleEngine
             else if (position is null && (IsKeyword(part, "inside") || IsKeyword(part, "outside")))
                 position = part.ToLowerInvariant();
             else if (type is null && IsCounterStyle(part))
-                type = part;
+                type = IsAcceptableDeclarationValue("list-style-type", part) ? part.ToLowerInvariant() : part;
             else if (image is null && IsImagePart(part))
                 image = part;
             else
@@ -630,7 +630,8 @@ public sealed partial class CssStyleEngine
             position ?? CssInitialValues["list-style-position"],
             image ?? CssInitialValues["list-style-image"]);
 
-        // A name can be that of an @counter-style, so any will do, even the `outside` in `inside outside`.
+        // A name can be that of an @counter-style, so any will do, even the `outside` in `inside outside`. It keeps its
+        // case.
         static bool IsCounterStyle(string part) => part[0] is '"' or '\'' ||
             part.StartsWith("symbols(", StringComparison.OrdinalIgnoreCase) || IsCustomIdentifier(part);
     }
@@ -722,15 +723,19 @@ public sealed partial class CssStyleEngine
         var parts = new List<string>();
         var sb = new StringBuilder();
         int depth = 0;
-        for (int i = 0; i < value.Length; i++)
+        char quote = '\0';
+        bool afterBackslash = false;
+        foreach (char c in value)
         {
-            char c = value[i];
-            if (depth == 0 && c is '"' or '\'')
+            bool isEscaped = afterBackslash;
+            afterBackslash = c == '\\' && !isEscaped;
+            if (quote != '\0' || (c is '"' or '\'' && !isEscaped))
             {
-                int start = i;
-                while (++i < value.Length && value[i] != c)
-                    i += value[i] == '\\' ? 1 : 0;
-                sb.Append(value, start, Math.Min(i + 1, value.Length) - start);
+                sb.Append(c);
+                if (quote == '\0')
+                    quote = c;
+                else if (c == quote && !isEscaped)
+                    quote = '\0';
                 continue;
             }
 
