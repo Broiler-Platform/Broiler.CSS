@@ -135,6 +135,7 @@ public sealed class CssParser
                 : DesugarNestedSelector(selectorText, parentSelector);
 
             var close = FindClosingBrace(text, Index);
+            var ruleEnd = close + 1;
             if (close < 0)
             {
                 AddDiagnostic(
@@ -143,22 +144,21 @@ public sealed class CssParser
                     CssDiagnosticSeverity.Error,
                     sourceOffset + ruleStart,
                     text.Length - ruleStart);
-                close = text.Length - 1;
+                close = ruleEnd = text.Length;
             }
 
             var blockStart = Index + 1;
-            var blockLength = Math.Max(0, close - blockStart);
             var (declarations, nestedRules) = ParseStyleRuleBlock(
-                text.Substring(blockStart, blockLength), sourceOffset + blockStart, effectiveSelector);
+                text[blockStart..close], sourceOffset + blockStart, effectiveSelector);
             rules.Add(new CssStyleRule(
                 CssSelectorParser.Parse(effectiveSelector),
                 declarations,
-                new CssSourceRange(sourceOffset + ruleStart, close - ruleStart + 1)));
+                new CssSourceRange(sourceOffset + ruleStart, ruleEnd - ruleStart)));
             // CSS Nesting §: nested rules desugar to independent flattened rules placed
             // immediately after their parent, so the cascade's document-order tie-break keeps
             // a nested declaration winning over an equally-specific one in the parent block.
             rules.AddRange(nestedRules);
-            position = close + 1;
+            position = ruleEnd;
         }
         return rules;
     }
@@ -206,6 +206,7 @@ public sealed class CssParser
         }
 
         var close = FindClosingBrace(text, delimiter.Index);
+        var ruleEnd = close + 1;
         if (close < 0)
         {
             AddDiagnostic(
@@ -214,12 +215,11 @@ public sealed class CssParser
                 CssDiagnosticSeverity.Error,
                 sourceOffset + start,
                 text.Length - start);
-            close = text.Length - 1;
+            close = ruleEnd = text.Length;
         }
 
         var blockStart = delimiter.Index + 1;
-        var blockLength = Math.Max(0, close - blockStart);
-        var blockText = text.Substring(blockStart, blockLength);
+        var blockText = text[blockStart..close];
         CssDeclarationBlock? declarations = null;
         List<CssRule>? nestedRules = null;
 
@@ -235,7 +235,7 @@ public sealed class CssParser
                 : ParseStyleRuleBlock(blockText, sourceOffset + blockStart,
                     name is "scope" ? ScopingRoot : parentSelector, isGroup: true).NestedRules;
 
-        position = close + 1;
+        position = ruleEnd;
         return new CssAtRule(
             name,
             preludeText,
@@ -412,6 +412,7 @@ public sealed class CssParser
             var prelude = CssSyntax.TrimPreservingEscapes(CssSyntax.RemoveComments(text[position..delimiterIndex]));
             var ruleStart = position;
             var close = FindClosingBrace(text, delimiterIndex);
+            var ruleEnd = close + 1;
             if (close < 0)
             {
                 AddDiagnostic(
@@ -420,14 +421,14 @@ public sealed class CssParser
                     CssDiagnosticSeverity.Error,
                     sourceOffset + ruleStart,
                     text.Length - ruleStart);
-                close = text.Length - 1;
+                close = ruleEnd = text.Length;
             }
 
             if (prelude.Length == 0)
             {
                 // Empty prelude (e.g. a stray `{ ... }`): skip the block rather than emit an
                 // all-matching rule.
-                position = close + 1;
+                position = ruleEnd;
                 continue;
             }
 
@@ -438,17 +439,16 @@ public sealed class CssParser
                 ? SubstituteNestingSelector(prelude, ScopingRoot, needsWrapping: false)
                 : DesugarNestedSelector(prelude, parentSelector);
             var blockStart = delimiterIndex + 1;
-            var blockLength = Math.Max(0, close - blockStart);
             var (childDeclarations, childNested) = ParseStyleRuleBlock(
-                text.Substring(blockStart, blockLength), sourceOffset + blockStart, nestedSelector);
+                text[blockStart..close], sourceOffset + blockStart, nestedSelector);
 
             EndRun();
             nestedRules.Add(new CssStyleRule(
                 CssSelectorParser.Parse(nestedSelector),
                 childDeclarations,
-                new CssSourceRange(sourceOffset + ruleStart, close - ruleStart + 1)));
+                new CssSourceRange(sourceOffset + ruleStart, ruleEnd - ruleStart)));
             nestedRules.AddRange(childNested);
-            position = close + 1;
+            position = ruleEnd;
         }
 
         EndRun();
@@ -558,7 +558,7 @@ public sealed class CssParser
                     builder.Append(":is()");
                     index = nameEnd - 1;
                 }
-                else if (!needsWrapping && (index == 0 || MeansTheSameUnwrapped(parent, startsCompound)))
+                else if (!needsWrapping && (StartsSelector(selector, index) || MeansTheSameUnwrapped(parent, startsCompound)))
                     builder.Append(parent);
                 else
                     builder.Append(":is(").Append(parent).Append(')');
@@ -568,6 +568,17 @@ public sealed class CssParser
             startsCompound = character is '>' or '+' or '~' or '(' or ',' || char.IsWhiteSpace(character);
         }
         return builder.ToString();
+    }
+
+    // Whether nothing comes before the `&` at <paramref name="index"/> in its selector, which is the nested one
+    // or, as in `a:not(&)`, one in the argument of a pseudo-class. An `:is()` is not only needless there. It
+    // drops a parent that is invalid, and `a:not(:is(.nav :bogus))` matches every link. In a `:has()` something
+    // always comes before, the element it is on: `p:has(.nav .item)` needs the `.nav` inside the p too.
+    private static bool StartsSelector(string selector, int index)
+    {
+        var before = selector.AsSpan(0, index).TrimEnd();
+        return before.IsEmpty ||
+            (before is [.., not '\\', '(' or ','] && !before.Contains(":has(", StringComparison.OrdinalIgnoreCase));
     }
 
     // Whether the text of <paramref name="parent"/>, a single selector, means the same as `:is()` around it in the
@@ -629,7 +640,9 @@ public sealed class CssParser
                 continue;
             }
 
-            if (character == '(') parentheses++;
+            // The `/*` of `url(http://x.test/a/*b.png)` opens no comment. Taken for one, it hid the end of
+            // the declaration, and with it the rest of the sheet.
+            if (character == '(') { parentheses++; index = CssSyntax.SkipUrlWithCommentMark(text, index); }
             else if (character == ')') parentheses--;
             else if (character == '[') brackets++;
             else if (character == ']') brackets--;
@@ -647,6 +660,9 @@ public sealed class CssParser
     // unclosed ( … ) or [ … ], splitting one rule into two and letting a later
     // rule (e.g. `body { background: red }`) apply when it should have been
     // swallowed (WPT css/CSS2/fonts/font-family-invalid-characters-002/004).
+    // The answer is -1 when the text ends first.  That closes the block too: a
+    // parse error, but its content counts up to the last character, as there is
+    // no } to leave out.
     private static int FindClosingBrace(string text, int open)
     {
         var stack = new Stack<char>();
@@ -682,6 +698,8 @@ public sealed class CssParser
                 index = commentEnd + 1;
                 continue;
             }
+            if (character == '(')
+                index = CssSyntax.SkipUrlWithCommentMark(text, index);
 
             switch (character)
             {

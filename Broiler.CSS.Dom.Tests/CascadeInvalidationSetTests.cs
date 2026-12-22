@@ -58,6 +58,23 @@ public class CascadeInvalidationSetTests
         Assert.False(set.AffectsStyle("data-probe", null, "1"));
     }
 
+    /// <summary>What is in which slot is decided by two attributes no selector has to mention.</summary>
+    [Fact]
+    public void The_attributes_that_put_an_element_into_a_slot_do_where_a_selector_asks_for_it()
+    {
+        var set = Set(".bar ::slotted(.note)::before{color:red}");
+
+        Assert.False(set.IsConservative);
+        Assert.True(set.AffectsStyle("slot", null, "tab"));
+        Assert.True(set.AffectsStyle("name", "tab", "bar"));
+        Assert.True(set.AffectsStyle("class", null, "note"));
+        Assert.False(set.AffectsStyle("data-probe", null, "1"));
+        Assert.False(Set(".note::before{color:red}").AffectsStyle("slot", null, "tab"));
+
+        // It looks outward from the host, and the host may be in a slot itself.
+        Assert.True(Set(":host-context(.dark){color:red}").AffectsStyle("slot", null, "tab"));
+    }
+
     [Fact]
     public void An_attribute_only_a_declaration_reads_does()
     {
