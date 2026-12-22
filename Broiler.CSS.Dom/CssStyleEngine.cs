@@ -469,6 +469,11 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
     /// <c>style=</c> participates in the same cascade when <paramref name="includeInlineStyle"/>
     /// is set; the default remains stylesheet-only for declared-style consumers.
     /// <para>
+    /// A font size that is inherited is <c>inherit</c> where the parent has one that only the renderer can make
+    /// absolute, such as <c>calc(1em + 4px)</c> or <c>3ex</c>: as it is written it would apply once more. A
+    /// pseudo-element has none then, as the renderer lets it inherit before it applies what is here.
+    /// </para>
+    /// <para>
     /// A flow-relative longhand and the physical one that it stands for on this element are one property, and
     /// what wins in the cascade is there by the physical name. Only in vertical text a size that is declared by
     /// its flow-relative name alone keeps that, by which the renderer knows the axis.
@@ -662,8 +667,11 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
         ResolveWritingMode(computed);
 
         // 6. Fold any remaining `inherit` to the parent's computed (used) value so the
-        // renderer projects a concrete value. Drop it if the parent has none.
+        // renderer projects a concrete value. Drop it if the parent has none. A font size that stays
+        // `inherit` is dropped for a pseudo-element, which has inherited in the renderer by then.
         FoldInheritKeyword(computed, parentProps, forRenderer: true);
+        if (pseudoElement is not null && IsKeyword(computed.GetValueOrDefault("font-size"), "inherit"))
+            computed.Remove("font-size");
         GiveListStyleOnce(computed);
 
         // 7. Last, as what a size inherits is that of the same physical name.
@@ -742,11 +750,22 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
             // type of a list. The renderer knows that, and inherits these properties by itself.
             if (parentProps.Value is { } parent && parent.TryGetValue(key, out var inherited) && !string.IsNullOrWhiteSpace(inherited) &&
                 !(forRenderer && RareInitialValues.GetValueOrDefault(key) == inherited))
-                computed[key] = inherited;
+                computed[key] = forRenderer ? InheritedForRenderer(key, inherited) : inherited;
             else
                 computed.Remove(key);
         }
     }
+
+    /// <summary>
+    /// What the renderer gets for a <paramref name="property"/> that inherits <paramref name="value"/>: that, or the
+    /// keyword for a font size that is not absolute. It is relative to the size of the parent's parent, and the renderer
+    /// would take it for one that is relative to the parent's.
+    /// </summary>
+    private static string InheritedForRenderer(string property, string value) =>
+        !IsKeyword(property, "font-size") || AbsoluteSizeKeywordPx.ContainsKey(value.Trim()) ||
+        (CssValueParser.TryParseNumeric(value, out var size) && size.Unit == CssUnit.Px)
+            ? value
+            : "inherit";
 
     // ---- Computed font size ------------------------------------------------
     //
