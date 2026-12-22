@@ -174,12 +174,16 @@ public sealed class CssStyleEngineVariableSyntaxTests
     [InlineData("var(--red, \"var(x) ) ; !\")", "red")]
     [InlineData("var(--red, 'a\\\nb')", "red")]
     [InlineData("var(--red, myvar(y))", "red")]
+    [InlineData("var(--red, #var(y))", "red")]
+    [InlineData("var(--red, @env(;))", "red")]
+    [InlineData("var(--red, attr(x))", "red")]
     // An unquoted url is one token.
     [InlineData("var(--red, url(a;b!c.png))", "red")]
     [InlineData("var(--red, url( a\\);b\\ c.png ))", "red")]
     [InlineData("var(--red, url(http://x.test/a/*b.png) var(--y))", "red")]
     [InlineData("var(--red, url())", "red")]
     [InlineData("var(--red, url( \"a b\" ))", "red")]
+    [InlineData("var(--red, #url(a b))", "red")] // and no url behind a #
     // A name of a custom property is nearly any.
     [InlineData("var(---, red)", "red")]
     [InlineData("var(--1, red)", "red")]
@@ -221,6 +225,11 @@ public sealed class CssStyleEngineVariableSyntaxTests
     [InlineData("margin-left: 4px; margin-inline-start: var(x)", "margin-left", "4px")]
     [InlineData("font: 12px serif; font: var(x)", "font-size", "12px")]
     [InlineData("border-top-color: red; border: var(--w y) solid", "border-top-color", "red")]
+    [InlineData("border-top-color: red; border: 1px solid #var(--x, 00f)", "border-top-color", "red")]
+    [InlineData("margin: 4px; margin: 1px @var(--x, 2px)", "margin-left", "4px")]
+    [InlineData("margin-left: 4px; margin-inline-start: #env(x, 2px)", "margin-left", "4px")]
+    [InlineData("color: green; all: #var(--x, unset)", "color", "green")]
+    [InlineData("fill: blue; fill: url(#var(--x, a))", "fill", "blue")]
     public void The_Earlier_Declaration_Counts(string declarations, string property, string expected)
     {
         Assert.Equal(expected, ValueOf(property, "", declarations));
@@ -302,6 +311,8 @@ public sealed class CssStyleEngineVariableSyntaxTests
     [InlineData("env(x/**/1/**/2, red)", true)]
     [InlineData("var(--x, red /*", true)]
     [InlineData("/* var(x) */ var(--x)", true)]
+    [InlineData("#/**/var(--x)", true)]
+    [InlineData("@/**/var(x)", false)]
     [InlineData("var(--x/**/y)", false)]
     [InlineData("var(/*--x*/)", false)]
     [InlineData("var(--x/, red)", false)]
@@ -341,6 +352,9 @@ public sealed class CssStyleEngineVariableSyntaxTests
     [InlineData("var (x)")]
     [InlineData("var")]
     [InlineData("var myvar(x)")]
+    [InlineData("#avar(x)")]
+    [InlineData("@my-env(x)")]
+    [InlineData(@"#a\ var(x)")]
     [InlineData("{ a: \"var(--x)\" }")]
     [InlineData("{ a: myvar(x) }")]
     public void What_Only_Looks_Like_A_Function_Is_Checked_As_It_Is_Written(string value)
@@ -361,6 +375,7 @@ public sealed class CssStyleEngineVariableSyntaxTests
     [Theory]
     [InlineData("content", "\"a\"", "\"var(x)\"")]
     [InlineData("background-image", "none", "url(\"var(x).png\")")]
+    [InlineData("background-image", "none", "linear-gradient(#00f, red), url(\"var(x).png\")")]
     [InlineData("font-family", "serif", "\"var(--x)\"")]
     public void The_Text_Of_One_In_A_String_Is_Valid_Where_A_String_Is(string property, string earlier, string value)
     {
@@ -388,6 +403,148 @@ public sealed class CssStyleEngineVariableSyntaxTests
             Assert.Equal(valid, ValueOf(property, $"p {{ {property}: {valid} }} p {{ {property}: {value}; }}"));
             Assert.False(CssDeclarationValidator.IsAcceptableDeclarationValue(property, value));
         }
+    }
+
+    /// <summary>
+    /// A <c>#</c> or an <c>@</c> is one token with the name right behind it (CSS Syntax 3 §4.3.1), and the parenthesis
+    /// after that opens a block. That is nothing to substitute, and only a custom property can have it.
+    /// <para>
+    /// REGRESSION GUARD: the part behind the <c>#</c> was substituted, and <c>#var(--x, 00f)</c> was blue.
+    /// </para>
+    /// </summary>
+    [Theory]
+    [InlineData("#var(--red)")]
+    [InlineData("#var(--x)")]
+    [InlineData("#var(--x, 00f)")]
+    [InlineData("#VAR( --red )")]
+    [InlineData("@var(--red)")]
+    [InlineData("@var(--x, red)")]
+    [InlineData("#env(x, red)")]
+    [InlineData("@Env(x)")]
+    // Nor is it a malformed one.
+    [InlineData("#var(x)")]
+    [InlineData("@var()")]
+    [InlineData("@env(1px)")]
+    // The name counts by what its escapes stand for.
+    [InlineData(@"#v\61r(--red)")]
+    [InlineData(@"#\76 ar(--red)")]
+    [InlineData(@"@\76 ar(x)")]
+    [InlineData(@"@\65nv(x, red)")]
+    // Whatever is in front of the two
+    [InlineData("red #var(--red)")]
+    [InlineData("1px solid @var(--red)")]
+    [InlineData("#a#var(--red)")]
+    [InlineData("##var(--red)")]
+    [InlineData("#@var(--red)")]
+    [InlineData("@#var(--red)")]
+    [InlineData("1#var(--red)")]
+    [InlineData("a@var(--red)")]
+    [InlineData("\"a\"#var(--red)")]
+    [InlineData("#var(--red)#var(--red)")]
+    // In brackets
+    [InlineData("rgb(#var(--red), 0, 0)")]
+    [InlineData("calc(1px * (1 + #var(--x)))")]
+    [InlineData("#var(#var(--red))")]
+    [InlineData("[@var(--red)]")]
+    [InlineData("{ a: #var(--red) }")]
+    [InlineData("url(\"a\" #var(--red))")]
+    public void A_Name_Behind_A_Hash_Or_An_At_Sign_Is_No_Function(string value)
+    {
+        Assert.Equal(value, ValueOf("--a", "", $"--a: 1; --a: {value}"));
+        Assert.Equal(value, ValueOf("--a", $"p {{ --a: 1; --a: {value}; }}"));
+        Assert.True(CssDeclarationValidator.IsAcceptableDeclarationValue("--a", value));
+        Assert.True(CssStyleEngine.EvaluatesSupportsCondition($"(--a: {value})"));
+
+        foreach (var (property, valid) in new[] { ("color", "green"), ("width", "1px"), ("margin-left", "1px"), ("fill", "blue"), ("z-index", "1") })
+        {
+            Assert.Equal(valid, ValueOf(property, "", $"{property}: {valid}; {property}: {value}"));
+            Assert.Equal(valid, ValueOf(property, $"p {{ {property}: {valid}; {property}: {value}; }}"));
+            Assert.False(CssDeclarationValidator.IsAcceptableDeclarationValue(property, value));
+            Assert.False(CssStyleEngine.EvaluatesSupportsCondition($"({property}: {value})"));
+        }
+
+        // It is as invalid where a var() puts it, which is too late for the earlier declaration.
+        Assert.Equal("teal", ValueOf("color", "", $"--a: {value}; color: green; color: var(--a)"));
+    }
+
+    // With a function beside it, in it or around it, that shows when the function is substituted.
+    [Theory]
+    [InlineData("#var(--red) var(--red)")]
+    [InlineData("var(--red) @env(x)")]
+    [InlineData("var(--red)#var(--red)")]
+    [InlineData("rgb(#var(--x), var(--x, 0), 0)")]
+    [InlineData("#var(var(--red))")]
+    [InlineData("#var(--x, env(x, red))")]
+    [InlineData("var(--x, #var(--red))")]
+    public void It_Is_Invalid_Once_A_Function_With_It_Is_Substituted(string value) => AssertColor("teal", value);
+
+    /// <summary>
+    /// With anything in between, there is a function behind the <c>#</c> or the <c>@</c>. So there can be in the block
+    /// that follows the name, whatever name that is.
+    /// </summary>
+    [Theory]
+    [InlineData("# var(--red)", "# red")]
+    [InlineData("@ var(--red)", "@ red")]
+    [InlineData("#\nenv(x, red)", "#\nred")]
+    [InlineData("#a var(--red)", "#a red")]
+    [InlineData("@a var(--red)", "@a red")]
+    [InlineData("#00f env(x, red)", "#00f red")]
+    [InlineData("#,var(--red)", "#,red")]
+    [InlineData("#a/var(--red)", "#a/red")]
+    [InlineData("#(var(--red))", "#(red)")]
+    [InlineData("\"#\"var(--red)", "\"#\"red")]
+    [InlineData("'@' var(--red)", "'@' red")]
+    [InlineData("#var(var(--red))", "#var(red)")]
+    [InlineData("@env(x, var(--red))", "@env(x, red)")]
+    [InlineData("#url(var(--red))", "#url(red)")]
+    [InlineData("#var(--x) var(--red)", "#var(--x) red")]
+    [InlineData("var(--red)@var(--x)", "red@var(--x)")]
+    [InlineData("var(--x, #var(y))", "#var(y)")]
+    public void One_With_Something_In_Between_Is_Substituted(string value, string expected)
+    {
+        Assert.Equal(expected, ValueOf("--a", "", $"--a: 1; --a: {value}"));
+        Assert.Equal(expected, ValueOf("--a", $"p {{ --a: 1; --a: {value}; }}"));
+        foreach (var property in new[] { "color", "width", "margin", "--a" })
+        {
+            Assert.True(CssDeclarationValidator.IsAcceptableDeclarationValue(property, value));
+            Assert.True(CssStyleEngine.EvaluatesSupportsCondition($"({property}: {value})"));
+        }
+
+        Assert.NotEqual("green", ValueOf("color", "", $"color: green; color: {value}"));
+    }
+
+    // Properties that name each other like that are in no cycle.
+    [Theory]
+    [InlineData("--a: #var(--a)", "#var(--a)")]
+    [InlineData("--a: #var(--b); --b: @var(--a)", "#var(--b)")]
+    [InlineData("--a: var(--b); --b: #var(--a)", "#var(--a)")]
+    [InlineData("--b: @var(--a); --a: var(--b, 1)", "@var(--a)")]
+    public void It_Refers_To_Nothing(string declarations, string expected) =>
+        Assert.Equal(expected, ValueOf("--a", "", declarations));
+
+    /// <summary>
+    /// A browser also substitutes an <c>attr()</c>, an <c>if()</c> and a custom function, and keeps the declaration
+    /// until then, whatever is in it. So nothing can be said about it here.
+    /// </summary>
+    [Theory]
+    [InlineData("attr(x, #var(--y))", true)]
+    [InlineData("if(else: @env(y))", true)]
+    [InlineData("--f(#var(--y))", true)]
+    [InlineData("foo(#var(--y)) [ATTR(x)]", true)]
+    [InlineData(@"\69 f(else: 1) #var(--y)", true)]
+    [InlineData(@"\--f(1) #var(--y)", true)]
+    [InlineData("attr #var(--y)", false)]
+    [InlineData("attr (x) #var(--y)", false)]
+    [InlineData("--f #var(--y)", false)]
+    [InlineData("--(1) #var(--y)", false)]
+    [InlineData("my-if(1) #var(--y)", false)]
+    [InlineData("#attr(x) #var(--y)", false)]
+    [InlineData("\"attr(x)\" #var(--y)", false)]
+    public void A_Browser_Has_More_Functions_To_Wait_For(string value, bool isValid)
+    {
+        Assert.Equal(isValid, CssDeclarationValidator.IsAcceptableDeclarationValue("z-index", value));
+        Assert.Equal(isValid, CssStyleEngine.EvaluatesSupportsCondition($"(z-index: {value})"));
+        Assert.True(CssDeclarationValidator.IsAcceptableDeclarationValue("--a", value));
     }
 
     /// <summary>
@@ -448,6 +605,11 @@ public sealed class CssStyleEngineVariableSyntaxTests
     [InlineData("(width: 1px { a: var(--x) })", false)]
     [InlineData("(--a: { b: var(x) })", false)]
     [InlineData("(--a: 1px { b: var(--x) })", true)]
+    [InlineData("(color: #var(--x))", false)]
+    [InlineData("(color: @env(x))", false)]
+    [InlineData("not (color: #var(--x))", true)]
+    [InlineData("(color: # var(--x)) and (color: #a var(--x))", true)]
+    [InlineData("(--a: #var(x)) and (--a: @env(1))", true)]
     public void A_Supports_Condition_Knows_Both(string condition, bool isTrue)
     {
         Assert.Equal(isTrue, CssStyleEngine.EvaluatesSupportsCondition(condition));

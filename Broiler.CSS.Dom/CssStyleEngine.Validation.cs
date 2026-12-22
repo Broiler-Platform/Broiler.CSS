@@ -25,7 +25,7 @@ public sealed partial class CssStyleEngine
     /// for <c>all</c> and <c>pointer-events</c> with a prefix, and a <c>{}</c> block
     /// (<see cref="CssParser.HasStrayBlock"/>) only for a custom property. A malformed
     /// <c>var()</c> or <c>env()</c> (<see cref="SubstitutionSyntax"/>) is valid for no
-    /// property.
+    /// property, and <c>#var(--x)</c>, which is none, only for a custom one.
     /// The supplied value must already have its <c>!important</c> flag stripped (the
     /// engine tracks importance separately).
     /// </summary>
@@ -58,10 +58,14 @@ public sealed partial class CssStyleEngine
         if (IsCssWideKeyword(v))
             return true;
 
-        // A malformed var() or env() is invalid here and now, and an earlier declaration counts.
+        // A malformed var() or env() is invalid here and now, and an earlier declaration counts. So it does for a
+        // `#var(--x)`, which has nothing to substitute, unless the property is a custom one.
         var substitutions = SubstitutionSyntax.Check(v);
-        if (substitutions == Substitutions.Malformed)
+        if (substitutions == Substitutions.Malformed ||
+            (substitutions == Substitutions.CustomOnly && !IsCustomProperty(property)))
+        {
             return false;
+        }
 
         // The parser drops such a declaration, but it has not seen what a var() puts together or a script sets. It
         // also keeps a block for the mere text of a var() in it, as in `{ a: "var(--x)" }`.

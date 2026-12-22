@@ -9,6 +9,12 @@ internal enum Substitutions
     /// <summary>There are none.</summary>
     None,
 
+    /// <summary>
+    /// There are none, but the name of one has a <c>#</c> or an <c>@</c> right in front of it, as in
+    /// <c>#var(--x)</c>. Only a custom property can have that.
+    /// </summary>
+    CustomOnly,
+
     /// <summary>All are written as they have to be. Whether the value is valid shows when they are substituted.</summary>
     Valid,
 
@@ -38,6 +44,10 @@ internal enum Substitutions
 /// The text of a function in a string is none, and nor is the end of a longer name, as in <c>myvar(--x)</c>. A name
 /// is what its escapes stand for, so that <c>v\61r(--x)</c> is a <c>var()</c>.
 /// </para>
+/// <para>
+/// With a <c>#</c> or an <c>@</c> right in front of it, a name is one token with that (CSS Syntax 3 §4.3.1). So
+/// <c>#var(--x)</c> is a hash and a block in parentheses, while <c># var(--x)</c> has a function.
+/// </para>
 /// </remarks>
 internal static class SubstitutionSyntax
 {
@@ -50,7 +60,8 @@ internal static class SubstitutionSyntax
     /// <summary>The first function in <paramref name="value"/> from <paramref name="start"/> on, or null.</summary>
     /// <remarks>
     /// This is for a value that is declared. The parser has taken the comments out of it, which one that a script
-    /// has <see cref="Check"/> look at may still have.
+    /// has <see cref="Check"/> look at may still have. It leaves <c>#var(--x)</c> of <c>#/**/var(--x)</c> as well,
+    /// where a browser has a function to substitute.
     /// </remarks>
     public static Function? Find(string value, int start)
     {
@@ -65,7 +76,12 @@ internal static class SubstitutionSyntax
             }
             else
             {
-                index = value[index] is '"' or '\'' ? ConsumeString(value, index, out _) : index + 1;
+                index = value[index] switch
+                {
+                    '"' or '\'' => ConsumeString(value, index, out _),
+                    '#' or '@' => ConsumeName(value, index + 1),
+                    _ => index + 1,
+                };
             }
         }
 
@@ -86,6 +102,10 @@ internal static class SubstitutionSyntax
             return Substitutions.None;
 
         var result = Substitutions.None;
+
+        // Whether there is another function that a browser substitutes. Until then it takes a `#var(--x)` beside or in
+        // that for any property.
+        var hasOther = false;
 
         // The brackets that are open, the innermost on top, and how many of them have a fallback in them. Most values
         // are a `var(--x)` with nothing in brackets, and need no stack.
@@ -121,6 +141,10 @@ internal static class SubstitutionSyntax
                     else if (fallbacks > 0)
                         return Substitutions.Malformed;
                 }
+                else
+                {
+                    hasOther |= IsSubstitutedByBrowsers(value, name, index);
+                }
 
                 continue;
             }
@@ -133,6 +157,14 @@ internal static class SubstitutionSyntax
                     index = ConsumeString(value, index, out var isBroken);
                     if (isBroken && fallbacks > 0)
                         return Substitutions.Malformed;
+                    continue;
+
+                case '#' or '@':
+                    // One token with the name behind it, so that this is not the name of a function.
+                    var start = index + 1;
+                    index = ConsumeName(value, start);
+                    if (result == Substitutions.None && IsFunction(value, start, index, out _))
+                        result = Substitutions.CustomOnly;
                     continue;
 
                 case '/' when IsCommentStart(value, index):
@@ -170,7 +202,7 @@ internal static class SubstitutionSyntax
             index++;
         }
 
-        return result;
+        return hasOther && result == Substitutions.CustomOnly ? Substitutions.None : result;
     }
 
     /// <summary>
@@ -214,6 +246,11 @@ internal static class SubstitutionSyntax
         isEnv = IsFunctionNamed("env", value, start, end);
         return isEnv || IsFunctionNamed("var", value, start, end);
     }
+
+    // An attr(), an if() or a custom function.
+    private static bool IsSubstitutedByBrowsers(string value, int start, int end) =>
+        IsFunctionNamed("attr", value, start, end) || IsFunctionNamed("if", value, start, end) ||
+        (end < value.Length && value[end] == '(' && IsCustomPropertyName(value.AsSpan(start, end - start)));
 
     /// <summary>
     /// Whether what is between <paramref name="start"/> and <paramref name="end"/>, which <see cref="ConsumeName"/>

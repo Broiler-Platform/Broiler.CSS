@@ -74,6 +74,9 @@ public sealed class CssStyleEngineRegisteredPropertyTests
     [InlineData("f(1, [env(x)])")]
     [InlineData("{ a: var(--y) }")]
     [InlineData("url(\"a\" var(--y))")]
+    [InlineData("# var(--y)")]
+    [InlineData("#a env(x)")]
+    [InlineData("#var(var(--y))")]
     public void A_Rule_With_A_Function_In_Its_Initial_Value_Is_Ignored(string value)
     {
         var function = $"initial-value: {value};";
@@ -149,11 +152,35 @@ public sealed class CssStyleEngineRegisteredPropertyTests
     [InlineData("var-x(--y)")]
     [InlineData("var (--y)")]
     [InlineData("var")]
+    [InlineData("#var(--y)")]
+    [InlineData("#var(y)")]
+    [InlineData("@env(x, 1)")]
+    [InlineData(@"#\76 ar(--y)")]
     public void The_Mere_Text_Of_A_Function_Is_An_Initial_Value(string value)
     {
         AssertProperty($"{value} {value}", Rule($"initial-value: {value}"));
         AssertProperty($"{value} {value}", Rule("initial-value: 5") + Rule($"initial-value: 1; initial-value: {value}"));
     }
+
+    // One with a # or an @ in front of it is of no type, so only the syntax * allows it.
+    [Theory]
+    [InlineData("#var(--y)")]
+    [InlineData("#var(y)")]
+    [InlineData("@env(x, 1)")]
+    [InlineData("f(1, [#var(--y)])")]
+    public void What_Is_No_Function_Behind_A_Hash_Is_Of_No_Type(string value)
+    {
+        var untyped = $"initial-value: {value};";
+        AssertProperty(Ignored, Rule(untyped, "<integer>"));
+        AssertProperty(Ignored, Rule(untyped, "<color>"));
+        AssertProperty(Ignored, Rule("initial-value: 1;" + untyped, "<integer>"));
+        AssertProperty("1 1", Rule(untyped + "initial-value: 1", "<integer>"));
+        AssertProperty("5 5", Rule("initial-value: 5", "<integer>") + Rule(untyped, "<integer>", "true"));
+    }
+
+    [Fact]
+    public void A_Rule_With_A_Type_Can_Lack_An_Initial_Value() =>
+        Assert.Equal("1", ValueOf("--b", "", Rule("", "<integer>") + "p { --r: 1; --b: var(--r, 7) }"));
 
     // The text of the function became the color, in place of what is inherited and of the fallback.
     [Theory]

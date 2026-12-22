@@ -113,6 +113,10 @@ public sealed partial class CssStyleEngine
         if (initialValue is null && !isUniversal && descriptors.GetLastDeclaration("initial-value") is not null)
             return null;
 
+        // Only the syntax * allows a `#var(--x)`, which is no function.
+        if (initialValue is not null && !isUniversal && SubstitutionSyntax.Check(initialValue) == Substitutions.CustomOnly)
+            return null;
+
         var inheritsValue = descriptors.GetPropertyValue("inherits");
         return new CustomPropertyRegistration
         {
