@@ -1508,26 +1508,24 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
     private static bool TryStripPseudoElementSelector(string selector, string pseudoElement, out string baseSelector)
     {
         baseSelector = selector;
-        // Ending the selector, it is not in an argument or a value: those would still have to be closed.
-        if (EndsWithPseudoElement(selector, pseudoElement))
-        {
-            // A bare pseudo-element selector (e.g. `::backdrop`) has an empty base
-            // and is equivalent to `*::backdrop`: it targets the pseudo-element of
-            // any originating element. Match it as the universal selector rather
-            // than rejecting it (which dropped author `::backdrop { … }` rules).
-            baseSelector = OriginatingSelector(selector[..^pseudoElement.Length]);
-            return true;
-        }
-
-        // The one-colon spelling, of a selector that names no other pseudo-element. A `::` in an argument
-        // or a value is not one: `a[title="::x"]:before` is for ::before. Nor is `:marker`, which has only
-        // the two-colon spelling.
-        var singleColonSuffix = pseudoElement[1..];
-        if (!EndsWithPseudoElement(selector, singleColonSuffix)
-            || CssSelectorMatcher.PseudoElementStart(selector) != selector.Length - singleColonSuffix.Length)
+        // Both spellings end like this, and hardly any selector does.
+        if (!EndsWithPseudoElement(selector, pseudoElement[1..]))
             return false;
 
-        baseSelector = OriginatingSelector(selector[..^singleColonSuffix.Length]);
+        // It has to be the first pseudo-element the selector names. A second one is not of the element:
+        // `x-button::part(label)::before` is for the box of an element in the button's shadow tree, and gave
+        // the button one, and `li::before::marker` is for the marker of a box. One in an argument or a value
+        // does not count, so `a[title="::x"]:before` is for ::before. Nor does `:marker`, which has only the
+        // two-colon spelling.
+        var start = CssSelectorMatcher.PseudoElementStart(selector);
+        if (start < 0 || NormalizePseudoElement(selector[start..]) != pseudoElement)
+            return false;
+
+        // A bare pseudo-element selector (e.g. `::backdrop`) has an empty base
+        // and is equivalent to `*::backdrop`: it targets the pseudo-element of
+        // any originating element. Match it as the universal selector rather
+        // than rejecting it (which dropped author `::backdrop { … }` rules).
+        baseSelector = OriginatingSelector(selector[..start]);
         return true;
     }
 

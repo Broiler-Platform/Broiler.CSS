@@ -1357,21 +1357,16 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
     /// Whether to find the four that may be written with one colon as well: <c>:before</c>, <c>:after</c>,
     /// <c>:first-line</c> and <c>:first-letter</c>. Selectors 4 never reads one as a pseudo-class.
     /// </param>
-    /// <param name="last">
-    /// Whether to go on to the last <c>::</c>, which differs for a selector that names two pseudo-elements,
-    /// such as <c>::slotted(p)::before</c>.
-    /// </param>
     /// <remarks>
     /// One inside them belongs to an argument or a value. Cut at it, <c>a:not(::after)</c> was the unclosed
     /// <c>a:not(</c>, <c>a:not(b::after)</c> was <c>a:not(b</c>, and <c>[title="::"]</c> was half a selector.
     /// </remarks>
-    internal static int PseudoElementStart(string source, bool oneColon = true, bool last = false)
+    internal static int PseudoElementStart(string source, bool oneColon = true)
     {
         // The cascade asks for two colons for every element, and hardly any selector has them.
         if (!source.Contains(oneColon ? ":" : "::", StringComparison.Ordinal))
             return -1;
 
-        var found = -1;
         var parentheses = 0;
         var brackets = 0;
         char quote = '\0';
@@ -1391,12 +1386,9 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
             else if (character == '[') brackets++;
             else if (character == ']') brackets--;
             else if (character == ':' && parentheses <= 0 && brackets <= 0 && StartsPseudoElement(source, index, oneColon))
-            {
-                if (found < 0 || source[index + 1] == ':') found = index;
-                if (!last) break;
-            }
+                return index;
         }
-        return found;
+        return -1;
     }
 
     /// <summary>
