@@ -218,18 +218,19 @@ public sealed partial class CssStyleEngine
     /// <summary>
     /// Whether a word is a <c>&lt;container-name&gt;</c>, in a query or in a declaration: an identifier
     /// other than <c>none</c>, <c>and</c>, <c>or</c>, <c>not</c>, <c>default</c> and the CSS-wide keywords,
-    /// also if one of them is written with an escape. The segments of a layer's name are identifiers that
-    /// exclude the CSS-wide keywords as well, but for <c>revert-rule</c>, which the engine does not support.
+    /// also if one of them is written with an escape. The name of a layer can be any identifier, these
+    /// included.
     /// </summary>
     private static bool IsContainerName(string word)
     {
         if (!CssLayerNameMetadata.IsValidSegment(word) || IsCombinator(word))
             return false;
 
-        var name = RendererStyleQueries.UnescapeIdentifier(word);
-        return !name.Equals("none", StringComparison.OrdinalIgnoreCase) &&
-            !name.Equals("default", StringComparison.OrdinalIgnoreCase) &&
-            !name.Equals("revert-rule", StringComparison.OrdinalIgnoreCase);
+        // The CSS-wide keywords are listed, as IsCssWideKeyword trims. Escaped white space is part of the name,
+        // so `\ initial` is one. Nor does it know `revert-rule`, which the engine does not support.
+        return RendererStyleQueries.UnescapeIdentifier(word).ToLowerInvariant() is not (
+            "none" or "default" or
+            "initial" or "inherit" or "unset" or "revert" or "revert-layer" or "revert-rule");
     }
 
     /// <summary>

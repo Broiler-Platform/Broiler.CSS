@@ -99,6 +99,8 @@ public sealed class CssomRuleMetadataTests
     [InlineData("@import url(\"a.css\") layer;", "a.css", CssImportLayer.Anonymous, null, null, "")]
     [InlineData("@import url(\"a.css\") layer(base);", "a.css", CssImportLayer.Named, "base", null, "")]
     [InlineData("@import url('a.css') layer(base.reset);", "a.css", CssImportLayer.Named, "base.reset", null, "")]
+    [InlineData("@import url(a.css) layer(default) screen;", "a.css", CssImportLayer.Named, "default", null, "screen")]
+    [InlineData("@import url(a.css) layer(base.initial) screen;", "a.css", CssImportLayer.Named, "base.initial", null, "screen")]
     [InlineData("@import url(a.css) supports(display: grid);", "a.css", CssImportLayer.None, null, "display: grid", "")]
     [InlineData("@import url(\"a.css\") layer(framework.grid) supports(display: grid) screen and (min-width: 600px);", "a.css", CssImportLayer.Named, "framework.grid", "display: grid", "screen and (min-width: 600px)")]
     [InlineData("@import \"a.css\" layer supports((display: flex) and (display: grid));", "a.css", CssImportLayer.Anonymous, null, "(display: flex) and (display: grid)", "")]
@@ -192,6 +194,13 @@ public sealed class CssomRuleMetadataTests
     // The name of a layer is made of <ident>s. Only a <custom-ident> excludes `default`.
     [InlineData("default", true)]
     [InlineData("default.reset", true)]
+    // CSS Cascade 5 reserves the CSS-wide keywords, but Chromium 159 takes them for names.
+    [InlineData("initial", true)]
+    [InlineData("inherit", true)]
+    [InlineData("unset", true)]
+    [InlineData("revert", true)]
+    [InlineData("revert-layer", true)]
+    [InlineData("base.initial", true)]
     [InlineData("", false)]
     [InlineData("   ", false)]
     [InlineData(null, false)]
@@ -202,12 +211,6 @@ public sealed class CssomRuleMetadataTests
     [InlineData("base reset", false)]
     [InlineData("1bad", false)]
     [InlineData("-1bad", false)]
-    [InlineData("initial", false)]
-    [InlineData("inherit", false)]
-    [InlineData("unset", false)]
-    [InlineData("revert", false)]
-    [InlineData("revert-layer", false)]
-    [InlineData("base.initial", false)]
     public void CssLayerNameMetadata_Validates_Layer_Names(string? name, bool expectedValid)
     {
         Assert.Equal(expectedValid, CssLayerNameMetadata.IsValidLayerName(name));
@@ -220,8 +223,8 @@ public sealed class CssomRuleMetadataTests
     [InlineData("_foo", true)]
     [InlineData("\\31 st", true)]
     [InlineData("default", true)]
+    [InlineData("initial", true)]
     [InlineData("base.reset", false)]
-    [InlineData("initial", false)]
     [InlineData("1bad", false)]
     [InlineData("", false)]
     [InlineData(null, false)]
@@ -321,13 +324,13 @@ public sealed class CssomRuleMetadataTests
         Assert.Empty(CssLayerNameMetadata.ParseStatementLayerNames(prelude));
     }
 
-    // A reserved name is well-formed, and Chromium 159 takes it for a layer. Only the name itself is left out.
+    // A CSS-wide keyword is a name like any other here too, as in Chromium 159.
     [Theory]
-    [InlineData("reset, initial, theme;", "reset", "theme")]
-    [InlineData("reset, base.REVERT-LAYER, theme;", "reset", "theme")]
-    [InlineData(@"\69nitial, theme;", "theme")]
-    [InlineData("unset;")]
-    public void CssLayerNameMetadata_Leaves_A_Reserved_Name_Out_Of_A_Statement(string prelude, params string[] expected)
+    [InlineData("reset, initial, theme;", "reset", "initial", "theme")]
+    [InlineData("reset, base.REVERT-LAYER, theme;", "reset", "base.REVERT-LAYER", "theme")]
+    [InlineData(@"\69nitial, theme;", @"\69nitial", "theme")]
+    [InlineData("unset;", "unset")]
+    public void CssLayerNameMetadata_Takes_A_Css_Wide_Keyword_For_A_Name_In_A_Statement(string prelude, params string[] expected)
     {
         Assert.Equal(expected, CssLayerNameMetadata.ParseStatementLayerNames(prelude));
     }

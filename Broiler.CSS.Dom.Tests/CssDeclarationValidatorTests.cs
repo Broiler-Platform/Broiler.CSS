@@ -160,6 +160,10 @@ public sealed class CssDeclarationValidatorTests
     [InlineData("container-name", "none none", false)]
     [InlineData("container-name", "main n\\6fne", false)]
     [InlineData("container-name", "main inherit", false)]
+    [InlineData("container-name", "main initial", false)]                 // a layer can have this name
+    [InlineData("container-name", "unset main", false)]
+    [InlineData("container-name", "main Revert", false)]
+    [InlineData("container-name", "main revert-layer", false)]
     [InlineData("container-name", "Default", false)]
     [InlineData("container-name", "main and", false)]
     [InlineData("container-name", "5", false)]

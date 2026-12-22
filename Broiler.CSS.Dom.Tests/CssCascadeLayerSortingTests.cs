@@ -757,6 +757,9 @@ public sealed class CssCascadeLayerSortingTests
     [InlineData(@"@layer z, d\65 fault.x; @layer default { @layer x { #i { order: 1 } } } @layer z { #i { order: 2 } }", "1")]
     [InlineData("@layer default, z, DEFAULT; @layer z { #i { order: 2 } } @layer DEFAULT { #i { order: 1 } }", "1")]
     [InlineData(@"@import url(""data:text/css,"") layer(default); @layer z { #i { order: 2 } } @layer default { #i { order: 1 } }", "2")]
+    // And so is a CSS-wide keyword.
+    [InlineData(@"@layer z, \69nitial.x; @layer initial { @layer x { #i { order: 1 } } } @layer z { #i { order: 2 } }", "1")]
+    [InlineData("@layer initial, z, INITIAL; @layer z { #i { order: 2 } } @layer INITIAL { #i { order: 1 } }", "1")]
     // `\$anon_1` is a name, and not the anonymous layer that the registry calls `$anon_1`.
     [InlineData(@"@layer { #i { order: 1 } } @layer z { #i { order: 2 } } @layer \$anon_1 { #i { order: 3 } }", "3")]
     [InlineData(@"@layer \$anon_1, z; @layer z { #i { order: 2 } } @layer { #i { order: 3 } } @layer \$anon_1 { #i { order: 1 } }", "3")]
@@ -782,6 +785,37 @@ public sealed class CssCascadeLayerSortingTests
         Assert.Equal(expected, OrderOf(useRuleIndex: false));
     }
 
+    /// <summary>
+    /// <c>default</c> and the CSS-wide keywords are names of layers like any other, as in Chromium 159. CSS
+    /// Cascade 5 reserves the CSS-wide keywords, and says that a rule with one for a name is invalid.
+    /// </summary>
+    [Theory]
+    [InlineData("default")]
+    [InlineData("initial")]
+    [InlineData("inherit")]
+    [InlineData("unset")]
+    [InlineData("revert")]
+    [InlineData("revert-layer")]
+    [InlineData("a.initial")]
+    [InlineData("REVERT.a")]
+    [InlineData(@"\69nitial")]
+    public void Keyword_Is_The_Name_Of_A_Layer_Like_Any_Other(string name)
+    {
+        const string Rule = "#i { order: 1 }";
+        const string Z = "@layer z { #i { order: 2 } }";
+
+        // A block applies, and a statement gives the layer its place before z or after it.
+        AssertOrder("1", $$"""@layer {{name}} { {{Rule}} }""");
+        AssertOrder("2", $$"""@layer {{name}}, z; {{Z}} @layer {{name}} { {{Rule}} }""");
+        AssertOrder("1", $$"""@layer z, {{name}}; @layer {{name}} { {{Rule}} } {{Z}}""");
+
+        // The sheet of an import applies, and is in the layer.
+        var loader = new SingleSheetLoader(Rule);
+        AssertOrder("1", $"@import url(x.css) layer({name});", loader);
+        AssertOrder("2", $"@import url(x.css) layer({name}); {Z}", loader);
+        AssertOrder("1", $"@layer z, {name}; @import url(x.css) layer({name}); {Z}", loader);
+    }
+
     // ---- 11. Blocks With An Invalid Name -----------------------------------
 
     [Theory]
@@ -792,9 +826,6 @@ public sealed class CssCascadeLayerSortingTests
     [InlineData(",")]
     // A backslash in front of a line break is no escape.
     [InlineData("a\\\n")]
-    // The CSS-wide keywords are reserved. Chromium 159 takes them for names, and applies the block.
-    [InlineData("initial")]
-    [InlineData("a.INHERIT")]
     public void Block_With_An_Invalid_Name_Does_Not_Apply(string name)
     {
         const string Red = "a { color: red !important }";
@@ -914,8 +945,6 @@ public sealed class CssCascadeLayerSortingTests
     [InlineData("@layer a, b { #i { order: 1 } }", null)]
     [InlineData("@layer 1bad { #i { order: 1 } }", null)]
     [InlineData("@layer b, a { #i { order: 1 } } @layer a { #i { order: 2 } } @layer b { #i { order: 3 } }", "3")]
-    // Chromium takes this name, which CSS Cascade 5 reserves, and the rule outside the layer wins there.
-    [InlineData("@layer initial { #i { order: 1 } } #i { order: 2 }", "2")]
     [InlineData("@layer a, b { @layer z, y; } @layer y { #i { order: 1 } } @layer z { #i { order: 2 } }", "2")]
     [InlineData("@layer p { #i { order: 1 } @layer a, b { #i { order: 2 } } }", "1")]
     [InlineData("@media all { #i { order: 1 } @layer a, b { #i { order: 2 } } }", "1")]
@@ -978,13 +1007,12 @@ public sealed class CssCascadeLayerSortingTests
     [Theory]
     [InlineData("b, a", "1")]
     [InlineData("b, default, a", "1")]
+    [InlineData("b, initial, a", "1")]
+    [InlineData("b, x.revert-layer, a", "1")]
     [InlineData("b, , a", "2")]
     [InlineData("b, a,", "2")]
     [InlineData("b a", "2")]
     [InlineData("b, a .x", "2")]
-    // Chromium takes a reserved name for one. Its block is dropped here, but the others keep their places.
-    [InlineData("b, initial, a", "1")]
-    [InlineData("b, x.revert-layer, a", "1")]
     // The space is part of this name.
     [InlineData(@"b, x\ , a", "1")]
     public void Statement_With_A_Malformed_Name_Is_Dropped_As_A_Whole(string names, string expected) =>

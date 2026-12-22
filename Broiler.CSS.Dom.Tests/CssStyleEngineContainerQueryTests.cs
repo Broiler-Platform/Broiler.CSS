@@ -1010,6 +1010,8 @@ public sealed class CssStyleEngineContainerQueryTests
     [InlineData(@"md\:card")]
     // Escaped white space is part of the word, so these are no keywords.
     [InlineData(@"\ none")]
+    [InlineData(@"\ default")]
+    [InlineData(@"\ initial")]
     [InlineData(@"\ revert-rule")]
     [InlineData(@"\ and")]
     [InlineData(@"\ or")]
