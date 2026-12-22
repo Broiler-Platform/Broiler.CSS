@@ -131,8 +131,13 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
 
         if (compound.Type is { } type && !AsciiEquals(element.LocalName, type))
             return false;
-        if (compound.Id is { } id && !string.Equals(element.Id, id, StringComparison.Ordinal))
-            return false;
+        // An element has one id, so two different ones match nothing.
+        foreach (var id in compound.Ids)
+        {
+            if (!string.Equals(element.Id, id, StringComparison.Ordinal))
+                return false;
+        }
+
         if (compound.Classes.Length > 0 && !HasClasses(element.ClassName, compound.Classes))
             return false;
 
@@ -160,7 +165,7 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
     /// <param name="StripsPseudoElement">Whether a <c>::</c> pseudo-element was cut off the end.</param>
     /// <param name="PseudoClasses">Its pseudo-classes in order, each name in lower case and its argument trimmed.</param>
     /// <param name="Type">The type selector, unescaped, or null for none or <c>*</c>.</param>
-    /// <param name="Id">The id selector, unescaped, or null.</param>
+    /// <param name="Ids">The id selectors, unescaped.</param>
     /// <param name="Classes">The class selectors, unescaped.</param>
     /// <param name="Attributes">The attribute selectors outside any pseudo-class.</param>
     /// <param name="ScannedLeniently">Whether the scan skipped something it does not model.</param>
@@ -169,7 +174,7 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
         bool StripsPseudoElement,
         PseudoClass[] PseudoClasses,
         string? Type,
-        string? Id,
+        string[] Ids,
         string[] Classes,
         AttributeFilter[] Attributes,
         bool ScannedLeniently);
@@ -261,7 +266,7 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
         }
 
         string? type = null;
-        string? id = null;
+        var ids = new List<string>();
         var classes = new List<string>();
         var scannedLeniently = false;
         for (var index = 0; index < compound.Length;)
@@ -269,7 +274,7 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
             switch (compound[index])
             {
                 case '#':
-                    id = ReadName(compound, ref index);
+                    ids.Add(Unescape(ReadName(compound, ref index)));
                     break;
                 case '.':
                     classes.Add(Unescape(ReadName(compound, ref index)));
@@ -305,7 +310,7 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
             stripsPseudoElement,
             pseudoClasses,
             type is not null && type != "*" ? Unescape(type) : null,
-            id is null ? null : Unescape(id),
+            [.. ids],
             [.. classes],
             [.. attributes],
             scannedLeniently);
