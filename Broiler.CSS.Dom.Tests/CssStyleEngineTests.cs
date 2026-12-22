@@ -2687,6 +2687,29 @@ public sealed class CssStyleEngineTests
         Assert.DoesNotContain(property, EngineWith(css).GetCascadedStyle(button).Keys);
     }
 
+    // Pico CSS has its variables on `:root, :host` and its base styles on `:where(:root), :where(:host)`, for use
+    // in a component as well. In a page the second of each is for nothing. It was guessed to match: every element
+    // had the background of the page and the variables of the root, whatever a weaker rule said for it, and a
+    // button that is blue in browsers was white.
+    [Fact]
+    public void A_Rule_For_The_Host_Of_A_Component_Styles_Nothing_In_A_Page()
+    {
+        var (_, html, body) = NewDocument();
+        var button = body.OwnerDocument.CreateElement("button");
+        body.AppendChild(button);
+
+        var engine = EngineWith(
+            ":root, :host { --background: white; --width: 1px; } " +
+            ":where(:root), :where(:host) { background-color: var(--background); outline-width: var(--width); } " +
+            "button { --background: blue; --width: 3px; } :where(button) { border-top-width: var(--width); }");
+
+        Assert.Equal("white", engine.GetComputedStyle(html).GetPropertyValue("background-color"));
+        Assert.Equal("1px", engine.GetComputedStyle(html).GetPropertyValue("outline-width"));
+        Assert.Equal("3px", engine.GetComputedStyle(button).GetPropertyValue("border-top-width"));
+        Assert.DoesNotContain("background-color", engine.GetCascadedStyle(button).Keys);
+        Assert.DoesNotContain("outline-width", engine.GetCascadedStyle(button).Keys);
+    }
+
     // Nothing fills a form in here, so no field is autofilled, in the older spelling as in the standard one. The
     // older was guessed to match, and Bootstrap has `.form-control:-webkit-autofill ~ label`: the label of every
     // empty floating-label field was drawn small and at the top, as if the field were filled in.

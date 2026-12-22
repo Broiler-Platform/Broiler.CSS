@@ -508,21 +508,38 @@ public sealed class CssStyleEngineShadowTreeTests
     }
 
     /// <summary>
-    /// A sheet that was registered without a tree applies as it did: in a page's sheet <c>::slotted()</c> reaches
-    /// nothing, as in a browser, and <c>:host</c> is a guess that matches every element.
+    /// A sheet that was registered without a tree is taken for one of the page: <c>::slotted()</c> reaches
+    /// nothing in it, as in a browser, and <c>:host</c> no element of the page. It can be a component's all the
+    /// same, so for what is inside a shadow tree <c>:host</c> is a guess that matches.
     /// </summary>
     [Theory]
     [InlineData("::slotted(p)", "")]
     [InlineData("slot::slotted(*)", "")]
     [InlineData("b", "inner nested")]
-    [InlineData(":host(.none)", "host slot bar fallback inner note nested tab lost outside")]
-    public void Without_Its_Tree_A_Sheet_Applies_As_Before(string selector, string reached)
+    [InlineData(":host", "slot bar fallback inner")]
+    [InlineData(":host(.none)", "slot bar fallback inner")]
+    public void Without_Its_Tree_A_Sheet_Is_Taken_For_The_Pages(string selector, string reached)
     {
         var (page, _) = Tabs();
         var engine = new CssStyleEngine();
         engine.AddStyleSheet(Parse(selector + " { outline-color: green }"));
 
         Assert.Equal(reached, page.Green(engine));
+    }
+
+    /// <summary>
+    /// What that guess is for: a component has its variables on <c>:host</c>, and what is in it uses them. A host
+    /// that asks for the styles in there with the component's sheets alone, and without their tree, gets them.
+    /// </summary>
+    [Fact]
+    public void Without_Their_Tree_The_Variables_Of_A_Component_Still_Reach_What_Is_In_It()
+    {
+        var (page, _) = Tabs();
+        var engine = new CssStyleEngine();
+        engine.AddStyleSheet(Parse(":host { --accent: green } b { color: var(--accent, red) }"));
+
+        Assert.Equal("green", engine.GetComputedStyle(page["inner"]).GetPropertyValue("color"));
+        Assert.Equal("red", engine.GetComputedStyle(page["nested"]).GetPropertyValue("color"));
     }
 
     /// <summary>An engine that remembers its answers notices when an element comes into a slot, or leaves it.</summary>
