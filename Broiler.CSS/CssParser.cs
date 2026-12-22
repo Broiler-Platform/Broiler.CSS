@@ -13,10 +13,6 @@ public sealed class CssParser
     private HashSet<string>? _names;
     private Dictionary<string, CssValue>? _values;
 
-    // How many conditional groups nested in a style rule there are so far. ParseStyleRuleBlock compares
-    // it with what it was at the start of the block to see whether the block has one, however deep.
-    private int _nestedGroups;
-
     // What an @scope puts in the place of the parent selector. `&` and declarations in its body are
     // for the scoping root, with no specificity, and not for the style rule that the @scope is nested
     // in (CSS Cascade 6 §"scope-effects" and §"scoped-declarations").
@@ -334,9 +330,10 @@ public sealed class CssParser
     // order). <paramref name="parentSelector"/> is the enclosing rule's already-absolute
     // selector, used to desugar each nested selector.
     //
-    // A group has no declarations of its own. Each run of them in it becomes a "nested declarations
-    // rule" (§"nested-declarations") among the nested rules. That takes the parent selector as it is:
-    // `&` would lose a pseudo-element, and give each selector of a list the weight of the heaviest.
+    // The parent's own declarations are those before its first nested rule, and a group has none. Each
+    // later run of them, and each in a group, becomes a "nested declarations rule"
+    // (§"nested-declarations") in its place among the nested rules. That takes the parent selector as it
+    // is: `&` would lose a pseudo-element, and give each selector of a list the weight of the heaviest.
     private (CssDeclarationBlock Declarations, List<CssRule> NestedRules) ParseStyleRuleBlock(
         string text, int sourceOffset, string parentSelector, bool isGroup = false)
     {
@@ -348,10 +345,6 @@ public sealed class CssParser
         var run = new List<CssDeclaration>();
         var runStart = 0;
         var runEnd = 0;
-
-        if (isGroup)
-            _nestedGroups++;
-        var groupsBefore = _nestedGroups;
 
         void EndRun()
         {
@@ -397,10 +390,9 @@ public sealed class CssParser
             // is a trailing declaration with no semicolon.
             if (delimiter != '{')
             {
-                // The parent's own declarations are gathered in front of its nested rules, which
-                // §"mixing" no longer does. Past a nested group they do keep their place, in a nested
-                // declarations rule: `.btn { @media all { color: red } color: green }` is green.
-                var isOwn = !isGroup && _nestedGroups == groupsBefore;
+                // Past a nested rule or group, declarations have to win over what is in it:
+                // `.btn { & { color: red } color: green }` is green.
+                var isOwn = !isGroup && nestedRules.Count == 0;
                 if (run.Count == 0)
                     runStart = position;
                 runEnd = delimiterIndex < 0 ? text.Length : delimiterIndex;

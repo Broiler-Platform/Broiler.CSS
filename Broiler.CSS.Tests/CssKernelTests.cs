@@ -399,8 +399,8 @@ public sealed class CssKernelTests
 
     /// <summary>
     /// The rule has the parent's selector as it is, and not what <c>&amp;</c> would make of it. There is one for
-    /// each run of declarations, in its place among the nested rules. The parent's own declarations go in front
-    /// of all nested rules, except for those that come after a group, which has to lose to them.
+    /// each run of declarations, in its place among the nested rules. Only what comes before all of these is the
+    /// parent's own. What came after a nested style rule used to be gathered in front of it as well.
     /// </summary>
     [Theory]
     [InlineData(".btn { &.x { @media all { color: red } } }", ".btn { } .btn.x { } @media all { .btn.x { color: red; } }")]
@@ -426,11 +426,15 @@ public sealed class CssKernelTests
     [InlineData(
         ".btn { @media all { .y { color: red }; ; .z { color: blue } } }",
         ".btn { } @media all { .btn .y { color: red; } .btn .z { color: blue; } }")]
+    [InlineData(".btn { .y { color: blue } color: red }", ".btn { } .btn .y { color: blue; } .btn { color: red; }")]
+    [InlineData(
+        ".btn { color: blue; & { color: red } color: green; margin: 0; .y { .z { width: 1px } height: 1px } height: 2px }",
+        ".btn { color: blue; } .btn { color: red; } .btn { color: green; margin: 0; } .btn .y { } .btn .y .z { width: 1px; } .btn .y { height: 1px; } .btn { height: 2px; }")]
+    [InlineData(".btn { @layer base; color: red }", ".btn { } @layer base; .btn { color: red; }")]
     // As they were before
     [InlineData(".btn { @media all { & { color: red } } }", ".btn { } @media all { .btn { color: red; } }")]
     [InlineData("@media all { .btn { color: red } }", "@media all { .btn { color: red; } }")]
-    [InlineData(".btn { .y { color: blue } color: red }", ".btn { color: red; } .btn .y { color: blue; }")]
-    [InlineData(".btn { @layer base; color: red }", ".btn { color: red; } @layer base;")]
+    [InlineData(".btn { color: red; .y { color: blue } }", ".btn { color: red; } .btn .y { color: blue; }")]
     public void Nested_Declarations_Keep_Selector_And_Place(string css, string expected)
     {
         var sheet = new CssParser().ParseStyleSheet(css);
