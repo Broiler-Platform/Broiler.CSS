@@ -255,7 +255,8 @@ public sealed class CssParser
         var declarationStart = 0;
         foreach (var part in CssSyntax.SplitTopLevel(text, ';'))
         {
-            AddDeclarationFromSegment(part, sourceOffset + declarationStart, declarations);
+            var isLast = declarationStart + part.Length == text.Length;
+            AddDeclarationFromSegment(part, sourceOffset + declarationStart, declarations, isLast);
             declarationStart += part.Length + 1;
         }
         return new CssDeclarationBlock(declarations);
@@ -264,7 +265,8 @@ public sealed class CssParser
     // Parses one `name: value` segment (as produced by splitting a declaration block on
     // top-level `;`), appending a valid declaration or recording a diagnostic. Shared by the
     // flat declaration-block path and the nesting-aware style-rule-block path below.
-    private void AddDeclarationFromSegment(string raw, int segmentOffset, List<CssDeclaration> declarations)
+    // <paramref name="isLast"/> says that the block ends behind the segment, without a `;`.
+    private void AddDeclarationFromSegment(string raw, int segmentOffset, List<CssDeclaration> declarations, bool isLast)
     {
         var leading = raw.Length - raw.TrimStart().Length;
         var trimmed = CssSyntax.RemoveComments(raw).Trim();
@@ -284,7 +286,8 @@ public sealed class CssParser
         }
 
         var name = trimmed[..colon].Trim();
-        var valueText = trimmed[(colon + 1)..].Trim();
+        var written = trimmed[(colon + 1)..].Trim();
+        var valueText = written;
         var important = TryRemoveImportant(ref valueText);
         // CSS2.1 §4.1.9: `!` may only introduce `important` in a declaration. Anything else
         // (`border: 5em solid red ! error`, one of Acid2's parser tests) makes the whole
@@ -300,6 +303,18 @@ public sealed class CssParser
                 segmentOffset + leading,
                 trimmed.Length);
             return;
+        }
+
+        // The end of the sheet closes what is open in its last value: a parse error, but the content counts.
+        // An !important in there is part of it. The value of a custom property is its text as it is written,
+        // and so is the initial value that an @property gives it.
+        var closed = isLast ? CssSyntax.CloseAtEnd(raw) : raw;
+        if (!ReferenceEquals(closed, raw))
+        {
+            valueText = CssSyntax.RemoveComments(closed).TrimStart()[(colon + 1)..].Trim();
+            important = TryRemoveImportant(ref valueText);
+            if (!important && (isCustom || name.Equals("initial-value", StringComparison.OrdinalIgnoreCase)))
+                valueText = written;
         }
 
         if (!isCustom)
@@ -404,7 +419,8 @@ public sealed class CssParser
                 if (run.Count == 0)
                     runStart = position;
                 runEnd = delimiterIndex < 0 ? text.Length : delimiterIndex;
-                AddDeclarationFromSegment(text[position..runEnd], sourceOffset + position, isOwn ? declarations : run);
+                AddDeclarationFromSegment(text[position..runEnd], sourceOffset + position, isOwn ? declarations : run,
+                    isLast: runEnd == text.Length);
                 position = runEnd + 1;
                 continue;
             }

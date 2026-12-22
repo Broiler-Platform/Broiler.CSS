@@ -84,6 +84,42 @@ public sealed class PositionTryRuleTests
         Assert.Equal("2px", rules["--a"]["left"]);
     }
 
+    /// <summary>
+    /// The end of the sheet closes the rule, and what else is open in it: a parse error, but the content
+    /// counts. The pattern needed a brace, and did not find the rule.
+    /// </summary>
+    [Theory]
+    [InlineData("@position-try --p { left: 12px", "12px")]
+    [InlineData("@position-try --p { left: 12px;", "12px")]
+    [InlineData("@media all { @position-try --p { left: 12px", "12px")]
+    [InlineData("@position-try --p { left: 12px }", "12px")]
+    [InlineData("@position-try --p { left: calc(10px + 2px", "calc(10px + 2px)")]
+    [InlineData("@position-try --p { left: 12px /* wide", "12px")]
+    [InlineData("@position-try --p { left: 12px /* wide }", "12px")]
+    [InlineData("@position-try --p { left: calc(10px + 2px /* wide }", "calc(10px + 2px)")]
+    [InlineData("@position-try --p { left: calc(10px + 2px }", "calc(10px + 2px")] // The brace is in the function.
+    public void Parse_UnclosedRule_EndsWithTheSheet(string css, string expected)
+    {
+        var rules = PositionTryRule.Parse(".x { top: 0 } @position-try --a { top: 1px } " + css);
+        Assert.Equal(["--a", "--p"], rules.Keys);
+        Assert.Equal("1px", rules["--a"]["top"]);
+        Assert.Equal(["left"], rules["--p"].Keys);
+        Assert.Equal(expected, rules["--p"]["left"]);
+    }
+
+    [Fact]
+    public void Parse_UnclosedRule_InAnUnclosedComment_IsNoRule()
+    {
+        Assert.Empty(PositionTryRule.Parse("/* @position-try --p { left: 12px"));
+    }
+
+    [Fact]
+    public void Parse_CommentStartInAString_HidesNoRule()
+    {
+        var rules = PositionTryRule.Parse(".x::before { content: \"/*\" } @position-try --p { left: 12px }");
+        Assert.Equal("12px", rules["--p"]["left"]);
+    }
+
     [Theory]
     [InlineData("--a, --b, --c", new[] { "--a", "--b", "--c" })]
     [InlineData("  --a ,--b ", new[] { "--a", "--b" })]

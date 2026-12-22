@@ -182,7 +182,8 @@ public static class RendererStyleQueries
                 destination[family] = typeMap;
             }
 
-            var body = atRule.BlockText!;
+            // The end of the sheet closes the last block, which is found by its brace here.
+            var body = CssSyntax.CloseAtEnd(atRule.BlockText!);
             for (var index = 0; index < body.Length;)
             {
                 var at = body.IndexOf('@', index);

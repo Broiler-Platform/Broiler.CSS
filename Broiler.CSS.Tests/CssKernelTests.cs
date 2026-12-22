@@ -329,6 +329,92 @@ public sealed class CssKernelTests
     private static IEnumerable<(string, CssSourceRange)> CodesAndRanges(CssStyleSheet sheet) =>
         sheet.Diagnostics.Select(static diagnostic => (diagnostic.Code, diagnostic.Range));
 
+    /// <summary>
+    /// The end of the sheet closes the functions and strings in a value as well (CSS Syntax 3, "consume a
+    /// function"). They were left open, and nothing reads a value like that: <c>calc(100px + 20px</c> was no
+    /// length and <c>rgb(1, 2, 3</c> no colour.
+    /// </summary>
+    [Theory]
+    [InlineData("width: calc(100px + 20px", "calc(100px + 20px)")]
+    [InlineData("color: rgb(1, 2, 3", "rgb(1, 2, 3)")]
+    [InlineData("opacity: calc(1 / 2", "calc(1 / 2)")]
+    [InlineData("order: 1; width: calc(100px + (20px * 2", "calc(100px + (20px * 2))")]
+    [InlineData("width: calc(100px + 20px\n", "calc(100px + 20px)")]
+    [InlineData("width: calc(100px + 20px /* wide", "calc(100px + 20px)")]
+    [InlineData("/* wide */ width: calc(100px +/* and */ 20px", "calc(100px + 20px)")]
+    [InlineData("grid-template-columns: [a] 10px [b", "[a] 10px [b]")]
+    [InlineData("background-image: url(a.png", "url(a.png)")]
+    [InlineData("background-image: url(\"a.png", "url(\"a.png\")")]
+    [InlineData("content: \"a) ", "\"a) \"")]
+    [InlineData("content: \"!important", "\"!important\"")]
+    public void Unclosed_Value_Ends_With_The_Sheet(string declarations, string expected)
+    {
+        var css = $"a {{ {declarations}";
+        var sheet = new CssParser().ParseStyleSheet(css);
+
+        var rule = Assert.IsType<CssStyleRule>(Assert.Single(sheet.Rules));
+        Assert.Equal(expected, rule.Declarations.Declarations[^1].Value.Text);
+        Assert.Equal(new CssSourceRange(0, css.Length), rule.Range);
+        Assert.Equal([("CSS1002", rule.Range)], CodesAndRanges(sheet));
+        Assert.Equal(expected, new CssParser().ParseDeclarations(declarations).Declarations[^1].Value.Text);
+    }
+
+    [Fact]
+    public void Unclosed_Function_Is_Read_Like_A_Closed_One()
+    {
+        static string ValueOf(string css) =>
+            Assert.IsType<CssStyleRule>(Assert.Single(new CssParser().ParseStyleSheet(css).Rules))
+                .Declarations.Declarations[^1].Value.Text;
+
+        Assert.Equal(120, CssLengthParser.ParseLength(ValueOf("a { width: calc(100px + 20px"), 0, 16));
+        Assert.True(CssValueParser.TryParseColor(ValueOf("a { color: rgb(1, 2, 3"), out var color));
+        Assert.Equal(new CssColor(1, 2, 3), color);
+        Assert.True(CssValueParser.TryCalculate(ValueOf("div { opacity: calc(1 / 2"), out var opacity));
+        Assert.Equal(0.5, opacity.Number);
+    }
+
+    /// <summary>What is open goes on to the end of the sheet, so an <c>!important</c> or a brace is in it.</summary>
+    [Theory]
+    [InlineData("a { width: calc(1px + 2px) !important", "calc(1px + 2px)", true)]
+    [InlineData("a { width: calc(1px + 2px) !important /* wide", "calc(1px + 2px)", true)]
+    [InlineData("a { width: calc(1px + 2px !important", "calc(1px + 2px !important)", false)]
+    [InlineData("a { width: calc(1px + 2px }", "calc(1px + 2px }", false)] // Invalid, and as it is written.
+    [InlineData("a { width: ) (;", ") (", false)] // Here it is the semicolon that ends it.
+    public void Unclosed_Function_Takes_In_What_Follows(string css, string expected, bool important)
+    {
+        var rule = Assert.IsType<CssStyleRule>(Assert.Single(new CssParser().ParseStyleSheet(css).Rules));
+
+        var width = Assert.Single(rule.Declarations.Declarations);
+        Assert.Equal(expected, width.Value.Text);
+        Assert.Equal(important, width.Important);
+    }
+
+    /// <summary>The value of a custom property is its text, and Chromium reads that back unclosed.</summary>
+    [Theory]
+    [InlineData("a { --p: f(1", "f(1", false)]
+    [InlineData("a { --p: f(1 ", "f(1", false)]
+    [InlineData("a { --p: \"x", "\"x", false)]
+    [InlineData("a { --p: f(1 !important", "f(1 !important", false)]
+    [InlineData("a { --p: f(1) !important", "f(1)", true)]
+    [InlineData("a { --p: f(1) !important /* wide", "f(1)", true)]
+    public void Unclosed_Custom_Property_Keeps_Its_Text(string css, string expected, bool important)
+    {
+        var rule = Assert.IsType<CssStyleRule>(Assert.Single(new CssParser().ParseStyleSheet(css).Rules));
+
+        var property = Assert.Single(rule.Declarations.Declarations);
+        Assert.Equal(expected, property.Value.Text);
+        Assert.Equal(important, property.Important);
+    }
+
+    [Fact]
+    public void Unclosed_Initial_Value_Of_A_Custom_Property_Keeps_Its_Text()
+    {
+        var sheet = new CssParser().ParseStyleSheet("@property --p { syntax: \"*\"; inherits: false; Initial-Value: f(1");
+
+        var property = Assert.IsType<CssAtRule>(Assert.Single(sheet.Rules));
+        Assert.Equal("f(1", property.Declarations!.GetPropertyValue("initial-value"));
+    }
+
     [Fact]
     public void Unclosed_Parenthesis_In_Value_Swallows_Following_Braces_Until_Matched()
     {

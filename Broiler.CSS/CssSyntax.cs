@@ -231,6 +231,93 @@ public static class CssSyntax
         return -1;
     }
 
+    /// <summary>
+    /// Closes what is still open where <paramref name="text"/> ends, as the end of a style sheet does: a
+    /// parse error, but the content counts (CSS Syntax 3 §4.3 and §5.4). <c>calc(1px + 2px</c> becomes
+    /// <c>calc(1px + 2px)</c>, and <c>url("a.png</c> becomes <c>url("a.png")</c>. A comment that is open is
+    /// left out.
+    /// </summary>
+    /// <remarks>
+    /// With nothing open, the answer is <paramref name="text"/> itself. So it is where closing does not
+    /// help, because what is open is invalid: a function with another kind of bracket closed in it, as in
+    /// <c>calc(1px }</c>, a string with a newline in it, or a <c>url()</c> without quotes with a space in it.
+    /// </remarks>
+    public static string CloseAtEnd(string text)
+    {
+        var closers = new Stack<char>();
+        var end = 0; // Of what is neither white space nor a comment.
+        var url = -1; // Where a url() without quotes opens, which is one token up to its parenthesis.
+        for (var index = 0; index < text.Length; index++)
+        {
+            var character = text[index];
+            var isOpen = closers.TryPeek(out var closer);
+            if (character == '\\')
+            {
+                index++;
+            }
+            else if (isOpen && character == closer)
+            {
+                closers.Pop();
+                url = -1;
+            }
+            else if (closer is '"' or '\'')
+            {
+                if (character is '\n' or '\r' or '\f')
+                    return text;
+            }
+            else if (char.IsWhiteSpace(character))
+            {
+                continue;
+            }
+            else if (url >= 0)
+            {
+                // There is no comment in url(//x/*.png). A quote, a parenthesis or a space inside is invalid.
+                if (character is '"' or '\'' or '(' || (end > url + 1 && end < index))
+                    return text;
+            }
+            else if (character == '/' && index + 1 < text.Length && text[index + 1] == '*')
+            {
+                var commentEnd = text.IndexOf("*/", index + 2, StringComparison.Ordinal);
+                if (commentEnd < 0)
+                    return text[..end] + string.Concat(closers);
+                index = commentEnd + 1;
+                continue;
+            }
+            else if (character is '(' or '[' or '{')
+            {
+                closers.Push(character switch { '(' => ')', '[' => ']', _ => '}' });
+                if (OpensUnquotedUrl(text, index))
+                    url = index;
+            }
+            else if (character is '"' or '\'')
+            {
+                closers.Push(character);
+            }
+            else if (closer is ')' or ']' && character is ')' or ']' or '}')
+            {
+                return text;
+            }
+
+            end = index + 1;
+        }
+
+        if (closers.Count == 0 && end <= text.Length)
+            return text;
+
+        // A backslash at the end is nothing in a string, and stands for U+FFFD elsewhere.
+        var content = end <= text.Length ? text[..end]
+            : closers.TryPeek(out var last) && last is '"' or '\'' ? text[..^1]
+            : text + '\uFFFD';
+        return content + string.Concat(closers);
+    }
+
+    // CSS Syntax 3 §4.3.4: `url(` without a quote behind it.
+    private static bool OpensUnquotedUrl(string text, int parenthesis) =>
+        parenthesis >= 3 &&
+        string.Compare(text, parenthesis - 3, "url", 0, 3, StringComparison.OrdinalIgnoreCase) == 0 &&
+        (parenthesis == 3 || !IsNameCharacter(text[parenthesis - 4])) &&
+        text.AsSpan(parenthesis + 1).TrimStart() is not ['"' or '\'', ..];
+
     public static string RemoveComments(string text)
     {
         if (!text.Contains("/*", StringComparison.Ordinal))

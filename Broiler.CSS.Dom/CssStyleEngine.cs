@@ -856,10 +856,16 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
         Func<string, string?> valueOf = name => customProperties.GetValueOrDefault(name);
         foreach (var kv in declared)
         {
+            if (IsCustomProperty(kv.Key))
+                continue;
+
             // A reference to an empty property leaves the space around it, which is no part of a value
-            // at either end.
-            if (!IsCustomProperty(kv.Key))
-                Add(kv.Key, Calculate(kv.Key, ResolveKnownCustomProperties(kv.Value, valueOf).Trim()));
+            // at either end. One to a property that ends with its sheet can leave a function open, as
+            // the property keeps its text as it is written.
+            var value = ResolveKnownCustomProperties(kv.Value, valueOf).Trim();
+            if (!ReferenceEquals(value, kv.Value))
+                value = CssSyntax.CloseAtEnd(value);
+            Add(kv.Key, Calculate(kv.Key, value));
         }
 
         // A custom property is there also when it is invalid. The renderer would look for one that is
