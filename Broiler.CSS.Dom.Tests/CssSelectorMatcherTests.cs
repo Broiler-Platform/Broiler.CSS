@@ -136,6 +136,28 @@ public sealed class CssSelectorMatcherTests
         }
     }
 
+    // An element has one id, so a compound with two different ones matches nothing. The same one twice is
+    // that one, which is how a style sheet makes a rule more specific. The matcher kept only the last.
+    [Theory]
+    [InlineData("#other#featured", false)]
+    [InlineData("#featured#other", false)]
+    [InlineData("#other.item#featured", false)]
+    [InlineData("p#other:first-child#featured", false)]
+    [InlineData(":is(#other#featured)", false)]
+    [InlineData(":not(#other#featured)", true)]
+    [InlineData("#featured#featured", true)]
+    [InlineData("#featured.item#featured", true)]
+    [InlineData(@"#featured#\66 eatured", true)]
+    public void Every_Id_Of_A_Compound_Has_To_Match(string selector, bool expected)
+    {
+        var tree = CreateTree();
+        var matcher = new CssSelectorMatcher();
+
+        Assert.True(matcher.TryMatch(tree.First, selector, out var matches));
+        Assert.Equal(expected, matches);
+        Assert.Equal(expected, matcher.Matches(tree.Note, selector + " > .note"));
+    }
+
     [Fact]
     public void Matches_Level_Four_Functional_Pseudo_Classes()
     {
