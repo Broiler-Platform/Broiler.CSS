@@ -144,7 +144,7 @@ public class CascadeInvalidationSetTests
     // ...and these the same for every element: the matcher guesses that the first two match and
     // knows that the others do not. Nearly every real sheet has a vendor's pseudo-class in it, so
     // giving up the whole set over one would leave nothing to elide.
-    [InlineData("input:-webkit-autofill, input:read-only, button:-moz-focusring, p:bogus{color:red}")]
+    [InlineData("input:-webkit-autofill, x-tabs:defined, button:-moz-focusring, p:bogus{color:red}")]
     public void A_pseudo_class_no_attribute_decides_files_nothing(string css)
     {
         var set = Set(css);
@@ -191,6 +191,14 @@ public class CascadeInvalidationSetTests
         ObserveWrites(names, seen, "input", (CssElementStateMarkup.AttributeName, interacted), ("type", "number"), ("value", "5"));
         ObserveWrites(names, seen, "input", (CssElementStateMarkup.AttributeName, interacted), ("type", "checkbox"), ("required", ""), ("checked", ""));
         ObserveWrites(names, seen, "select", (CssElementStateMarkup.AttributeName, interacted), ("required", ""));
+        ObserveWrites(names, seen, "input", ("type", "number"), ("value", "5"), ("min", "1"), ("max", "8"));
+        ObserveWrites(names, seen, "input", ("type", "number"), ("value", "5"), ("min", "8"));
+        ObserveWrites(names, seen, "input", ("type", "radio"), ("name", "x"));
+        ObserveWrites(names, seen, "input", ("type", "radio"), ("name", "x"), ("form", ""));
+        ObserveWrites(names, seen, "button");
+        ObserveWrites(names, seen, "button", ("form", "x"));
+        ObserveWrites(names, seen, "progress");
+        ObserveWrites(names, seen, "video");
 
         foreach (var name in names)
         {
@@ -212,15 +220,16 @@ public class CascadeInvalidationSetTests
         ("pattern", ["x"]), ("min", ["9"]), ("max", ["1"]), ("minlength", ["9"]), ("maxlength", ["1"]),
         ("href", ["#"]), ("xlink:href", ["#"]), ("open", [""]), ("lang", ["en"]), ("xml:lang", ["en"]), ("dir", ["rtl"]),
         (CssUserActionStateMarkup.AttributeName, ["hover active focus focus-visible focus-within"]),
-        (CssElementStateMarkup.AttributeName, ["target user-interacted user-edited popover-open modal"]),
+        (CssElementStateMarkup.AttributeName, ["target user-interacted user-edited popover-open modal indeterminate fullscreen"]),
+        ("name", ["y"]), ("form", ["", "x"]), ("command", ["x"]), ("commandfor", ["x"]), ("muted", [""]),
         ("class", ["x"]), ("id", ["x"]), ("style", ["color:red"]), ("title", ["x"]), ("hidden", [""]),
         ("multiple", [""]), ("contenteditable", ["true"]), ("popover", [""]), ("data-probe", ["1"]),
     ];
 
     /// <summary>
     /// Writes every attribute on every element of a form holding a fieldset that holds
-    /// <paramref name="subject"/>, and files in <paramref name="seen"/> each one under the
-    /// pseudo-classes that then match other elements than before.
+    /// <paramref name="subject"/> and a checked radio button of another form, and files in
+    /// <paramref name="seen"/> each one under the pseudo-classes that then match other elements than before.
     /// </summary>
     private static void ObserveWrites(
         string[] names, Dictionary<string, SortedSet<string>> seen, string subject, params (string Name, string Value)[] attributes)
@@ -230,15 +239,19 @@ public class CascadeInvalidationSetTests
         var fieldset = document.CreateElement("fieldset");
         var element = document.CreateElement(subject);
         var option = document.CreateElement("option");
+        var radio = document.CreateElement("input");
         document.AppendChild(form);
         form.AppendChild(fieldset);
         fieldset.AppendChild(element);
         element.AppendChild(option);
+        fieldset.AppendChild(radio);
+        foreach (var (name, value) in new[] { ("type", "radio"), ("name", "x"), ("form", "x"), ("checked", "") })
+            radio.SetAttribute(name, value);
         option.SetAttribute("value", "x");
         foreach (var (name, value) in attributes)
             element.SetAttribute(name, value);
 
-        DomElement[] elements = [form, fieldset, element, option];
+        DomElement[] elements = [form, fieldset, element, option, radio];
         var selectors = Array.ConvertAll(names, Selector);
         var before = Answers(selectors, elements);
         foreach (var target in elements)
