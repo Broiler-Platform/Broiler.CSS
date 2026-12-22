@@ -6,7 +6,7 @@ using System.Text;
 namespace Broiler.CSS.Dom;
 
 // Value resolution for the cascade/computed-style engine: the CSS-wide keywords,
-// var() and env() substitution, and relative font weights. Like Shorthands,
+// var() and env() substitution, relative font weights, and writing modes. Like Shorthands,
 // Validation and MediaQueries, which hold the other value transforms, these work on
 // strings and string dictionaries, never on the DOM, so they are deterministic and
 // unit-testable in isolation.
@@ -406,4 +406,26 @@ public sealed partial class CssStyleEngine
         < 750 => 400,
         _ => 700,
     };
+
+    // ---- Writing mode ------------------------------------------------------
+
+    /// <summary>
+    /// Makes a <c>writing-mode</c> the keyword it computes to, which for a legacy one is another.
+    /// </summary>
+    /// <remarks>
+    /// The cascade has dropped every declaration of something else, so what is no writing mode here came
+    /// out of a <c>var()</c> or an <c>env()</c>. That is invalid at computed-value time, and the property
+    /// inherits as if it were not declared. No earlier declaration comes back for it.
+    /// </remarks>
+    private static void ResolveWritingMode(IDictionary<string, string> computed)
+    {
+        // `inherit` is folded later, and in the sparse-inheritance projection not at all.
+        if (!computed.TryGetValue("writing-mode", out var value) || IsKeyword(value, "inherit"))
+            return;
+
+        if (CssWritingMode.Normalize(value) is { } keyword)
+            computed["writing-mode"] = keyword;
+        else
+            computed.Remove("writing-mode");
+    }
 }

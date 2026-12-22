@@ -1476,6 +1476,19 @@ public sealed class CssStyleEngineContainerQueryTests
     [InlineData(false, "", "", "")]
     [InlineData(false, "", "writing-mode: vertical-rl;", "writing-mode: horizontal-tb;")]
     [InlineData(false, "", "writing-mode: vertical-rl;", "writing-mode: initial;")]
+    // A legacy keyword is a declaration too, and a horizontal one is not what the parent has.
+    [InlineData(true, "", "", "writing-mode: tb;")]
+    [InlineData(true, "", "", "writing-mode: tb-rl;")]
+    [InlineData(false, "", "writing-mode: vertical-rl;", "writing-mode: lr;")]
+    [InlineData(false, "", "writing-mode: vertical-rl;", "writing-mode: lr-tb;")]
+    [InlineData(false, "", "writing-mode: vertical-rl;", "writing-mode: rl;")]
+    [InlineData(false, "", "writing-mode: vertical-rl;", "writing-mode: RL-TB;")]
+    [InlineData(true, "", "writing-mode: tb-rl;", "")]
+    [InlineData(false, "writing-mode: vertical-rl;", "writing-mode: lr-tb;", "")]
+    [InlineData(false, "--mode: lr-tb;", "writing-mode: vertical-rl;", "writing-mode: var(--mode);")]
+    // What pages declare for old Internet Explorer does not count.
+    [InlineData(false, "", "", "-ms-writing-mode: tb-rl;")]
+    [InlineData(true, "", "writing-mode: vertical-rl;", "-ms-writing-mode: lr-tb;")]
     // Otherwise it is what the parent has, also where the declaration comes to that or is invalid.
     [InlineData(true, "", "writing-mode: vertical-rl;", "")]
     [InlineData(true, "", "WRITING-MODE: Vertical-RL;", "")]

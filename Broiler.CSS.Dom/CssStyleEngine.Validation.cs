@@ -19,6 +19,7 @@ public sealed partial class CssStyleEngine
     /// previously cascaded valid value wins (CSS Syntax §4 / CSS 2.1 §4.1.8). Only
     /// properties with a closed set of keyword values are validated; everything
     /// else accepts any non-empty value, and a custom property an empty one too.
+    /// Nothing is valid for <c>-ms-</c>, <c>-moz-</c> and <c>-o-writing-mode</c>.
     /// The supplied value must already have its <c>!important</c> flag stripped (the
     /// engine tracks importance separately).
     /// </summary>
@@ -31,6 +32,16 @@ public sealed partial class CssStyleEngine
     {
         if (string.IsNullOrWhiteSpace(value))
             return value is not null && IsCustomProperty(property);
+
+        // Chromium ignores these names, whatever they are given. Here they would count for writing-mode, as
+        // the cascade and its consumers file each prefixed name under the plain one: pages carry
+        // `-ms-writing-mode: tb-rl` for old Internet Explorer next to the standard property. Every
+        // declaration is asked, and few start like that.
+        if (property.StartsWith('-') && (IsKeyword(property, "-ms-writing-mode") ||
+            IsKeyword(property, "-moz-writing-mode") || IsKeyword(property, "-o-writing-mode")))
+        {
+            return false;
+        }
 
         var v = value.Trim().ToLowerInvariant();
 
@@ -178,6 +189,13 @@ public sealed partial class CssStyleEngine
 
             case "box-sizing":
                 return v is "content-box" or "border-box";
+
+            case "writing-mode":
+                return CssWritingMode.Normalize(v) is not null;
+
+            case "-webkit-writing-mode":
+                // By this name Chromium takes neither the legacy keywords nor the sideways ones.
+                return v is "horizontal-tb" or "vertical-rl" or "vertical-lr";
 
             case "cursor":
                 return v is "auto" or "default" or "none" or "context-menu"

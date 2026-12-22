@@ -493,7 +493,7 @@ public sealed partial class CssStyleEngine
         if (CssWritingMode.IsVertical(value))
             return ContainerAxes.Height;
 
-        return IsKeyword(value, "horizontal-tb") || IsKeyword(value, "initial")
+        return CssWritingMode.Normalize(value) == "horizontal-tb" || IsKeyword(value, "initial")
             ? ContainerAxes.Width
             : ContainerAxes.None;
     }

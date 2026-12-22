@@ -23,7 +23,9 @@ public static class CssDeclarationValidator
     /// property an empty one too. CSS-wide keywords
     /// (<c>inherit</c>/<c>initial</c>/<c>unset</c>/<c>revert</c>) and deferred
     /// substitutions (<c>var()</c>/<c>env()</c>) are always accepted and resolved
-    /// later.
+    /// later. The exceptions are <c>-ms-</c>, <c>-moz-</c> and <c>-o-writing-mode</c>,
+    /// which Chromium ignores: no value is accepted for them, so that none is filed
+    /// under <c>writing-mode</c> (<see cref="CssPropertyNames.StripVendorPrefix"/>).
     /// </summary>
     /// <param name="property">The CSS property name (case-insensitive).</param>
     /// <param name="value">

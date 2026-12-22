@@ -181,6 +181,27 @@ public sealed class CssDeclarationValidatorTests
     [InlineData("container-type", "normal scroll-state", false)]
     [InlineData("container-type", "size, scroll-state", false)]
     [InlineData("container-type", "size inherit", false)]
+    // writing-mode has the legacy keywords of SVG 1.1 too, and -webkit-writing-mode neither those nor the
+    // sideways ones. Chromium ignores the other prefixes, so nothing is valid for them.
+    [InlineData("writing-mode", "sideways-lr", true)]
+    [InlineData("writing-mode", "TB-RL", true)]
+    [InlineData("writing-mode", "lr", true)]
+    [InlineData("writing-mode", "revert-layer", true)]
+    [InlineData("writing-mode", "var(--mode)", true)]
+    [InlineData("writing-mode", "bogus", false)]
+    [InlineData("writing-mode", "tb-lr", false)]
+    [InlineData("writing-mode", "vertical-rl vertical-lr", false)]
+    [InlineData("-webkit-writing-mode", "vertical-lr", true)]
+    [InlineData("-webkit-writing-mode", "inherit", true)]
+    [InlineData("-webkit-writing-mode", "sideways-lr", false)]
+    [InlineData("-webkit-writing-mode", "tb-rl", false)]
+    [InlineData("-ms-writing-mode", "tb-rl", false)]
+    [InlineData("-MS-WRITING-MODE", "vertical-rl", false)]
+    [InlineData("-ms-writing-mode", "inherit", false)]
+    [InlineData("-ms-writing-mode", "var(--mode)", false)]
+    [InlineData("-moz-writing-mode", "vertical-rl", false)]
+    [InlineData("-o-writing-mode", "vertical-rl", false)]
+    [InlineData("--ms-writing-mode", "tb-rl", true)]                      // a custom property like any other
     public void IsAcceptableDeclarationValue_Matches_The_Cascade_Table(
         string property, string value, bool expected)
     {
