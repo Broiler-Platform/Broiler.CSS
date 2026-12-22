@@ -3692,6 +3692,36 @@ public sealed class CssStyleEngineTests
         Assert.Equal("justify", engine.GetComputedStyle(child).GetPropertyValue("text-align-last"));
     }
 
+    // A style inherits from that of the parent, which inherits from that of its own, up to the root. If the innermost
+    // element is asked for first, every level takes some of the stack, and an overflow would end the process.
+    [Fact]
+    public void A_Deeply_Nested_Element_Is_Styled_On_A_Small_Stack()
+    {
+        const int Depth = 1_500;
+        var (_, _, body) = NewDocument();
+        var innermost = body;
+        for (var level = 0; level < Depth; level++)
+        {
+            var child = body.OwnerDocument.CreateElement("div");
+            innermost.AppendChild(child);
+            innermost = child;
+        }
+
+        var engine = EngineWith("body { color: red; }");
+        string[] colors = [];
+        var thread = new Thread(
+            () => colors =
+            [
+                engine.GetComputedStyle(innermost).GetPropertyValue("color"),
+                engine.GetSparseComputedStyle(innermost, sparseInheritance: true)["color"],
+            ],
+            maxStackSize: 1024 * 1024);
+        thread.Start();
+        thread.Join();
+
+        Assert.Equal(["red", "red"], colors);
+    }
+
     // ---- GetSparseComputedStyle: computed pipeline without initial-value backfill ----
 
     [Fact]
