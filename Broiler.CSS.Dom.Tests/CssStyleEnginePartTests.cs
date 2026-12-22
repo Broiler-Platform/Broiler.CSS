@@ -68,12 +68,15 @@ public sealed class CssStyleEnginePartTests
     private string Reached(string selector, DomNode tree, string? pseudoElement = null) =>
         ReachedBy(selector + " { outline-color: green }", tree, pseudoElement);
 
-    private string ReachedBy(string css, DomNode tree, string? pseudoElement = null)
+    private string ReachedBy(string css, DomNode tree, string? pseudoElement = null, DomElement? owner = null)
     {
         var answers = new[] { true, false }.Select(useRuleIndex =>
         {
             var engine = new CssStyleEngine { UseRuleIndex = useRuleIndex };
-            engine.AddStyleSheet(Parse(css), tree);
+            if (owner is null)
+                engine.AddStyleSheet(Parse(css), tree);
+            else
+                engine.AddStyleSheet(Parse(css), owner, tree);
             return string.Join(' ', _elements
                 .Where(element => engine.GetCascadedStyle(element, pseudoElement).ContainsKey("outline-color"))
                 .Select(element => element.Id));
@@ -290,6 +293,21 @@ public sealed class CssStyleEnginePartTests
     [InlineData("(:host) to (x-i)", "x-i::part(q)", "")]
     public void And_Of_Those_In_A_Component(string scope, string selector, string reached) =>
         Assert.Equal(reached, ReachedBy($"@scope {scope} {{ {selector} {{ outline-color: green }} }}", _tree));
+
+    /// <summary>Without a <c>&lt;scope-start&gt;</c> it is in that of a <c>&lt;style&gt;</c> with its host in the parent.</summary>
+    [Theory]
+    [InlineData("h1", "::part(a)", "")]
+    [InlineData("h1", ":scope::part(a)", "b i")]
+    [InlineData("n", ":scope::part(q)", "q")]
+    [InlineData("h2", ":scope::part(a)", "b2")]
+    [InlineData("p", "::part(a)", "")]
+    public void And_Of_The_Style_That_Is_Around_It(string parent, string selector, string reached)
+    {
+        var style = Add(this[parent], "style");
+
+        Assert.Equal(reached, ReachedBy($"@scope {{ {selector} {{ outline-color: green }} }}", style.GetRootNode(), owner: style));
+        Assert.Equal("b i b2", ReachedBy("@scope { ::part(a) { outline-color: green } }", _document, owner: Add(this["p"].ParentElement!, "style")));
+    }
 
     [Theory]
     [InlineData("@scope (body) { x-h::part(a) { color: near } } @scope (html) { x-h::part(a) { color: far } }", "near")]

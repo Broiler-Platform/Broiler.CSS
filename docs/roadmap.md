@@ -64,19 +64,16 @@ Exit gate:
 ### The root of an `@scope` without a `<scope-start>`
 
 The scoping root of `@scope { … }` and `@scope to (…) { … }` is the parent element of the `<style>` or
-`<link>` that the sheet comes from (CSS Cascade 6, Identifying Scoping Roots and Limits).
-`CssStyleEngine.AddStyleSheet` is not told that element, so `Broiler.CSS.Dom/CssCascadeScope.cs` lets the
-rules of such an `@scope` in a page apply to nothing, and takes the host for the root in every sheet of a
-shadow tree. Take the element with the sheet, in `CssStyleScopeBuilder.StyleSource` as well, and have
-Broiler.HTML pass it.
+`<link>` that the sheet comes from (CSS Cascade 6, Identifying Scoping Roots and Limits). The engine takes that
+element, with `CssStyleEngine.AddStyleSheet(sheet, owner, tree)` or as the `Owner` of a
+`CssStyleScopeBuilder.StyleSource`. Broiler.HTML and Broiler.HtmlBridge do not pass it yet, and there the rules
+of such an `@scope` in a page apply to nothing. The bridge has the element where it lists the sheets.
+Broiler.HTML joins the sheets of a page into one before it registers them, and has to stop doing so.
 
 Exit gate:
 
-- `<div><style>@scope { p { color: red } }</style><p>…</p></div>` styles the paragraphs in that `div` and no
-  others, and `:scope` in the rule is the `div`.
-- A `<style>` in an element of a shadow tree does so for that element. One at the top of the tree still has the
-  host for its root.
-- An `@scope` without a `<scope-start>` in another one still has its root in a scope of that one.
+- In a page that either of them styles, `<div><style>@scope { p { color: red } }</style><p>…</p></div>` styles the
+  paragraphs in that `div` and no others.
 
 ### Preview review
 

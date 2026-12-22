@@ -164,7 +164,7 @@ internal sealed class CssCascadeRuleIndex
         }
         else
         {
-            foreach (var (sheet, origin, tree) in sheets)
+            foreach (var (sheet, origin, tree, _) in sheets)
             {
                 if (!layerOrders.TryGetValue((origin, tree), out var order))
                 {
@@ -240,6 +240,7 @@ internal sealed class CssCascadeRuleIndex
             IReadOnlyList<CssRule> rules,
             CssOrigin origin,
             DomNode? tree,
+            DomElement? owner,
             List<CssAtRule>? containerConditions,
             int layerIndex,
             CssCascadeScope? scope)
@@ -261,12 +262,12 @@ internal sealed class CssCascadeRuleIndex
 
                     case CssAtRule atRule when atRule.Name.Equals("media", StringComparison.OrdinalIgnoreCase):
                         if (mediaApplies(atRule.Prelude))
-                            Walk(atRule.Rules, origin, tree, containerConditions, layerIndex, scope);
+                            Walk(atRule.Rules, origin, tree, owner, containerConditions, layerIndex, scope);
                         break;
 
                     case CssAtRule atRule when atRule.Name.Equals("supports", StringComparison.OrdinalIgnoreCase):
                         if (supportsApplies(atRule.Prelude))
-                            Walk(atRule.Rules, origin, tree, containerConditions, layerIndex, scope);
+                            Walk(atRule.Rules, origin, tree, owner, containerConditions, layerIndex, scope);
                         break;
 
                     case CssAtRule atRule when atRule.Name.Equals("container", StringComparison.OrdinalIgnoreCase):
@@ -275,14 +276,14 @@ internal sealed class CssCascadeRuleIndex
                         var nested = containerConditions is null
                             ? [atRule]
                             : new List<CssAtRule>(containerConditions) { atRule };
-                        Walk(atRule.Rules, origin, tree, nested, layerIndex, scope);
+                        Walk(atRule.Rules, origin, tree, owner, nested, layerIndex, scope);
                         break;
                     }
 
                     case CssAtRule atRule when atRule.Name.Equals("scope", StringComparison.OrdinalIgnoreCase):
                         // Element-dependent too, but for one that applies to no element.
-                        if (CssCascadeScope.Create(atRule, scope, tree) is { } innerScope)
-                            Walk(atRule.Rules, origin, tree, containerConditions, layerIndex, innerScope);
+                        if (CssCascadeScope.Create(atRule, scope, tree, owner) is { } innerScope)
+                            Walk(atRule.Rules, origin, tree, owner, containerConditions, layerIndex, innerScope);
                         break;
 
                     case CssAtRule atRule when atRule.Name.Equals("layer", StringComparison.OrdinalIgnoreCase):
@@ -295,15 +296,15 @@ internal sealed class CssCascadeRuleIndex
                             // A block without an index applies to nothing. Its name is invalid, or the
                             // prelude of a group around it.
                             if (nestedLayerIndex >= 0)
-                                Walk(atRule.Rules, origin, tree, containerConditions, nestedLayerIndex, scope);
+                                Walk(atRule.Rules, origin, tree, owner, containerConditions, nestedLayerIndex, scope);
                         }
                         break;
                 }
             }
         }
 
-        foreach (var (sheet, origin, tree) in sheets)
-            Walk(sheet.Rules, origin, tree, containerConditions: null, CssCascadeLayerOrder.UnlayeredIndex, scope: null);
+        foreach (var (sheet, origin, tree, owner) in sheets)
+            Walk(sheet.Rules, origin, tree, owner, containerConditions: null, CssCascadeLayerOrder.UnlayeredIndex, scope: null);
 
         return new CssCascadeRuleIndex([.. entries], byId, byClass, byType, universal, layerOrders);
     }
