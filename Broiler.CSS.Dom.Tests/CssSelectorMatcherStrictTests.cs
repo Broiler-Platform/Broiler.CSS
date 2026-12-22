@@ -43,7 +43,7 @@ public sealed class CssSelectorMatcherStrictTests
     [InlineData(":indeterminate")]
     [InlineData(":defined")]
     [InlineData(":host")]
-    [InlineData(":-webkit-autofill")]
+    [InlineData(":-webkit-full-screen")]
     [InlineData("div:-webkit-whatever")]
     [InlineData(":not(:read-only)")]
     [InlineData(":is(span, :read-only)")]
@@ -62,7 +62,7 @@ public sealed class CssSelectorMatcherStrictTests
     [Theory]
     [InlineData(":read-only")]
     [InlineData(":host")]
-    [InlineData(":-webkit-autofill")]
+    [InlineData(":-webkit-full-screen")]
     public void The_Lenient_Default_Still_Matches_Everything(string selector)
     {
         var (matcher, div, _) = CreateTree();
@@ -98,6 +98,11 @@ public sealed class CssSelectorMatcherStrictTests
     [InlineData("div:first-child", true)]
     [InlineData("div:hover", false)]
     [InlineData("div:visited", false)]
+    [InlineData("div:autofill", false)]
+    [InlineData("div:not(:autofill)", true)]
+    [InlineData("div:-webkit-autofill", false)]
+    [InlineData("div:-WebKit-Autofill", false)]
+    [InlineData("div:not(:-webkit-autofill)", true)]
     public void A_Modeled_Selector_Has_A_Strict_Answer(string selector, bool expected)
     {
         var (matcher, div, _) = CreateTree();
@@ -229,7 +234,7 @@ public sealed class CssSelectorMatcherStrictTests
     [InlineData("div:read-only")]
     [InlineData(":read-only#featured")]
     [InlineData(".item:read-only")]
-    [InlineData("[data-state]:-webkit-autofill")]
+    [InlineData("[data-state]:-webkit-full-screen")]
     [InlineData(":is(div:read-only, p:read-only)")]
     public void A_Compound_That_Fails_Without_Its_Pseudo_Class_Has_A_Strict_Answer(string selector)
     {

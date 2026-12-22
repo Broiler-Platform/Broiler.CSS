@@ -31,7 +31,7 @@ public sealed class CssSelectorGapTests
     public void A_Modeled_Selector_Has_No_Gaps(string selector) => Assert.Empty(Gaps(selector));
 
     [Theory]
-    [InlineData("input:-webkit-autofill", "Guessed :-webkit-autofill")]
+    [InlineData("video:-webkit-full-screen", "Guessed :-webkit-full-screen")]
     [InlineData("input:read-only", "Guessed :read-only")]
     [InlineData(":host(.dark) p", "Guessed :host(.dark)")]
     [InlineData(":host(::before)", "Invalid :host(::before)")]
@@ -51,6 +51,8 @@ public sealed class CssSelectorGapTests
     [InlineData("a:visited", "Interactive :visited")]
     [InlineData("section:target", "Interactive :target")]
     [InlineData("input:user-invalid", "Interactive :user-invalid")]
+    [InlineData("input:autofill", "Interactive :autofill")]
+    [InlineData("input:-webkit-autofill ~ label", "Interactive :-webkit-autofill")]
     [InlineData("section:target-within", "NotModeled :target-within")]
     [InlineData("a:not(:active-view-transition)", "NotModeled :active-view-transition")]
     [InlineData("input::placeholder", "UnstyledPseudoElement ::placeholder")]
@@ -96,8 +98,8 @@ public sealed class CssSelectorGapTests
     public void Every_Selector_Of_A_List_Is_Reported()
     {
         Assert.Equal(
-            ["Invalid :-moz-focusring", "Guessed :-webkit-autofill"],
-            Gaps("button:-moz-focusring,\n[type=\"button\"]:-webkit-autofill"));
+            ["Invalid :-moz-focusring", "Guessed :read-only"],
+            Gaps("button:-moz-focusring,\n[type=\"button\"]:read-only"));
     }
 
     [Theory]
@@ -123,7 +125,7 @@ public sealed class CssSelectorGapTests
         var matcher = new CssSelectorMatcher();
 
         var names = CssSelectorMatcher.RecognizedPseudoClassNames
-            .Concat(["-webkit-any", "matches", "any", "-moz-any", "-moz-focusring", "-ms-input-placeholder", "-webkit-autofill", "bogus"])
+            .Concat(["-webkit-any", "matches", "any", "-moz-any", "-moz-focusring", "-ms-input-placeholder", "-webkit-full-screen", "bogus"])
             .Distinct()
             .ToArray();
         Assert.Contains("read-only", names);
