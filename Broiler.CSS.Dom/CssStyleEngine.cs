@@ -286,7 +286,7 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
     /// <summary>
     /// Returns the full computed-style pipeline for <paramref name="element"/> —
     /// cascade winners (stylesheets + inline), custom-property/<c>var()</c> resolution,
-    /// CSS-wide keyword handling, shorthand expansion, <c>attr()</c> length substitution,
+    /// shorthand expansion, CSS-wide keyword handling, <c>attr()</c> length substitution,
     /// relative font-weight resolution, inheritance backfill, form-control size synthesis
     /// and logical-size aliases — but <em>without</em> the initial-value backfill that
     /// <see cref="GetComputedStyle"/> applies. An undeclared, non-inherited property is
@@ -365,7 +365,7 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
     /// Returns the cascade-resolved values for <paramref name="element"/> intended for
     /// the HTML renderer's box projection: cascade winners from all registered
     /// stylesheets (origin/importance/specificity/source order), with custom-property
-    /// and <c>var()</c> resolution, CSS-wide keyword handling, shorthand expansion,
+    /// and <c>var()</c> resolution, shorthand expansion, CSS-wide keyword handling,
     /// <c>attr()</c> length substitution, and relative font-weight resolution — but
     /// <em>without</em> inheritance backfill, initial-value backfill, or the
     /// form-control/logical-size synthesis that <see cref="GetComputedStyle"/> performs.
@@ -533,11 +533,13 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
         // 2. Custom properties: inheritance, registered defaults, var().
         var computed = CreateStyleMap(element, pseudoElement, includeInlineStyle);
 
-        // 3. CSS-wide keywords (initial/unset/revert resolved; inherit preserved here).
-        ResolveCssWideKeywordProperties(computed, parentProps);
-
-        // 4. Shorthand expansion and attr() length substitution.
+        // 3. Shorthand expansion, for what a var() hid from the cascade. It fills in every longhand that is
+        // missing, so it comes before step 4, which removes those that a keyword resets to nothing.
         ExpandCssShorthands(computed, cascaded: true);
+
+        // 4. CSS-wide keywords (initial/unset/revert resolved; inherit preserved here), and attr() length
+        // substitution.
+        ResolveCssWideKeywordProperties(computed, parentProps);
         ResolveLengthAttrFunctions(computed, element, _attributesReadByAttr);
 
         // 5. Relative font-weight keywords need the inherited numeric weight.
@@ -812,11 +814,12 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
         var computed = CreateStyleMap(element, pseudoElement, includeInlineStyle: true,
             room: backfillInitials ? CssInitialValues.Count : CssInheritedProperties.Count);
 
-        // 4. CSS-wide keywords (initial / unset / revert; inherit preserved).
-        ResolveCssWideKeywordProperties(computed, parentStyle);
-
-        // 5. Shorthand expansion and attr() length substitution.
+        // 4. Shorthand expansion, before the CSS-wide keywords for the reason in ComputeCascadedStyle.
         ExpandCssShorthands(computed, cascaded: true);
+
+        // 5. CSS-wide keywords (initial / unset / revert; inherit preserved), and attr() length
+        // substitution.
+        ResolveCssWideKeywordProperties(computed, parentStyle);
         ResolveLengthAttrFunctions(computed, element, _attributesReadByAttr);
 
         // 6. Relative font-weight keywords need the inherited numeric weight.
@@ -1042,7 +1045,10 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
             {
                 current = current.NextTier;
             }
-            map[prop] = current.Value;
+
+            // A pending longhand is left out. ExpandCssShorthands fills it in from the substituted shorthand.
+            if (current.Value != PendingSubstitutionMarker)
+                map[prop] = current.Value;
         }
 
         return map;
@@ -1431,9 +1437,15 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
     private static readonly ConcurrentDictionary<(string Property, string Value), KeyValuePair<string, string>[]> LonghandCache = new();
     private const int LonghandCacheLimit = 8192;
 
+    // What the cascade has for a longhand whose part of the shorthand shows only when the var() or env()
+    // in that is substituted: the pending-substitution value of CSS Variables 1 §3. It competes like any
+    // other value, and no caller sees it. Its noncharacters are those of CustomPropertyInvalidMarker.
+    private const string PendingSubstitutionMarker = "\uFFFF\uFFFEcss-pending-substitution\uFFFE\uFFFF";
+
     /// <summary>
     /// The longhands a declaration of <paramref name="property"/> sets, each with its part of
-    /// <paramref name="value"/>, or none when it is not a modelled shorthand.
+    /// <paramref name="value"/>, or none when it is not a modelled shorthand. The part is
+    /// <see cref="PendingSubstitutionMarker"/> where it does not show yet.
     /// </summary>
     private static KeyValuePair<string, string>[] ShorthandLonghands(string property, string value)
     {
@@ -1449,6 +1461,15 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
             [property] = Calculate(property, value),
         };
         ExpandCssShorthands(expanded);
+
+        // `outline: var(--o)` expands to a colour alone and `font: var(--f)` to nothing, but each sets all
+        // its longhands and has to compete for them. A CSS-wide keyword goes to each longhand, so that
+        // expanding one tells which they are.
+        if (ContainsSubstitutionFunction(value))
+        {
+            foreach (var (name, _) in ShorthandLonghands(property, "initial"))
+                expanded.TryAdd(name, PendingSubstitutionMarker);
+        }
 
         var longhands = expanded.Count == 1
             ? [] // not a modelled shorthand — nothing expanded

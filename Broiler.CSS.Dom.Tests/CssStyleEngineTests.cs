@@ -809,6 +809,107 @@ public sealed class CssStyleEngineTests
         Assert.Equal("scroll, fixed", style.GetPropertyValue("background-attachment"));
     }
 
+    // A longhand that a CSS-wide keyword resets, and that has no initial value in CssComputedDefaults, is
+    // not there, like one that is not declared. It got the value of the shorthand before it back.
+    [Theory]
+    [InlineData("outline: 1px solid red", "outline-width")]
+    [InlineData("outline: 1px solid red", "outline-style")]
+    [InlineData("outline: 1px solid red", "outline-color")]
+    [InlineData("background: url(a.png) fixed", "background-attachment")]
+    [InlineData("background: red left / cover", "background-size")]
+    [InlineData("background: red content-box", "background-origin")]
+    [InlineData("background: red content-box", "background-clip")]
+    // The cascade does not see these parts of a var() or an env().
+    [InlineData("--o: 1px solid red; outline: var(--o)", "outline-width")]
+    [InlineData("outline: env(none, 1px solid red)", "outline-style")]
+    public void A_Longhand_That_A_Keyword_Resets_Does_Not_Get_The_Shorthands_Value(string shorthand, string longhand)
+    {
+        foreach (var keyword in new[] { "initial", "UNSET", "revert", "revert-layer", "var(--none, initial)" })
+        {
+            foreach (var (style, reset) in StylesWith(shorthand).Zip(StylesWith($"{shorthand}; {longhand}: {keyword}")))
+            {
+                // That is all the keyword changes.
+                Assert.True(style.Remove(longhand));
+                Assert.Equal(style, reset);
+            }
+        }
+
+        static Dictionary<string, string>[] StylesWith(string inlineStyle)
+        {
+            var (_, _, body) = NewDocument();
+            var div = body.OwnerDocument.CreateElement("div");
+            div.SetAttribute("style", inlineStyle);
+            body.AppendChild(div);
+
+            var engine = EngineWith("");
+            return
+            [
+                new(engine.GetComputedStyle(div).Properties),
+                new(engine.GetSparseComputedStyle(div)),
+                new(engine.GetCascadedStyle(div, includeInlineStyle: true)),
+            ];
+        }
+    }
+
+    // A shorthand sets all its longhands, also where a var() hides what to until it is substituted: the
+    // cascade sees a color in `outline: var(--o)`, and nothing in `font: var(--f)`. A longhand declared with
+    // less weight came through. The values are Chromium's, but for "", an outline-width that is reset, which
+    // is 3px there.
+    [Theory]
+    [InlineData("#t { outline: var(--o) }", "outline-width", "1px")]
+    [InlineData("#t { outline: var(--o) }", "outline-style", "solid")]
+    [InlineData("#t { font: var(--f) }", "font-size", "20px")]
+    [InlineData("#t { font: var(--f) }", "font-style", "italic")]
+    // Less weight, by order, specificity, layer and importance.
+    [InlineData("#t { outline-width: initial; outline: var(--o) }", "outline-width", "1px")]
+    [InlineData("#t { outline-width: 5px; outline: var(--o) }", "outline-width", "1px")]
+    [InlineData("#t { outline: 5px dotted blue; outline: var(--o) }", "outline-style", "solid")]
+    [InlineData("#t { font-size: initial; font: var(--f) }", "font-size", "20px")]
+    [InlineData("#t { font: 9px serif; font: var(--f) }", "font-size", "20px")]
+    [InlineData("#t { outline: var(--o) } .c { outline-width: unset }", "outline-width", "1px")]
+    [InlineData("#t { font: var(--f) } .c { font-size: 9px }", "font-size", "20px")]
+    [InlineData("@layer { #t { outline-width: revert } } .c { outline: var(--o) }", "outline-width", "1px")]
+    [InlineData("#t { font-size: 9px } .c { font: var(--f) !important }", "font-size", "20px")]
+    // More weight.
+    [InlineData("#t { outline: var(--o); outline-width: 5px }", "outline-width", "5px")]
+    [InlineData("#t { font: var(--f); font-size: initial }", "font-size", "16px")]
+    [InlineData("#t { outline-width: unset } .c { outline: var(--o) }", "outline-width", "")]
+    [InlineData("#t { font-size: 9px } .c { font: var(--f) }", "font-size", "9px")]
+    [InlineData("@layer { #t { outline: var(--o) } } .c { outline-width: initial }", "outline-width", "")]
+    [InlineData("#t { outline: var(--o) } .c { outline-width: revert !important }", "outline-width", "")]
+    // `revert-layer` goes back to the shorthand in the layer below.
+    [InlineData("@layer { #t { outline: var(--o) } } .c { outline-width: revert-layer }", "outline-width", "1px")]
+    [InlineData("@layer { #t { font: var(--f) } } .c { font-size: revert-layer }", "font-size", "20px")]
+    // A keyword goes to every longhand, and a shorthand without a valid value unsets them.
+    [InlineData("#t { font: var(--f); font: var(--none, initial) }", "font-size", "16px")]
+    [InlineData("#t { font-size: 9px; font: var(--none, inherit) }", "font-size", "30px")]
+    [InlineData("#t { font-size: 9px; font: var(--none) }", "font-size", "30px")]
+    [InlineData("#t { outline-width: 5px; outline: var(--none) }", "outline-width", "")]
+    // Two shorthands compete for a longhand with the parts of them that the cascade does see.
+    [InlineData("#t { border: 1px solid var(--none, red); border-top: 2px dotted var(--none, red) }", "border-top-width", "2px")]
+    [InlineData("#t { border-top: 2px dotted var(--none, red); border: 1px solid var(--none, red) }", "border-top-width", "1px")]
+    public void A_Shorthand_With_A_Var_Competes_For_All_Its_Longhands(string css, string property, string expected)
+    {
+        var (_, _, body) = NewDocument();
+        body.SetAttribute("style", "font-size: 30px; --o: 1px solid red; --f: italic 20px serif");
+        var div = body.OwnerDocument.CreateElement("div");
+        div.Id = "t";
+        div.ClassName = "c";
+        body.AppendChild(div);
+
+        Assert.Equal(expected, EngineWith(css).GetComputedStyle(div).GetPropertyValue(property));
+    }
+
+    // Until then such a longhand has no declared value, and in particular not that of another declaration.
+    [Fact]
+    public void A_Longhand_That_Waits_For_A_Var_Has_No_Declared_Value()
+    {
+        var (_, _, body) = NewDocument();
+        var engine = EngineWith("body { font-size: 9px; font: var(--f); }");
+
+        Assert.Equal(["font"], engine.GetCascadedDeclaredValues(body).Keys);
+    }
+
     [Fact]
     public void Custom_Property_Is_Inherited_And_Var_Is_Resolved()
     {

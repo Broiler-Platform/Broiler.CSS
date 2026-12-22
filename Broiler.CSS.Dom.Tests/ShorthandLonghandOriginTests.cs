@@ -69,4 +69,23 @@ public sealed class ShorthandLonghandOriginTests
 
         Assert.Equal("lime", engine.GetCascadedStyle(target)["background-color"]);
     }
+
+    [Fact]
+    public void Author_Font_Shorthand_With_A_Var_Beats_UA_Font_Longhands()
+    {
+        // The cascade cannot take `font: var(--f)` apart, which let the size and the weight that
+        // the user agent gives a heading come through it.
+        var target = NewTarget();
+        var engine = new CssStyleEngine();
+        engine.AddStyleSheet(
+            new CssParser().ParseStyleSheet("dialog { font-size: 2em; font-weight: bold }"),
+            CssOrigin.UserAgent);
+        engine.AddStyleSheet(
+            new CssParser().ParseStyleSheet("#target { --f: 12px serif; font: var(--f) }"),
+            CssOrigin.Author);
+
+        var style = engine.GetCascadedStyle(target);
+        Assert.Equal("12px", style["font-size"]);
+        Assert.Equal("400", style["font-weight"]);
+    }
 }
