@@ -482,7 +482,7 @@ public sealed partial class CssStyleEngine
             var sizeParts = new List<string>();
             bool inSizeSection = false;
 
-            foreach (var token in SplitCssValues(layers[layerIndex]))
+            foreach (var token in SplitCssValues(layers[layerIndex], slash: true))
             {
                 var lower = token.ToLowerInvariant();
 
@@ -661,7 +661,11 @@ public sealed partial class CssStyleEngine
         return parts;
     }
 
-    private static string[] SplitCssValues(string value)
+    /// <summary>
+    /// Splits <paramref name="value"/> at the white space outside parentheses. With <paramref name="slash"/>,
+    /// a slash there is a part too, with white space around it or not: <c>center/cover</c> is three.
+    /// </summary>
+    private static string[] SplitCssValues(string value, bool slash = false)
     {
         var parts = new List<string>();
         var sb = new StringBuilder();
@@ -671,7 +675,13 @@ public sealed partial class CssStyleEngine
             if (c == '(') depth++;
             else if (c == ')' && depth > 0) depth--;
 
-            if (char.IsWhiteSpace(c) && depth == 0 && sb.Length > 0)
+            if (slash && c == '/' && depth == 0)
+            {
+                if (sb.Length > 0) parts.Add(sb.ToString());
+                sb.Clear();
+                parts.Add("/");
+            }
+            else if (char.IsWhiteSpace(c) && depth == 0 && sb.Length > 0)
             {
                 parts.Add(sb.ToString());
                 sb.Clear();
