@@ -82,8 +82,11 @@ public static class RendererStyleQueries
                 builder.Append('�');
             else
                 builder.Append(char.ConvertFromUtf32(codePoint));
-            if (index < value.Length && char.IsWhiteSpace(value[index]))
-                index++;
+
+            // One white space character ends the digits, and CRLF is one. A no-break space is none in CSS: it
+            // is the next character of the name.
+            if (index < value.Length && CssSyntax.IsWhitespace(value[index]))
+                index += value[index] == '\r' && index + 1 < value.Length && value[index + 1] == '\n' ? 2 : 1;
         }
 
         return builder.ToString();

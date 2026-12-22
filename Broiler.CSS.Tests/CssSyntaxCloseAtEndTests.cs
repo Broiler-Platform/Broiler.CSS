@@ -15,6 +15,8 @@ public sealed class CssSyntaxCloseAtEndTests
     [InlineData("'a \" b ", "'a \" b '")] // White space is part of a string,
     [InlineData("f(a \n", "f(a)")]         // and of nothing else.
     [InlineData("f(a\\ ", "f(a\\ )")]      // Unless it is escaped.
+    [InlineData("f(a\u00A0", "f(a\u00A0)")] // A no-break space is none.
+    [InlineData("\"a\\\r\nb", "\"a\\\r\nb\"")]
     [InlineData("url(\"a.png", "url(\"a.png\")")]
     [InlineData("url( \"a.png", "url( \"a.png\")")]
     [InlineData("url(a.png", "url(a.png)")]
@@ -22,6 +24,7 @@ public sealed class CssSyntaxCloseAtEndTests
     [InlineData("URL( a[b ", "URL( a[b)")]
     [InlineData("f(url(a[{\\ \\\"/*b", "f(url(a[{\\ \\\"/*b))")] // One token, whatever it has in it.
     [InlineData("my-url(a[b", "my-url(a[b])")]
+    [InlineData("\\:url(a[b", "\\:url(a[b])")]
     [InlineData("f(a /* b", "f(a)")]
     [InlineData("f(a /* b */", "f(a)")]
     [InlineData("a /* b", "a")]

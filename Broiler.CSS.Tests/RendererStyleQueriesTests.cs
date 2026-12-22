@@ -10,6 +10,8 @@ public sealed class RendererStyleQueriesTests
     /// </summary>
     [Theory]
     [InlineData(@"\41 BC", "ABC")]
+    [InlineData("\\41\r\nBC", "ABC")]
+    [InlineData("\\41\u00A0BC", "A\u00A0BC")]
     [InlineData(@"\1F600", "\U0001F600")]
     [InlineData(@"a\-b", "a-b")]
     [InlineData(@"\D800", "�")]

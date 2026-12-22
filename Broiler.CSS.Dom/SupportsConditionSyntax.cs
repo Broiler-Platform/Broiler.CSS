@@ -278,8 +278,8 @@ internal static class SupportsConditionSyntax
         // '(' of a function token). On success, sets innerStart/innerEnd to the
         // span between the outermost '(' and its matching ')', advances past the
         // ')', and returns true. Returns false on any unmatched )/]/} or if the
-        // input ends before the opening '(' is closed. String literals are skipped
-        // so brackets inside them do not affect nesting.
+        // input ends before the opening '(' is closed. String literals and escapes
+        // are skipped so brackets inside them do not affect nesting.
         private bool ConsumeBalancedGroup(out int innerStart, out int innerEnd)
         {
             innerStart = _i + 1; // just past the opening '('
@@ -292,6 +292,14 @@ internal static class SupportsConditionSyntax
             while (_i < _s.Length)
             {
                 char c = _s[_i];
+
+                // An escaped character is part of a name: the `[` of `selector(.a\[)`
+                // opens nothing, and the quote of `selector(.a\"b)` starts no string.
+                if (c == '\\')
+                {
+                    _i += 2;
+                    continue;
+                }
 
                 if (c is '"' or '\'')
                 {

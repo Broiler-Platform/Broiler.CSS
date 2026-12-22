@@ -138,6 +138,7 @@ public sealed class CssStyleEngineCalculationTests
     [InlineData("opacity", "opacity: var(--half); --half: calc(1 / 2", "0.5")]
     [InlineData("width", "width: calc(var(--wide) + 1%); --wide: calc(100% - 20px", "calc(calc(100% - 20px + 1%))")]
     [InlineData("font-family", "font-family: var(--brand), serif; --brand: \"Foo", "\"Foo, serif\"")]
+    [InlineData("border-top-color", "border: 1px solid var(--brand); --brand: rgb(1, 2, 3", "rgb(1, 2, 3)")]
     [InlineData("opacity", "opacity: var(--half) } @property --half { inherits: false; initial-value: calc(1 / 2", "0.5")]
     [InlineData("--half", "opacity: var(--half); --half: calc(1 / 2", "calc(1 / 2")]
     [InlineData("--copy", "--copy: var(--half); --half: calc(1 / 2", "calc(1 / 2")]

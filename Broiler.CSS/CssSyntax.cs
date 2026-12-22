@@ -162,7 +162,7 @@ public static class CssSyntax
                 case '}': braces--; break;
                 case '[': brackets++; break;
                 case ']': brackets--; break;
-                case '(': parentheses++; break;
+                case '(': parentheses++; index = SkipUrlWithCommentMark(text, index); break;
                 case ')': parentheses--; break;
             }
 
@@ -222,6 +222,8 @@ public static class CssSyntax
                 index = commentEnd + 1;
                 continue;
             }
+            if (character == '(')
+                index = SkipUrlWithCommentMark(text, index);
 
             if (character == open)
                 depth++;
@@ -253,7 +255,8 @@ public static class CssSyntax
             var isOpen = closers.TryPeek(out var closer);
             if (character == '\\')
             {
-                index++;
+                // A carriage return and a line feed are one newline.
+                index += text.AsSpan(index + 1).StartsWith("\r\n") ? 2 : 1;
             }
             else if (isOpen && character == closer)
             {
@@ -265,7 +268,7 @@ public static class CssSyntax
                 if (character is '\n' or '\r' or '\f')
                     return text;
             }
-            else if (char.IsWhiteSpace(character))
+            else if (IsWhitespace(character))
             {
                 continue;
             }
@@ -286,7 +289,7 @@ public static class CssSyntax
             else if (character is '(' or '[' or '{')
             {
                 closers.Push(character switch { '(' => ')', '[' => ']', _ => '}' });
-                if (OpensUnquotedUrl(text, index))
+                if (OpensUrl(text, index) && text.AsSpan(index + 1).TrimStart(" \t\n\r\f") is not ['"' or '\'', ..])
                     url = index;
             }
             else if (character is '"' or '\'')
@@ -311,13 +314,58 @@ public static class CssSyntax
         return content + string.Concat(closers);
     }
 
-    // CSS Syntax 3 §4.3.4: `url(` without a quote behind it.
-    private static bool OpensUnquotedUrl(string text, int parenthesis) =>
-        parenthesis >= 3 &&
-        string.Compare(text, parenthesis - 3, "url", 0, 3, StringComparison.OrdinalIgnoreCase) == 0 &&
-        (parenthesis == 3 || !IsNameCharacter(text[parenthesis - 4])) &&
-        text.AsSpan(parenthesis + 1).TrimStart() is not ['"' or '\'', ..];
+    /// <summary>Whether the <c>(</c> at <paramref name="open"/> is that of a <c>url(…)</c>.</summary>
+    private static bool OpensUrl(string text, int open) =>
+        open >= 3 && string.Compare(text, open - 3, "url", 0, 3, StringComparison.OrdinalIgnoreCase) == 0 &&
+        // Not the end of a longer name: `-url(`, or `\:url(`, where a backslash makes the colon part of it.
+        (open == 3 || !(IsNameCharacter(text[open - 4]) || IsValidEscape(text, open - 5)));
 
+    /// <summary>
+    /// Lets a scanner that looks for comments step over the address of an unquoted <c>url(…)</c>: given a
+    /// <c>(</c>, answers the index of the last character of that address if there is a <c>/*</c> in it, and
+    /// <paramref name="open"/> itself in any other case.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// CSS Syntax §4.3.6: such a url is one token, so <c>url(http://x.test/a/*b.png)</c> has no comment in it.
+    /// <c>url("…")</c> is a function with a string in it, and may have comments around the string.
+    /// </para>
+    /// <para>
+    /// An address with a space, a quote or a parenthesis in it is an error, and left to the scanner. A browser
+    /// drops the declaration, but a page may have <c>url(data:image/svg+xml,&lt;svg fill='red'&gt;…)</c>, and
+    /// the scanners find the end of that by its quotes and parentheses. An address without a <c>/*</c> is left
+    /// to them as well. The name counts as it is written: <c>u\72l(…)</c> is not recognised.
+    /// </para>
+    /// </remarks>
+    internal static int SkipUrlWithCommentMark(string text, int open)
+    {
+        if (!OpensUrl(text, open))
+            return open;
+
+        var start = open + 1;
+        while (start < text.Length && IsWhitespace(text[start]))
+            start++;
+        var end = start;
+        while (end < text.Length && !IsWhitespace(text[end]) && text[end] is not ('(' or ')' or '"' or '\''))
+            end = IsValidEscape(text, end) ? ConsumeEscape(text, end) : end + 1;
+        var close = end;
+        while (close < text.Length && IsWhitespace(text[close]))
+            close++;
+
+        // A url left open ends where the text does.
+        var isUrl = close == text.Length || text[close] == ')';
+        return isUrl && text.IndexOf("/*", start, end - start, StringComparison.Ordinal) >= 0 ? end - 1 : open;
+    }
+
+    /// <summary>
+    /// Returns <paramref name="text"/> without its comments, and with nothing in their place. A comment
+    /// left open runs to the end of the text.
+    /// </summary>
+    /// <remarks>
+    /// A <c>/*</c> opens no comment in a string or in an unquoted <c>url(…)</c>. It was looked for without
+    /// regard to either, which made <c>content: "a/*b"</c> an open string and cut
+    /// <c>url(http://x.test/a/*b.png)</c> short.
+    /// </remarks>
     public static string RemoveComments(string text)
     {
         if (!text.Contains("/*", StringComparison.Ordinal))
@@ -325,20 +373,50 @@ public static class CssSyntax
 
         var builder = new StringBuilder(text.Length);
         var position = 0;
-        while (position < text.Length)
+        char quote = '\0';
+        for (var index = 0; index < text.Length; index++)
         {
-            var start = text.IndexOf("/*", position, StringComparison.Ordinal);
-            if (start < 0)
+            var character = text[index];
+            if (quote != '\0')
             {
-                builder.Append(text, position, text.Length - position);
-                break;
+                // CSS Syntax §4.3.5: a newline ends the string, but not one that belongs to an escape, and
+                // a carriage return and a line feed are one newline.
+                if (character == '\\')
+                {
+                    index = ConsumeEscape(text, index) - 1;
+                    if (text[index] == '\r' && index + 1 < text.Length && text[index + 1] == '\n')
+                        index++;
+                }
+                else if (character == quote || character is '\n' or '\r' or '\f')
+                {
+                    quote = '\0';
+                }
+                continue;
             }
-            builder.Append(text, position, start - position);
-            var end = text.IndexOf("*/", start + 2, StringComparison.Ordinal);
-            if (end < 0)
-                break;
-            position = end + 2;
+
+            if (character is '"' or '\'')
+            {
+                quote = character;
+                continue;
+            }
+            if (IsValidEscape(text, index))
+            {
+                index++;
+                continue;
+            }
+            if (character == '(')
+            {
+                index = SkipUrlWithCommentMark(text, index);
+                continue;
+            }
+            if (character == '/' && index + 1 < text.Length && text[index + 1] == '*')
+            {
+                builder.Append(text, position, index - position);
+                var close = text.IndexOf("*/", index + 2, StringComparison.Ordinal);
+                position = close < 0 ? text.Length : close + 2;
+                index = position - 1;
+            }
         }
-        return builder.ToString();
+        return builder.Append(text, position, text.Length - position).ToString();
     }
 }
