@@ -437,7 +437,7 @@ public sealed class CssParser
             // level, and only `&` has to be spelled out. The reference tells it from a style rule that
             // has the same selector.
             var nestedSelector = ReferenceEquals(parentSelector, ScopingRoot)
-                ? SubstituteNestingSelector(prelude, ScopingRoot)
+                ? SubstituteNestingSelector(prelude, ScopingRoot, needsWrapping: false)
                 : DesugarNestedSelector(prelude, parentSelector);
             var blockStart = delimiterIndex + 1;
             var blockLength = Math.Max(0, close - blockStart);
@@ -459,18 +459,17 @@ public sealed class CssParser
 
     // CSS Nesting Level 1 §"nest-desugaring": rewrites a nested selector list so it is absolute
     // with respect to <paramref name="parentSelector"/>. Each nested complex selector that
-    // contains the nesting selector `&` has it replaced by the parent; one that does not is
-    // treated as relative and gets the parent prepended with a descendant combinator (so
-    // `.child` under `.parent` becomes `.parent .child`, and `> .child` becomes
-    // `.parent > .child`). A multi-selector parent is wrapped in `:is(...)` so it acts as one
+    // contains the nesting selector `&` has it replaced by the parent. One that does not, or that
+    // starts with a combinator, is relative and is read as if it began with an `&` (so `.child` under
+    // `.parent` becomes `.parent .child`, `> .child` becomes `.parent > .child`, and `+ &` becomes
+    // `.parent + .parent`). A multi-selector parent is wrapped in `:is(...)` so it acts as one
     // unit and keeps its combined specificity. So is a parent that names a pseudo-element, which `&`
     // cannot stand for (§"nest-selector"): `:is(.btn::before)` matches nothing, while `.dark .btn::before`
     // would style the box from a `.dark &` nested in the rule for it.
     private static string DesugarNestedSelector(string nestedSelectorList, string parentSelector)
     {
         var parent = CssSyntax.TrimPreservingEscapes(parentSelector);
-        var parentIsList = CountTopLevel(parent, ',') > 0;
-        var parentRef = parentIsList || CssSelectorParser.NamesPseudoElement(parent) ? $":is({parent})" : parent;
+        var needsWrapping = CountTopLevel(parent, ',') > 0 || CssSelectorParser.NamesPseudoElement(parent);
 
         var builder = new System.Text.StringBuilder();
         var first = true;
@@ -482,9 +481,9 @@ public sealed class CssParser
             if (!first)
                 builder.Append(", ");
             first = false;
-            builder.Append(ContainsNestingSelector(nested)
-                ? SubstituteNestingSelector(nested, parentRef)
-                : $"{parentRef} {nested}");
+            if (nested[0] is '>' or '+' or '~' || !ContainsNestingSelector(nested))
+                nested = "& " + nested;
+            builder.Append(SubstituteNestingSelector(nested, parent, needsWrapping));
         }
 
         return builder.ToString();
@@ -517,12 +516,14 @@ public sealed class CssParser
         return false;
     }
 
-    // Replaces every `&` nesting selector (outside quoted strings, and not escaped) with the parent
-    // reference.
-    private static string SubstituteNestingSelector(string selector, string parentRef)
+    // Replaces every `&` nesting selector (outside quoted strings, and not escaped) with the parent.
+    // `&` is `:is()` around the parent's selector (§"nest-selector"). Where the text of the selector alone
+    // means the same, that is put in instead, which is quicker to match.
+    private static string SubstituteNestingSelector(string selector, string parent, bool needsWrapping)
     {
-        var builder = new System.Text.StringBuilder(selector.Length + parentRef.Length);
+        var builder = new System.Text.StringBuilder(selector.Length + parent.Length);
         char quote = '\0';
+        var startsCompound = true;
         for (var index = 0; index < selector.Length; index++)
         {
             var character = selector[index];
@@ -541,13 +542,40 @@ public sealed class CssParser
                 builder.Append(character);
             }
             else if (CssSyntax.IsValidEscape(selector, index))
-                builder.Append(character).Append(selector[++index]);
+            {
+                var end = CssSyntax.ConsumeEscape(selector, index);
+                builder.Append(selector, index, end - index);
+                index = end - 1;
+            }
             else if (character == '&')
-                builder.Append(parentRef);
+            {
+                var nameEnd = CssSelectorParser.ConsumeName(selector, index + 1);
+                if (nameEnd > index + 1)
+                {
+                    // `&-primary` makes a class name in Sass. In CSS it is invalid, so nothing may match it.
+                    builder.Append(":is()");
+                    index = nameEnd - 1;
+                }
+                else if (!needsWrapping && (index == 0 || MeansTheSameUnwrapped(parent, startsCompound)))
+                    builder.Append(parent);
+                else
+                    builder.Append(":is(").Append(parent).Append(')');
+            }
             else
                 builder.Append(character);
+            startsCompound = character is '>' or '+' or '~' or '(' or ',' || char.IsWhiteSpace(character);
         }
         return builder.ToString();
+    }
+
+    // Whether the text of <paramref name="parent"/>, a single selector, means the same as `:is()` around it in the
+    // place of an `&` that something comes before. With a combinator in it, it does not: `& + &` would be
+    // `.nav .item + .nav .item`, a `.nav` beside an `.item`. With a type selector it only does at the start of a
+    // compound: `.x&` would be `.xli`.
+    private static bool MeansTheSameUnwrapped(string parent, bool startsCompound)
+    {
+        var compounds = CssSelectorParser.AnalyzeStructure(parent).Compounds;
+        return compounds.Count == 1 && (startsCompound || compounds[0].TypeSelectorEnd == compounds[0].Start);
     }
 
     // Counts occurrences of a separator at the top level (outside parens/brackets/quotes),
