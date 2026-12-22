@@ -154,9 +154,10 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
 
     /// <summary>Registers a parsed stylesheet under the given cascade origin.</summary>
     /// <remarks>
-    /// For a sheet of the page. One from a shadow tree needs <see cref="AddStyleSheet(CssStyleSheet, DomShadowRoot)"/>:
-    /// without the tree its rules apply to every element they match, its <c>:host</c> to any element at all,
-    /// and its <c>::slotted()</c> to none.
+    /// For a page without shadow trees, and for a sheet of the user agent or the user, which applies in every
+    /// tree. A sheet of a page that has some needs <see cref="AddStyleSheet(CssStyleSheet, DomNode)"/>: without
+    /// its tree its rules apply to every element they match, its <c>:host</c> to any element at all, and its
+    /// <c>::slotted()</c> to none.
     /// </remarks>
     public void AddStyleSheet(CssStyleSheet sheet, CssOrigin origin = CssOrigin.Author)
     {
@@ -165,27 +166,46 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
     }
 
     /// <summary>
-    /// Registers a parsed stylesheet that belongs to <paramref name="shadowTree"/>, as that of a
-    /// <c>&lt;style&gt;</c> in it does.
+    /// Registers a parsed stylesheet that belongs to a tree, as that of a <c>&lt;style&gt;</c> in it does.
     /// </summary>
+    /// <param name="sheet">The sheet, which counts as the author's.</param>
+    /// <param name="tree">
+    /// The root of the tree: the document, or a shadow root. It is what <c>GetRootNode()</c> gives for the
+    /// <c>&lt;style&gt;</c>.
+    /// </param>
     /// <remarks>
-    /// Its rules are for the elements of that tree. With <c>:host</c> they are for the element that hosts it,
-    /// and with <c>::slotted()</c> for the elements in its slots (CSS Scoping 1 §3.2). Those two are elements
-    /// of the page, or of the component around this one, whose own rules win over these whatever their
-    /// specificity, and lose where both are <c>!important</c>.
+    /// <para>
+    /// Its rules are for the elements of that tree. From a shadow tree they are with <c>:host</c> for the
+    /// element that hosts it, and with <c>::slotted()</c> for the elements in its slots (CSS Scoping 1 §3.2).
+    /// Those two are elements of the page, or of the component around this one, whose own rules win over these
+    /// whatever their specificity, and lose where both are <c>!important</c>.
+    /// </para>
+    /// <para>
+    /// Once a sheet has come with its tree, every element inherits in the flat tree (§3.4): what is in a slot
+    /// from the slot, and what is at the top of a shadow tree from the host.
+    /// </para>
     /// </remarks>
-    public void AddStyleSheet(CssStyleSheet sheet, DomShadowRoot shadowTree)
+    public void AddStyleSheet(CssStyleSheet sheet, DomNode tree)
     {
         ArgumentNullException.ThrowIfNull(sheet);
-        ArgumentNullException.ThrowIfNull(shadowTree);
-        Register(new StyleSheetEntry(sheet, CssOrigin.Author, shadowTree));
+        ArgumentNullException.ThrowIfNull(tree);
+        Register(new StyleSheetEntry(sheet, CssOrigin.Author, tree));
     }
+
+    // Whether a sheet has come with its tree. A host that gives none, such as a renderer that draws no shadow
+    // trees, has its elements inherit from their parents.
+    private volatile bool _followsFlatTree;
+
+    /// <summary>The element around <paramref name="element"/>, which it inherits from and where its containers are.</summary>
+    private DomElement? ParentOf(DomElement element) =>
+        _followsFlatTree ? CssTreeContexts.ParentInFlatTree(element) : element.ParentElement;
 
     private void Register(StyleSheetEntry entry)
     {
         lock (_sync)
         {
             _sheets.Add(entry);
+            _followsFlatTree |= entry.Tree is not null;
             _sheetGeneration++;
             ForgetWhatRulesSee();
             InvalidateAll();
@@ -216,6 +236,7 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
             if (_sheets.Count == 0)
                 return;
             _sheets.Clear();
+            _followsFlatTree = false;
             _sheetGeneration++;
             ForgetWhatRulesSee();
             InvalidateAll();
@@ -460,7 +481,7 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
         if (stateProvider is null)
             return false;
 
-        for (var current = element; current is not null; current = current.ParentElement)
+        for (var current = element; current is not null; current = ParentOf(current))
         {
             if (CssSelectorMatcher.IsLink(current))
                 return (stateProvider.GetElementState(current) & CssElementState.Visited) != 0;
@@ -578,8 +599,8 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
     /// The element a style inherits from: a pseudo-element's is its originating element, and a
     /// principal box's its parent element.
     /// </summary>
-    private static DomElement? InheritanceParent(DomElement element, string? pseudoElement) =>
-        pseudoElement is null ? element.ParentElement : element;
+    private DomElement? InheritanceParent(DomElement element, string? pseudoElement) =>
+        pseudoElement is null ? ParentOf(element) : element;
 
     /// <summary>
     /// The computed style of <paramref name="parent"/>, or its sparse projection, as a style inherits
@@ -766,7 +787,7 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
             return InitialFontSizePx;
 
         var root = inheritanceParent;
-        while (root.ParentElement is { } parent)
+        while (ParentOf(root) is { } parent)
             root = parent;
 
         if (!ancestorsInProgress.Add(root))
@@ -1220,7 +1241,7 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
             {
                 ref readonly var entry = ref ruleIndex[candidate];
                 var source = entry.Tree is null
-                    ? CssRuleSource.OfPage(entry.Origin)
+                    ? CssRuleSource.WithoutTree(entry.Origin)
                     : (contexts ??= new CssTreeContexts(element)).SourceOf(entry.Tree);
                 if (source is null)
                     continue;
@@ -1231,12 +1252,12 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
                     continue;
                 }
 
-                ApplyStyleRule(entry.Rule, ruleIndex.TargetsAt(candidate), scopes.RootsOf(entry.Scope), source, entry.LayerIndex, element, pseudoElement, winners, ref order);
+                ApplyStyleRule(entry.Rule, ruleIndex.TargetsAt(candidate), scopes.RootsOf(entry.Scope, source), source, entry.LayerIndex, element, pseudoElement, winners, ref order);
             }
         }
         else
         {
-            var layerOrders = new Dictionary<(CssOrigin, DomShadowRoot?), CssCascadeLayerOrder>();
+            var layerOrders = new Dictionary<(CssOrigin, DomNode?), CssCascadeLayerOrder>();
             foreach (var entry in sheetsSnapshot)
             {
                 if (!layerOrders.TryGetValue((entry.Origin, entry.Tree), out var layerOrder))
@@ -1252,7 +1273,7 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
             foreach (var entry in sheetsSnapshot)
             {
                 var source = entry.Tree is null
-                    ? CssRuleSource.OfPage(entry.Origin)
+                    ? CssRuleSource.WithoutTree(entry.Origin)
                     : (contexts ??= new CssTreeContexts(element)).SourceOf(entry.Tree);
                 if (source is null)
                     continue;
@@ -1267,7 +1288,7 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
             foreach (var (name, value, important) in ParseDeclarations(inline))
             {
                 if (IsAcceptableDeclarationValue(name, value))
-                    AddDeclaration(winners, name, value, important, CssRuleSource.OfPage(CssOrigin.Author), CssCascadeLayerOrder.UnlayeredIndex, specificity: int.MaxValue, proximity: int.MaxValue, order++);
+                    AddDeclaration(winners, name, value, important, CssRuleSource.WithoutTree(CssOrigin.Author), CssCascadeLayerOrder.UnlayeredIndex, specificity: int.MaxValue, proximity: int.MaxValue, order++);
                 else
                     CssEngineDiagnostics.ReportRejected(name, value);
             }
@@ -1495,7 +1516,7 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
             switch (rule)
             {
                 case CssStyleRule styleRule:
-                    ApplyStyleRule(styleRule, TargetsOf(styleRule, isScoped: scope is not null), scopes.RootsOf(scope), source, layerIndex, element, pseudoElement, winners, ref order);
+                    ApplyStyleRule(styleRule, TargetsOf(styleRule, isScoped: scope is not null), scopes.RootsOf(scope, source), source, layerIndex, element, pseudoElement, winners, ref order);
                     break;
 
                 case CssAtRule atRule when atRule.Name.Equals("media", StringComparison.OrdinalIgnoreCase):
@@ -1536,11 +1557,19 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
 
     private bool Matches(DomElement element, in CssCascadeRuleIndex.Target target, DomElement? scopingRoot, CssRuleSource source)
     {
+        var context = new CssSelectorMatcher.Context(scopingRoot, source.Tree);
+        if (target.Part is { } part)
+        {
+            return source.PartOf is { } shown &&
+                Array.TrueForAll(part.Names, shown.Names.Contains) &&
+                part.Host.Matches(_matcher, shown.Host, context) &&
+                target.Element.Matches(_matcher, element, context);
+        }
+
         // What is in a slot is not in the tree: only `::slotted()` is for it, and that is for nothing else.
-        if ((target.Slot is null) != (source.Slot is null))
+        if ((target.Slot is null) != (source.Slot is null) || source.IsForPartsOnly)
             return false;
 
-        var context = new CssSelectorMatcher.Context(scopingRoot, source.Tree);
         return (target.Slot is null || target.Slot.Matches(_matcher, source.Slot!, context)) &&
             target.Element.Matches(_matcher, element, context);
     }
@@ -1904,8 +1933,8 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
         }
     }
 
-    /// <summary>A registered style sheet, its origin, and the shadow tree it belongs to, if it was given one.</summary>
-    internal readonly record struct StyleSheetEntry(CssStyleSheet Sheet, CssOrigin Origin, DomShadowRoot? Tree = null);
+    /// <summary>A registered style sheet, its origin, and the root of the tree it belongs to, if it was given one.</summary>
+    internal readonly record struct StyleSheetEntry(CssStyleSheet Sheet, CssOrigin Origin, DomNode? Tree = null);
 
     // ---- Declaration parsing ----------------------------------------------
 
@@ -1929,8 +1958,9 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
     /// a value is not the selector's own: <c>a[title="::x"]</c> is for the link, and so is
     /// <c>:is(.btn, .btn::before).x</c>, to which <c>.btn, .btn::before { &amp;.x { … } }</c> is desugared.
     /// <para>
-    /// <c>::slotted()</c> is written like a pseudo-element and is none: <c>slot.wide::slotted(p)</c> is for the
-    /// <c>p</c> elements in that slot, and <c>slot.wide::slotted(p)::before</c> for the box of each.
+    /// <c>::slotted()</c> and <c>::part()</c> are written like pseudo-elements and are none:
+    /// <c>slot.wide::slotted(p)</c> is for the <c>p</c> elements in that slot, <c>slot.wide::slotted(p)::before</c>
+    /// for the box of each, and <c>x-tabs::part(label):hover</c> for a label inside of the tabs that is hovered.
     /// </para>
     /// </remarks>
     /// <param name="isScoped">Whether the rule is in an <c>@scope</c>, where <c>:scope</c> may be implied.</param>
@@ -1948,6 +1978,9 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
             else if (CssSelectorMatcher.TryReadSlotted(text, start, out var slotted, out var end) &&
                 TryReadBehindSlotted(text[end..], out pseudoElement))
                 targets.Add(new(pseudoElement, new(slotted), selector.Specificity, Slot: Read(OriginatingSelector(text[..start]))));
+            else if (CssSelectorMatcher.TryReadPart(text, start, out var names, out end) &&
+                TryReadBehindPart(text[end..], out var state, out pseudoElement))
+                targets.Add(new(pseudoElement, new(state), selector.Specificity, Part: new(names, Read(OriginatingSelector(text[..start])))));
         }
 
         return [.. targets];
@@ -1963,6 +1996,23 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
     {
         pseudoElement = NormalizePseudoElement(text);
         return text.Length == 0 || pseudoElement is "::before" or "::after" or "::marker" or "::backdrop";
+    }
+
+    /// <summary>
+    /// Whether <paramref name="text"/> may stand behind a <c>::part()</c>: the pseudo-classes of a state, such as
+    /// <c>:hover</c>, and then what may stand behind a <c>::slotted()</c>.
+    /// </summary>
+    internal static bool TryReadBehindPart(string text, out string state, out string? pseudoElement)
+    {
+        var start = CssSelectorMatcher.PseudoElementStart(text);
+        state = start < 0 ? text : text[..start];
+        pseudoElement = null;
+        if (state.Length > 0 && !CssSelectorMatcher.AsksOnlyForState(state))
+            return false;
+
+        if (state.Length == 0)
+            state = "*";
+        return start < 0 || TryReadBehindSlotted(text[start..], out pseudoElement);
     }
 
     /// <summary>

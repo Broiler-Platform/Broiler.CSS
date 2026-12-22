@@ -71,6 +71,12 @@ public class CascadeInvalidationSetTests
         Assert.False(set.AffectsStyle("data-probe", null, "1"));
         Assert.False(Set(".note::before{color:red}").AffectsStyle("slot", null, "tab"));
 
+        var parts = Set("x-tabs::PART(label):hover{color:red}");
+        Assert.False(parts.IsConservative);
+        Assert.True(parts.AffectsStyle("part", null, "label"));
+        Assert.True(parts.AffectsStyle("exportparts", null, "label"));
+        Assert.False(parts.AffectsStyle("slot", null, "tab"));
+
         // It looks outward from the host, and the host may be in a slot itself.
         Assert.True(Set(":host-context(.dark){color:red}").AffectsStyle("slot", null, "tab"));
     }

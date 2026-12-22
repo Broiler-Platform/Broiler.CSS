@@ -557,6 +557,141 @@ public sealed class CssStyleEngineShadowTreeTests
         Assert.Equal("3px", engine.GetComputedStyle(page["inner"]).GetPropertyValue("width"));
     }
 
+    /// <summary>
+    /// A sheet of the page that comes with the document stops at the border of a component, as one of the
+    /// component does at its own. Nothing in the page is a host or in a slot to it.
+    /// </summary>
+    [Theory]
+    [InlineData("*", "host note nested tab lost outside")]
+    [InlineData("b", "nested")]
+    [InlineData("section b", "nested")]
+    [InlineData("x-tabs > .bar", "")]
+    [InlineData("p:first-child", "note")]
+    [InlineData(":root .note", "note outside")]
+    [InlineData(":host", "")]
+    [InlineData(":not(:host)", "host note nested tab lost outside")]
+    [InlineData("::slotted(p)", "")]
+    public void A_Page_Sheet_With_Its_Document_Stops_At_A_Component(string selector, string reached)
+    {
+        foreach (var useRuleIndex in new[] { true, false })
+        {
+            var (page, _) = Tabs();
+            var engine = new CssStyleEngine { UseRuleIndex = useRuleIndex };
+            engine.AddStyleSheet(Parse(selector + " { outline-color: green }"), page.Document);
+
+            Assert.Equal(reached, page.Green(engine));
+        }
+    }
+
+    /// <summary>
+    /// Styles are inherited in the flat tree, in which a page is drawn (CSS Scoping 1 §3.4): in a slot from the
+    /// slot, whatever is around it in the component, and at the top of a shadow tree from the host.
+    /// </summary>
+    [Theory]
+    [InlineData("slotted", "color", "green", "x-host { color: red }", "slot { color: green }")]
+    [InlineData("slotted", "color", "green", "x-host { color: red }", "div { color: green }")]
+    [InlineData("slotted", "color", "green", "x-host { color: red }", ":host { color: blue } slot { color: green }")]
+    [InlineData("slotted", "color", "green", "", ":host { color: green }")]
+    [InlineData("slotted", "color", "red", "p { color: red }", "slot { color: green }")]
+    [InlineData("in slotted", "color", "green", "x-host { color: red }", "slot { color: green }")]
+    [InlineData("inner", "color", "green", "x-host { color: green } b { color: red }", "")]
+    [InlineData("inner", "color", "red", "* { color: green } x-host { color: red }", "")]
+    [InlineData("fallback", "color", "green", "x-host { color: red }", "slot { color: green }")]
+    [InlineData("slotted", "color", "green", "p { color: var(--c, red) }", "slot { --c: green }")]
+    [InlineData("inner", "color", "green", "x-host { --c: green }", "b { color: var(--c, red) }")]
+    [InlineData("slotted", "font-size", "60px", "p { font-size: 2em }", "slot { font-size: 30px }")]
+    [InlineData("in inner", "font-size", "20px", "html { font-size: 10px }", "b { font-size: 50px } s { font-size: 2rem }")]
+    [InlineData("slotted", "margin-top", "3px", "x-host { margin-top: 1px } p { margin-top: inherit }", "slot { margin-top: 3px }")]
+    [InlineData("slotted", "color", "green", "@container (min-width: 1px) { p { color: green } }", "div { container-type: inline-size; width: 9px }")]
+    [InlineData("slotted", "color", "green", "", "div { container-type: inline-size; width: 9px } @container (min-width: 1px) { ::slotted(p) { color: green } }")]
+    [InlineData("in inner", "color", "green", "x-host { container-type: inline-size; width: 9px }", "@container (min-width: 1px) { s { color: green } }")]
+    [InlineData("in inner", "color", "green", "x-host { container-name: a; --x: 1 }", "@container a style(--x: 1) { s { color: green } }")]
+    [InlineData("deep inside", "color", "green", "x-host { writing-mode: vertical-rl }", "s { container-type: inline-size; height: 9px } @container (min-height: 1px) { em { color: green } }")]
+    [InlineData("in slotted", "color", "green", "p { container-type: inline-size; height: 9px } @container (min-height: 1px) { i { color: green } }", "div { writing-mode: vertical-rl }")]
+    [InlineData("in slotted", "color", "green", "@property --c { syntax: '<color>'; inherits: false; initial-value: green } i { color: var(--c, red) }", "")]
+    [InlineData("slotted", "color", "green", "@container a style(--x: 1) { p { color: green } }", "div { container-name: a; --x: 1 }")]
+    [InlineData("in slotted", "color", "green", "p { container-name: inherit; --x: 1 } @container a style(--x: 1) { i { color: green } }", "slot { container-name: a; --x: 2 }")]
+    [InlineData("in slotted", "color", "green", "p { container-type: inherit; width: 9px } @container (width: 9px) { i { color: green } }", "slot { container-type: inline-size; width: 8px }")]
+    [InlineData("in inner", "color", "green", "x-host { container-name: a; --x: 2 }", "b { container-name: inherit; --x: 1 } @container a style(--x: 1) { s { color: green } }")]
+    [InlineData("in inner", "color", "green", "x-host { container-type: inline-size; width: 8px }", "b { container-type: inherit; width: 9px } @container (width: 9px) { s { color: green } }")]
+    public void What_Is_Inherited_Comes_Through_The_Slot(string name, string property, string value, string pageCss, string componentCss)
+    {
+        var page = new Page();
+        var host = page.Add(page.Body, "x-host");
+        page.Add(page.Add(host, "p", "slotted"), "i", "in slotted");
+        var tree = host.AttachShadow(DomShadowRootMode.Open);
+        page.Add(page.Add(tree, "div"), "slot");
+        page.Add(page.Add(page.Add(tree, "b", "inner"), "s", "in inner"), "em", "deep inside");
+        page.Add(page.Add(tree, "slot", attributes: "name=empty"), "u", "fallback");
+        var engine = new CssStyleEngine();
+        engine.AddStyleSheet(Parse(pageCss), page.Document);
+        engine.AddStyleSheet(Parse(componentCss), tree);
+
+        Assert.Equal(value, engine.GetComputedStyle(page[name]).GetPropertyValue(property));
+    }
+
+    private sealed class VisitedLinks : ICssSelectorStateProvider
+    {
+        public CssElementState GetElementState(DomElement element) => CssElementState.Visited;
+    }
+
+    /// <summary>What is in a slot that is in a visited link is in that link.</summary>
+    [Fact]
+    public void A_Slot_In_A_Visited_Link()
+    {
+        var page = new Page();
+        var host = page.Add(page.Body, "x-host");
+        var p = page.Add(host, "p");
+        var tree = host.AttachShadow(DomShadowRootMode.Open);
+        page.Add(page.Add(tree, "a", attributes: "href=x"), "slot");
+        var engine = new CssStyleEngine(new VisitedLinks());
+        engine.AddStyleSheet(Parse("a ::slotted(p) { color: red } a:visited ::slotted(p) { color: green }"), tree);
+
+        Assert.Equal("green", engine.GetCascadedStyle(p)["color"]);
+    }
+
+    /// <summary>
+    /// Only then: an engine that was given no sheet with its tree has every element inherit from its parent, as
+    /// before, and so has one whose sheets were taken away again.
+    /// </summary>
+    [Fact]
+    public void Without_A_Tree_Everything_Inherits_As_Before()
+    {
+        var (page, tree) = Tabs();
+        var engine = new CssStyleEngine();
+        string? Color(string name) => engine.GetComputedStyle(page[name]).GetPropertyValue("color");
+
+        engine.AddStyleSheet(Parse("x-tabs { color: red } slot { color: green }"));
+        Assert.Equal("red", Color("note"));
+        Assert.NotEqual("red", Color("bar"));
+
+        engine.AddStyleSheet(Parse("i { color: blue }"), tree);
+        Assert.Equal("green", Color("note"));
+        Assert.Equal("red", Color("bar"));
+
+        engine.ClearStyleSheets();
+        engine.AddStyleSheet(Parse("x-tabs { color: red } slot { color: green }"));
+        Assert.Equal("red", Color("note"));
+    }
+
+    /// <summary>What decides on the slot of an element decides on what it inherits, without a rule that names a slot.</summary>
+    [Fact]
+    public void An_Element_That_Changes_Its_Slot_Inherits_From_The_New_One()
+    {
+        var (page, tree) = Tabs();
+        var engine = new CssStyleEngine();
+        engine.AddStyleSheet(Parse(".bar { color: green }"), tree);
+        string? Color(string name) => engine.GetComputedStyle(page[name]).GetPropertyValue("color");
+        Assert.NotEqual("green", Color("note"));
+
+        page["note"].SetAttribute("title", "x");
+        page["note"].SetAttribute("slot", "tab");
+        Assert.Equal("green", Color("note"));
+
+        page["fallback"].ParentElement!.SetAttribute("name", "other");
+        Assert.NotEqual("green", Color("note"));
+    }
+
     /// <summary>The scope builder hands the tree on, and registers the sheets again when only that changes.</summary>
     [Fact]
     public void The_Scope_Builder_Passes_The_Tree_On()
@@ -566,7 +701,8 @@ public sealed class CssStyleEngineShadowTreeTests
         var source = new CssStyleScopeBuilder.StyleSource("::slotted(p) { outline-color: green }", CssOrigin.Author);
 
         Assert.Equal("", page.Green(builder.Sync([source], CssEnvironment.Headless)));
-        Assert.Equal("note tab", page.Green(builder.Sync([source with { ShadowTree = tree }], CssEnvironment.Headless)));
+        Assert.Equal("note tab", page.Green(builder.Sync([source with { Tree = tree }], CssEnvironment.Headless)));
+        Assert.Equal("", page.Green(builder.Sync([source with { Tree = page.Document }], CssEnvironment.Headless)));
         Assert.Equal("", page.Green(builder.Sync([source], CssEnvironment.Headless)));
     }
 }

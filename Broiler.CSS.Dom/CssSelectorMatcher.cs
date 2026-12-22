@@ -76,10 +76,10 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
     /// <summary>What a selector is matched against, apart from the element.</summary>
     /// <param name="Scope">The scoping root, or null.</param>
     /// <param name="Tree">
-    /// The shadow tree whose style sheet the selector is in, or null when it is in none, or in one nobody
-    /// told the engine about.
+    /// The root of the tree whose style sheet the selector is in, or null when it is in none, or in one that
+    /// came without its tree.
     /// </param>
-    internal readonly record struct Context(DomElement? Scope, DomShadowRoot? Tree = null)
+    internal readonly record struct Context(DomElement? Scope, DomNode? Tree = null)
     {
         /// <summary>
         /// Whether <c>:scope</c> stands for <paramref name="element"/>. Without a scoping root it stands for the
@@ -89,16 +89,16 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
             Scope is null ? IsRoot(element) : ReferenceEquals(element, Scope);
 
         /// <summary>Whether <paramref name="element"/> is the host of <see cref="Tree"/>, which that tree sees in its own way.</summary>
-        public bool IsHost(DomElement element) => Tree is not null && ReferenceEquals(element, Tree.Host);
+        public bool IsHost(DomElement element) => Tree is DomShadowRoot tree && ReferenceEquals(element, tree.Host);
 
         /// <summary>
         /// The next element up from <paramref name="element"/>. For a sheet of a shadow tree that is the host,
         /// from the top of the tree, and nothing from there.
         /// </summary>
         public DomElement? ParentOf(DomElement element) =>
-            Tree is null ? element.ParentElement
+            Tree is not DomShadowRoot tree ? element.ParentElement
             : IsHost(element) ? null
-            : element.ParentElement ?? (ReferenceEquals(element.ParentNode, Tree) ? Tree.Host : null);
+            : element.ParentElement ?? (ReferenceEquals(element.ParentNode, tree) ? tree.Host : null);
     }
 
     private bool MatchesText(DomElement element, string selector, Context context) =>
@@ -422,7 +422,67 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
     /// pseudo-element is: the compound selector in it, and the offset behind it. Answers no for any other
     /// pseudo-element, and for one whose argument is not valid.
     /// </summary>
-    internal static bool TryReadSlotted(string selector, int start, out string argument, out int end)
+    internal static bool TryReadSlotted(string selector, int start, out string argument, out int end) =>
+        TryReadFunction(selector, start, "slotted", out argument, out end) && IsCompoundSelector(argument, depth: 0);
+
+    /// <summary>
+    /// Reads the <c>::part()</c> at <paramref name="start"/> of <paramref name="selector"/>, as
+    /// <see cref="TryReadSlotted"/> reads a <c>::slotted()</c>: the names in it, one or more identifiers, and
+    /// the offset behind it.
+    /// </summary>
+    internal static bool TryReadPart(string selector, int start, out string[] names, out int end)
+    {
+        names = [];
+        if (!TryReadFunction(selector, start, "part", out var argument, out end))
+            return false;
+
+        // Not split at the spaces: one can be the end of an escape, as in `\31 a`.
+        var found = new List<string>();
+        for (var index = 0; index < argument.Length;)
+        {
+            var nameEnd = ScanIdentifier(argument, index);
+            if (nameEnd == index)
+                return false;
+
+            found.Add(Unescape(argument[index..nameEnd]));
+            for (index = nameEnd; index < argument.Length && CssSyntax.IsWhitespace(argument[index]);)
+                index++;
+        }
+
+        names = [.. found];
+        return names.Length > 0;
+    }
+
+    /// <summary>
+    /// The end of the identifier at <paramref name="start"/> of <paramref name="text"/>, or
+    /// <paramref name="start"/> when none is there: <c>1a</c> and <c>-1a</c> are none (CSS Syntax 3 §4.3.9).
+    /// </summary>
+    private static int ScanIdentifier(string text, int start)
+    {
+        var first = text[start] == '-' ? start + 1 : start;
+        if (first >= text.Length ||
+            !(CssSyntax.IsNameStart(text[first]) || CssSyntax.IsValidEscape(text, first) || first > start && text[first] == '-'))
+        {
+            return start;
+        }
+
+        var end = first;
+        while (end < text.Length)
+        {
+            if (CssSyntax.IsValidEscape(text, end)) end = CssSyntax.ConsumeEscape(text, end);
+            else if (CssSyntax.IsNameCharacter(text[end])) end++;
+            else break;
+        }
+
+        return end;
+    }
+
+    /// <summary>Whether <paramref name="selector"/> ends in a <c>::slotted()</c> or <c>::part()</c>, and so is for another element than the one before that.</summary>
+    internal static bool IsForElementInside(string selector) =>
+        PseudoElementStart(selector) is >= 0 and var start &&
+        (TryReadSlotted(selector, start, out _, out _) || TryReadPart(selector, start, out _, out _));
+
+    private static bool TryReadFunction(string selector, int start, string name, out string argument, out int end)
     {
         argument = string.Empty;
         end = start;
@@ -431,7 +491,7 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
 
         var nameEnd = ScanPseudoName(selector, start + 2);
         if (nameEnd >= selector.Length || selector[nameEnd] != '(' ||
-            !Unescape(selector[(start + 2)..nameEnd]).Equals("slotted", StringComparison.OrdinalIgnoreCase))
+            !Unescape(selector[(start + 2)..nameEnd]).Equals(name, StringComparison.OrdinalIgnoreCase))
         {
             return false;
         }
@@ -442,8 +502,29 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
 
         argument = CssSyntax.TrimPreservingEscapes(selector[(nameEnd + 1)..close]);
         end = close + 1;
-        return IsCompoundSelector(argument, depth: 0);
+        return true;
     }
+
+    /// <summary>
+    /// Whether <paramref name="selector"/> is one compound of pseudo-classes that ask for the state an element
+    /// is in, and not for what it is or where: all that may stand behind a <c>::part()</c>, as a component
+    /// shows no more of itself (CSS Shadow Parts 1 §3).
+    /// </summary>
+    internal static bool AsksOnlyForState(string selector, int depth = 0) =>
+        SplitParts(CssSyntax.TrimPreservingEscapes(selector)) is [{ Combinator: '\0' } part] &&
+        part.Parsed is
+        {
+            IsInvalid: false, StripsPseudoElement: false, ScannedLeniently: false,
+            Type: null, Ids.Length: 0, Classes.Length: 0, Attributes.Length: 0,
+        } &&
+        !part.Compound.StartsWith('*') &&
+        Array.TrueForAll(part.Parsed.PseudoClasses, pseudo => pseudo.Name switch
+        {
+            "is" or "where" or "not" or "-webkit-any" => pseudo.Argument is not null && depth < MaxFollowedDepth &&
+                SplitList(pseudo.Argument).All(argument => AsksOnlyForState(argument, depth + 1)),
+            "root" or "scope" or "empty" or "has" or "host" or "host-context" => false,
+            _ => !pseudo.Name.EndsWith("-child", StringComparison.Ordinal) && !pseudo.Name.EndsWith("-of-type", StringComparison.Ordinal),
+        });
 
     /// <summary>
     /// The list <c>:is()</c> and <c>:where()</c> match against: <paramref name="list"/> without the
@@ -583,16 +664,13 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
     /// </summary>
     private bool MatchesAround(DomElement host, string selector)
     {
-        for (DomElement? element = host; element is not null; element = Around(element))
+        for (DomElement? element = host; element is not null; element = CssTreeContexts.ParentInFlatTree(element))
         {
             if (MatchesText(element, selector, default))
                 return true;
         }
 
         return false;
-
-        static DomElement? Around(DomElement element) =>
-            DomSlotting.FindAssignedSlot(element) ?? element.ParentElement ?? (element.ParentNode as DomShadowRoot)?.Host;
     }
 
     private bool MatchesPseudoClasses(DomElement element, PseudoClass[] pseudos, Context context)

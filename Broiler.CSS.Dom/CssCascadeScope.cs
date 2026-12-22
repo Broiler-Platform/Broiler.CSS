@@ -25,13 +25,13 @@ internal sealed class CssCascadeScope
     private static readonly Root[] Unscoped = [new(null, int.MaxValue)];
 
     private readonly CssCascadeScope? _outer;
-    private readonly DomShadowRoot? _tree;
+    private readonly DomNode? _tree;
     private readonly CssSelectorMatcher.ParsedSelector[] _start;
     private readonly CssSelectorMatcher.ParsedSelector[] _end;
 
     private CssCascadeScope(
         CssCascadeScope? outer,
-        DomShadowRoot? tree,
+        DomNode? tree,
         CssSelectorMatcher.ParsedSelector[] start,
         CssSelectorMatcher.ParsedSelector[] end,
         CssSelectorKey[] rootKeys)
@@ -57,10 +57,10 @@ internal sealed class CssCascadeScope
     /// the tree and for a constructed one. In a page the whole document would be wrong for nearly every sheet: it
     /// is written for the few elements around it, and would style all of them.
     /// </remarks>
-    internal static CssCascadeScope? Create(CssAtRule rule, CssCascadeScope? outer, DomShadowRoot? tree)
+    internal static CssCascadeScope? Create(CssAtRule rule, CssCascadeScope? outer, DomNode? tree)
     {
         if (!CssomRuleMetadata.TryParseScopePrelude(rule.Prelude, out var prelude) ||
-            (prelude.Start is null && tree is null))
+            (prelude.Start is null && tree is not DomShadowRoot))
         {
             return null;
         }
@@ -98,7 +98,8 @@ internal sealed class CssCascadeScope
     /// <summary>
     /// Whether <paramref name="selector"/>, one of a rule in an <c>@scope</c>, is for a scoping root and nothing
     /// else, as that of the declarations directly in the <c>@scope</c> is. It is not seen if the last compound
-    /// says so in another way than to start with <c>:scope</c> or <c>&amp;</c>.
+    /// says so in another way than to start with <c>:scope</c> or <c>&amp;</c>. <c>:scope::part(label)</c> and
+    /// <c>:scope::slotted(*)</c> are for elements inside of the root.
     /// </summary>
     internal static bool IsForRoot(CssSelector selector)
     {
@@ -106,9 +107,10 @@ internal sealed class CssCascadeScope
             return false;
 
         var text = selector.Text.AsSpan(subject.Start, subject.Length);
-        return text.StartsWith(":where(:scope)", StringComparison.Ordinal) ||
-            (text.StartsWith(":scope", StringComparison.OrdinalIgnoreCase) &&
-             (text.Length == ":scope".Length || text[":scope".Length] is ':' or '.' or '#' or '['));
+        return (text.StartsWith(":where(:scope)", StringComparison.Ordinal) ||
+                (text.StartsWith(":scope", StringComparison.OrdinalIgnoreCase) &&
+                 (text.Length == ":scope".Length || text[":scope".Length] is ':' or '.' or '#' or '['))) &&
+            !CssSelectorMatcher.IsForElementInside(text.ToString());
     }
 
     /// <summary>
@@ -119,14 +121,20 @@ internal sealed class CssCascadeScope
     {
         private Dictionary<CssCascadeScope, Root[]>? _roots;
 
-        /// <summary>The roots of the scopes of <paramref name="scope"/> that the element is in, the nearest first.</summary>
-        internal Root[] RootsOf(CssCascadeScope? scope) => scope is null ? Unscoped : Find(scope);
+        /// <summary>
+        /// The roots of the scopes of <paramref name="scope"/> that the element is in, the nearest first. A part
+        /// of a component is in those its host is in: that is all <paramref name="source"/>, the tree the
+        /// <c>@scope</c> is in, sees of it.
+        /// </summary>
+        internal Root[] RootsOf(CssCascadeScope? scope, CssRuleSource source) => scope is null
+            ? Unscoped
+            : Find(scope, source.IsForPartsOnly && source.PartOf is { } shown ? shown.Host : element);
 
-        private Root[] Find(CssCascadeScope scope)
+        private Root[] Find(CssCascadeScope scope, DomElement from)
         {
             _roots ??= [];
             if (!_roots.TryGetValue(scope, out var roots))
-                _roots.Add(scope, roots = scope.FindRoots(matcher, element, RootsOf(scope._outer)));
+                _roots.Add(scope, roots = scope.FindRoots(matcher, from, scope._outer is { } outer ? Find(outer, from) : Unscoped));
             return roots;
         }
     }

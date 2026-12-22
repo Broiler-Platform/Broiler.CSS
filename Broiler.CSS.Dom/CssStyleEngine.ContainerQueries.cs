@@ -153,11 +153,11 @@ public sealed partial class CssStyleEngine
     /// </summary>
     private DomElement? FindStyleQueryContainer(DomElement element, string? pseudoElement, string? name)
     {
-        var start = pseudoElement is not null ? element : element.ParentElement;
+        var start = InheritanceParent(element, pseudoElement);
         if (name is null)
             return start;
 
-        for (var ancestor = start; ancestor is not null; ancestor = ancestor.ParentElement)
+        for (var ancestor = start; ancestor is not null; ancestor = ParentOf(ancestor))
         {
             var cascade = GetCascadedDeclarationMap(ancestor, null, includeInlineStyle: true);
             var names = ResolveContainerProperty(ancestor, cascade, "container-name", out var source);
@@ -298,8 +298,8 @@ public sealed partial class CssStyleEngine
     private ContainerBox? FindQueryContainer(
         DomElement element, string? pseudoElement, string? name, ContainerAxes needed = ContainerAxes.None)
     {
-        var start = pseudoElement is not null ? element : element.ParentElement;
-        for (var ancestor = start; ancestor is not null; ancestor = ancestor.ParentElement)
+        var start = InheritanceParent(element, pseudoElement);
+        for (var ancestor = start; ancestor is not null; ancestor = ParentOf(ancestor))
         {
             var cascade = GetCascadedDeclarationMap(ancestor, null, includeInlineStyle: true);
             if (AsQueryContainer(ancestor, cascade, name, needed, out var source) is { } container)
@@ -387,7 +387,7 @@ public sealed partial class CssStyleEngine
         while (true)
         {
             var value = SubstitutedValueOf(source, cascade, property);
-            if (!IsKeyword(value, "inherit") || source.ParentElement is not { } parent)
+            if (!IsKeyword(value, "inherit") || ParentOf(source) is not { } parent)
                 return value;
 
             source = parent;
@@ -437,7 +437,7 @@ public sealed partial class CssStyleEngine
         // The answer can be kept here without a look at the generation: what makes it out of date drops the
         // container too.
         if (container.InlineAxis == ContainerAxes.None)
-            container.InlineAxis = InheritedInlineAxis(container.Element.ParentElement);
+            container.InlineAxis = InheritedInlineAxis(ParentOf(container.Element));
         return container.InlineAxis;
     }
 
@@ -466,7 +466,7 @@ public sealed partial class CssStyleEngine
             if (!_inheritedInlineAxes.TryGetValue(mode, out known))
                 _inheritedInlineAxes[mode] = known = [];
 
-            for (var current = parent; current is not null; current = current.ParentElement)
+            for (var current = parent; current is not null; current = ParentOf(current))
             {
                 if (known.TryGetValue(current, out var found))
                 {
