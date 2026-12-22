@@ -746,6 +746,11 @@ public sealed class CssCascadeLayerSortingTests
     // An identifier may need its escape, and a backslash in it is not one more escape.
     [InlineData(@"@layer \31 st, z; @layer z { #i { order: 2 } } @layer \31 st { @layer x { #i { order: 1 } } }", "2")]
     [InlineData(@"@layer a\\62, z, ab; @layer z { #i { order: 2 } } @layer a\\62  { @layer x { #i { order: 1 } } }", "2")]
+    // An escaped space at the end belongs to the name: `a\ ` is `a\20 `, and not `a`.
+    [InlineData(@"@layer a\ { } #i { order: 1 }", "1")]
+    [InlineData(@"@layer a\ { #i { order: 1 } }", "1")]
+    [InlineData(@"@layer a\20 , z; @layer z { #i { order: 2 } } @layer a\ { #i { order: 1 } }", "2")]
+    [InlineData(@"@layer a, z; @layer z { #i { order: 2 } } @layer a\ { #i { order: 1 } }", "1")]
     // `\$anon_1` is a name, and not the anonymous layer that the registry calls `$anon_1`.
     [InlineData(@"@layer { #i { order: 1 } } @layer z { #i { order: 2 } } @layer \$anon_1 { #i { order: 3 } }", "3")]
     [InlineData(@"@layer \$anon_1, z; @layer z { #i { order: 2 } } @layer { #i { order: 3 } } @layer \$anon_1 { #i { order: 1 } }", "3")]

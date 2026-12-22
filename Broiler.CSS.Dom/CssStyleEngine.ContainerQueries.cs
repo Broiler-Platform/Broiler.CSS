@@ -172,7 +172,7 @@ public sealed partial class CssStyleEngine
     /// there is only a name.</summary>
     private static (string? Name, string Condition) SplitContainerName(string member)
     {
-        var text = CssSyntax.TrimPreservingEscapes(RestoreEscapedSpace(member));
+        var text = CssSyntax.TrimPreservingEscapes(member);
         if (text.Length == 0 || text[0] == '(')
             return (null, text);
 
@@ -191,8 +191,8 @@ public sealed partial class CssStyleEngine
         return (first, text[i..].TrimStart());
     }
 
-    /// <summary>The parser trims preludes and values without regard to an escape at their end, and leaves
-    /// <c>main\</c> of <c>main\ </c>. This puts the space back that the escape needs.</summary>
+    /// <summary>The parser trims a value without regard to an escape at its end, and leaves <c>main\</c> of
+    /// <c>main\ </c>. This puts the space back that the escape needs.</summary>
     private static string RestoreEscapedSpace(string text) => text.EndsWith('\\') ? text + " " : text;
 
     /// <summary>The index behind the word at <paramref name="start"/>, which ends before white space or a

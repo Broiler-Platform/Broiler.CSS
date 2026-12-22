@@ -182,7 +182,8 @@ public sealed class CssParser
         var delimiter = FindTopLevelDelimiter(text, position, '{', ';');
         if (delimiter.Index < 0)
         {
-            var prelude = CssSyntax.RemoveComments(CssSyntax.CloseOpenConstructs(text[position..])).Trim();
+            var prelude = CssSyntax.TrimPreservingEscapes(
+                CssSyntax.RemoveComments(CssSyntax.CloseOpenConstructs(text[position..])));
             AddDiagnostic(
                 "CSS1003",
                 $"Unterminated @{name} rule.",
@@ -199,7 +200,7 @@ public sealed class CssParser
                 new CssSourceRange(sourceOffset + start, text.Length - start));
         }
 
-        var preludeText = CssSyntax.RemoveComments(text[position..delimiter.Index]).Trim();
+        var preludeText = CssSyntax.TrimPreservingEscapes(CssSyntax.RemoveComments(text[position..delimiter.Index]));
         if (delimiter.Character == ';')
         {
             position = delimiter.Index + 1;

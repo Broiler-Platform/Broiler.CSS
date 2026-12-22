@@ -3,7 +3,8 @@ namespace Broiler.CSS.Tests;
 /// <summary>
 /// <see cref="CssSyntax.TrimPreservingEscapes"/> trims a selector without deleting whitespace that a
 /// backslash escapes. A plain <see cref="string.Trim()"/> turned Acid3's <c>#\ </c> (the id <c>" "</c>)
-/// into <c>#\</c>, an empty id, so test 28's "FAIL" was never hidden.
+/// into <c>#\</c>, an empty id, so test 28's "FAIL" was never hidden. The prelude of an at-rule is trimmed
+/// in the same way: <c>@layer a\ { }</c> has a name, and <c>a\</c> is none.
 /// </summary>
 public sealed class CssSyntaxTrimTests
 {
@@ -42,6 +43,37 @@ public sealed class CssSyntaxTrimTests
 
         var rule = Assert.IsType<CssStyleRule>(Assert.Single(sheet.Rules));
         Assert.Equal("#\\ ", Assert.Single(rule.Selectors.Selectors).Text);
+    }
+
+    [Theory]
+    [InlineData("  a  ", "a")]
+    [InlineData("a\\ ", "a\\ ")]
+    [InlineData("a\\  ", "a\\ ")]
+    [InlineData("a\\\t\n", "a\\\t")]
+    [InlineData("a\\20  ", "a\\20 ")]
+    [InlineData("a\\ /* c */ ", "a\\ ")]
+    [InlineData("a\\\\ ", "a\\\\")]
+    // A backslash in front of a line break is no escape.
+    [InlineData("a\\\n", "a\\")]
+    public void Parser_Keeps_An_Escaped_Trailing_Space_In_The_Prelude_Of_An_At_Rule(string text, string expected)
+    {
+        // A block, a statement, and a statement that the sheet ends in.
+        foreach (var end in new[] { "{ }", ";", "" })
+        {
+            var sheet = new CssParser().ParseStyleSheet($"@layer {text}{end}");
+            Assert.Equal(expected, Assert.IsType<CssAtRule>(Assert.Single(sheet.Rules)).Prelude);
+        }
+    }
+
+    [Fact]
+    public void A_Statement_That_Ends_In_An_Escaped_Space_Can_Be_Read_Again()
+    {
+        // Without the space the backslash escapes the semicolon, and the statement takes in the next rule.
+        var text = CssSerializer.Serialize(new CssParser().ParseStyleSheet("@layer a\\ ; p { color: red }"));
+
+        var sheet = new CssParser().ParseStyleSheet(text);
+        Assert.Equal("a\\ ", Assert.IsType<CssAtRule>(sheet.Rules[0]).Prelude);
+        Assert.IsType<CssStyleRule>(sheet.Rules[1]);
     }
 
     [Theory]
