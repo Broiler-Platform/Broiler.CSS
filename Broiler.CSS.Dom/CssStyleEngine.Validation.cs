@@ -23,7 +23,9 @@ public sealed partial class CssStyleEngine
     /// non-empty value, and a custom property an empty one too.
     /// Nothing is valid for <c>-ms-</c>, <c>-moz-</c> and <c>-o-writing-mode</c>, nor
     /// for <c>all</c> with a prefix, and a <c>{}</c> block
-    /// (<see cref="CssParser.HasStrayBlock"/>) only for a custom property.
+    /// (<see cref="CssParser.HasStrayBlock"/>) only for a custom property. A malformed
+    /// <c>var()</c> or <c>env()</c> (<see cref="SubstitutionSyntax"/>) is valid for no
+    /// property.
     /// The supplied value must already have its <c>!important</c> flag stripped (the
     /// engine tracks importance separately).
     /// </summary>
@@ -54,13 +56,22 @@ public sealed partial class CssStyleEngine
         if (IsCssWideKeyword(v))
             return true;
 
-        // The parser drops such a declaration, but it has not seen what a var() puts together or a script sets.
-        if (!IsCustomProperty(property) && CssParser.HasStrayBlock(v))
+        // A malformed var() or env() is invalid here and now, and an earlier declaration counts.
+        var substitutions = SubstitutionSyntax.Check(v);
+        if (substitutions == Substitutions.Malformed)
             return false;
+
+        // The parser drops such a declaration, but it has not seen what a var() puts together or a script sets. It
+        // also keeps a block for the mere text of a var() in it, as in `{ a: "var(--x)" }`.
+        if (!IsCustomProperty(property) &&
+            (CssParser.HasStrayBlock(v) || (substitutions == Substitutions.None && v.StartsWith('{'))))
+        {
+            return false;
+        }
 
         // Custom-property references and env() are validated after substitution,
         // not during raw cascade, so keep them for the later resolution step.
-        if (ContainsSubstitutionFunction(v))
+        if (substitutions == Substitutions.Valid)
             return true;
 
         // It takes nothing but these keywords.

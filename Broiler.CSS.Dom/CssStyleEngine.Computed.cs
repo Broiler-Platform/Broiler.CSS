@@ -348,7 +348,7 @@ public sealed partial class CssStyleEngine
         var waiting = new Stack<PendingCustomProperty>();
         var open = new Stack<PendingCustomProperty>();
         var begun = 0;
-        Func<string, string?> valueOf = name => resolved.GetValueOrDefault(name, CustomPropertyInvalidMarker);
+        Func<string, string> valueOf = name => resolved.GetValueOrDefault(name, CustomPropertyInvalidMarker);
         foreach (var first in pending.Values)
         {
             if (first.Number == 0)
