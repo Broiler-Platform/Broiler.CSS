@@ -87,6 +87,31 @@ public sealed class CssSelectorMatcherPseudoElementTests
     }
 
     /// <summary>
+    /// One colon starts a pseudo-element before one of the four names, however that is written, and before no
+    /// other name. In a value or in the name of a class it starts nothing.
+    /// </summary>
+    [Theory]
+    [InlineData("a:is(:first-child)", true)]
+    [InlineData("a:not(:first-of-type)", false)]
+    [InlineData("a:not([title=\":before\"])", true)]
+    [InlineData(@"a:not(.x\:before)", true)]
+    [InlineData(@"a:not(b:b\65 fore)", false)]
+    [InlineData("a:is(:before(x), b)", false)]
+    public void Only_The_Four_Names_Make_One_Colon_A_Pseudo_Element(string selector, bool expected)
+    {
+        Assert.True(new CssSelectorMatcher().TryMatch(CreateLink(), selector, out var matches));
+        Assert.Equal(expected, matches);
+    }
+
+    /// <summary>It is left on the compound, unlike two colons, so an element of another type is a plain "no".</summary>
+    [Fact]
+    public void One_Colon_Has_A_Strict_No_For_Another_Element()
+    {
+        Assert.True(new CssSelectorMatcher().TryMatch(CreateLink().ParentElement!, "a:before", out var matches));
+        Assert.False(matches);
+    }
+
+    /// <summary>
     /// CSS Syntax 3, "consume a function": one left open ends where the text does, and its argument is
     /// everything up to there. The last character used to be taken for the missing parenthesis, which
     /// made the argument one short and, for <c>a:is(</c>, minus one long.
