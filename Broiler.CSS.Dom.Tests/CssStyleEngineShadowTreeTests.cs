@@ -258,6 +258,8 @@ public sealed class CssStyleEngineShadowTreeTests
     [InlineData("", ".out::slotted(p) { outline-color: inner }", null)]
     [InlineData("::slotted(p) { outline-color: outer }", "::slotted(#p) { outline-color: inner }", "outer")]
     [InlineData("::slotted(#p) { outline-color: outer !important }", "::slotted(p) { outline-color: inner !important }", "inner")]
+    [InlineData("::slotted(p) { outline-color: outer !important }", "::slotted(p) { outline-color: revert-layer !important }", null)]
+    [InlineData("::slotted(p) { outline-color: revert-layer !important }", "::slotted(p) { outline-color: inner }", "inner")]
     public void What_Is_In_A_Slot_Is_In_The_Slots_Around_It_Too(string outerCss, string innerCss, string? expected)
     {
         var page = new Page();
@@ -311,6 +313,41 @@ public sealed class CssStyleEngineShadowTreeTests
                 engine.AddStyleSheet(Parse(pageCss));
 
             Assert.Equal(expected, engine.GetComputedStyle(p).GetPropertyValue("outline-color"));
+        }
+    }
+
+    /// <summary>
+    /// An important <c>revert-layer</c> goes on below the normal declarations of its layer. So a component's skips
+    /// all that the page declares, and the page's goes on with what the component does. <c>$</c> stands for the
+    /// two ways in which a component reaches <c>#x</c>: as its host, and in its slot.
+    /// </summary>
+    [Theory]
+    [InlineData("#x { order: 1 } #x { order: 2 !important }", "$ { order: 3 } $ { order: revert-layer !important }", "")]
+    [InlineData("#x { order: 1 } #x { order: 2 !important }", "@layer a { $ { order: 4 } } $ { order: 3 } $ { order: revert-layer !important }", "4")]
+    [InlineData("#x { order: 1 } #x { order: revert-layer !important }", "$ { order: 3 }", "3")]
+    [InlineData("@layer a { #x { order: revert-layer !important } } #x { order: 1 }", "$ { order: 3 }", "3")]
+    [InlineData("", "$ { order: 3 }", "3", "order: revert-layer !important")]
+    [InlineData("#x { order: 2 !important }", "$ { order: 3 }", "2", "order: revert-layer !important")]
+    public void An_Important_Revert_Layer_Of_A_Component_Skips_The_Page(
+        string pageCss, string componentCss, string expected, string style = "order: 5")
+    {
+        foreach (var useRuleIndex in new[] { true, false })
+        {
+            foreach (var reach in new[] { ":host", "::slotted(#x)" })
+            {
+                var page = new Page();
+                var host = page.Add(page.Body, "x-host");
+                var x = reach == ":host" ? host : page.Add(host, "p");
+                x.Id = "x";
+                x.SetAttribute("style", style);
+                var tree = host.AttachShadow(DomShadowRootMode.Open);
+                page.Add(tree, "slot");
+                var engine = new CssStyleEngine { UseRuleIndex = useRuleIndex };
+                engine.AddStyleSheet(Parse(pageCss));
+                engine.AddStyleSheet(Parse(componentCss.Replace("$", reach)), tree);
+
+                Assert.Equal(expected, engine.GetComputedStyle(x).GetPropertyValue("order"));
+            }
         }
     }
 

@@ -1120,10 +1120,10 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
         foreach (var (prop, head) in winners)
         {
             var current = head;
-            while (current.NextTier is not null &&
-                   string.Equals(current.Value, "revert-layer", StringComparison.OrdinalIgnoreCase))
+            while (string.Equals(current.Value, "revert-layer", StringComparison.OrdinalIgnoreCase) &&
+                   current.NextLowerLayer() is { } lower)
             {
-                current = current.NextTier;
+                current = lower;
             }
             map[prop] = current.Value;
             if (current.Shorthand is { } shorthand)
@@ -1592,6 +1592,13 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
 
     private const int FirstImportantRank = 3 * CssTreeContexts.Count;
 
+    /// <summary>
+    /// The rank of a normal declaration from the origin and the context of one with <paramref name="rank"/>.
+    /// <see cref="CascadeRank"/> has both in the reverse order for an important one.
+    /// </summary>
+    private static int NormalRankOf(int rank) =>
+        rank >= FirstImportantRank ? 2 * FirstImportantRank - 1 - rank : rank;
+
     private sealed class CascadeSlot(string value, PendingShorthand? shorthand, int rank, int layerIndex, int specificity, int order)
     {
         public string Value { get; set; } = value;
@@ -1619,6 +1626,43 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
                 return Specificity > other.Specificity;
 
             return Order >= other.Order;
+        }
+
+        /// <summary>
+        /// The slot that <c>revert-layer</c> in this one rolls back to: the next one in the cascade that is
+        /// in a lower layer, or null if none is.
+        /// </summary>
+        /// <remarks>
+        /// <para>
+        /// Which of two layers is the lower one does not depend on importance: it is the one whose normal
+        /// declarations lose, for their origin, their context or their layer in it. An important
+        /// <c>revert-layer</c> therefore takes back the normal declarations of its layer as well, and
+        /// everything between the two, which is from higher layers. This is what Chromium does.
+        /// </para>
+        /// <para>
+        /// The style attribute is the exception, as it is above the sheets of its context for important
+        /// declarations too. Theirs are between its two levels, but in a lower layer, so an important
+        /// <c>revert-layer</c> in the attribute does not skip them.
+        /// </para>
+        /// </remarks>
+        public CascadeSlot? NextLowerLayer()
+        {
+            var slot = NextTier;
+            while (slot is not null && !slot.IsInLowerLayerThan(this))
+                slot = slot.NextTier;
+            return slot;
+        }
+
+        private bool IsInLowerLayerThan(CascadeSlot other)
+        {
+            var (rank, otherRank) = (NormalRankOf(Rank), NormalRankOf(other.Rank));
+            if (rank != otherRank)
+                return rank < otherRank;
+
+            if (IsInline != other.IsInline)
+                return other.IsInline;
+
+            return LayerIndex < other.LayerIndex;
         }
     }
 

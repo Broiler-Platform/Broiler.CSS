@@ -100,6 +100,7 @@ public sealed class CssDeclarationValidatorTests
     // container is <'container-name'> [ / <'container-type'> ]?. All of these are as in Chromium.
     [InlineData("container", "main", true)]
     [InlineData("container", "Side main / Size", true)]
+    [InlineData("container", "side \t main / size", true)]
     [InlineData("container", "main/inline-size", true)]
     [InlineData("container", "main / normal", true)]
     [InlineData("container", "none / size", true)]
@@ -114,6 +115,14 @@ public sealed class CssDeclarationValidatorTests
     [InlineData("container", "a\\ b / size", true)]
     [InlineData("container", "\\31 23 / size", true)]                     // the name 123
     [InlineData("container", "\\31  23 / size", false)]                   // the name 1, and 23 is none
+    [InlineData("container", "main\\\n/ size", false)]                    // a backslash alone is no escape
+    [InlineData("container", "\\ none / size", true)]                     // the name ` none`
+    [InlineData("container", "N\\4fNE / size", true)]                     // none, written with an escape
+    [InlineData("container", "main n\\6fne / size", false)]
+    [InlineData("container", "\\61nd / size", false)]
+    [InlineData("container", "main n\\6ft / size", false)]
+    [InlineData("container", "d\\65 fault / size", false)]
+    [InlineData("container", "revert-rule / size", false)]
     [InlineData("container", "main /", false)]
     [InlineData("container", "/ size", false)]
     [InlineData("container", "/", false)]
