@@ -830,6 +830,60 @@ public sealed class CssKernelTests
     }
 
     /// <summary>
+    /// A rule without a selector is invalid, and so is all that is in it, also if there is a comma where the
+    /// selectors belong. It matched nothing, but the rules nested in it were relative to nothing and so stood on
+    /// their own: <c>{ a { width: 1px } }</c> was for every <c>a</c>. The layers in it counted as well.
+    /// </summary>
+    [Theory]
+    [InlineData("{ a { width: 1px } }")]
+    [InlineData("{ width: 1px; & a { width: 1px } height: 1px }")]
+    [InlineData("{ @media all { a { width: 1px } } }")]
+    [InlineData("{ @layer b; }")]
+    [InlineData("{ @property --x { syntax: \"*\"; inherits: false } }")]
+    [InlineData("{ { a { width: 1px } } }")]
+    [InlineData("{ }")]
+    [InlineData(", { a { width: 1px } }")]
+    [InlineData(", /* c */ , { @layer b; }")]
+    public void A_Rule_Without_A_Selector_Is_Dropped_With_All_That_Is_In_It(string faulty)
+    {
+        foreach (var (css, expected) in new[]
+        {
+            ("#", ""),
+            ("p { top: 1px } /* c */ # i { left: 1px }", "p { top: 1px; } i { left: 1px; }"),
+            ("@media all { # p { top: 1px } } i { left: 1px }", "@media all { p { top: 1px; } } i { left: 1px; }"),
+            ("@layer a { @supports (top: 1px) { p { top: 1px } # } }", "@layer a { @supports (top: 1px) { p { top: 1px; } } }"),
+            ("@keyframes k { # to { top: 1px } }", "@keyframes k { to { top: 1px; } }"),
+        })
+        {
+            var source = css.Replace("#", faulty);
+            var sheet = new CssParser().ParseStyleSheet(source);
+
+            Assert.Equal(expected, OneLine(sheet));
+            var diagnostic = Assert.Single(sheet.Diagnostics);
+            Assert.Equal("CSS1001", diagnostic.Code);
+            Assert.Equal(faulty, source.Substring(diagnostic.Range.Start, diagnostic.Range.Length));
+        }
+
+        // The declarations around it stay together in a style rule, as they do around other invalid rules.
+        var nested = new CssParser().ParseStyleSheet($"p {{ top: 1px; {faulty} left: 1px }}");
+        Assert.Equal("p { top: 1px; left: 1px; }", OneLine(nested));
+        Assert.Empty(nested.Diagnostics);
+    }
+
+    /// <summary>An <c>@import</c> has to come before the other rules, but only before the valid ones.</summary>
+    [Theory]
+    [InlineData("{ a { width: 1px } }")]
+    [InlineData("a) { width: 1px }")]
+    [InlineData("a; b { width: 1px }")]
+    public void A_Rule_That_Is_Dropped_Does_Not_End_The_Imports(string dropped)
+    {
+        var sheet = new CssParser().ParseStyleSheet(dropped + " @import url(a.css); p { top: 1px } @import url(b.css);");
+
+        Assert.Equal("@import url(a.css); p { top: 1px; }", OneLine(sheet));
+        Assert.Equal(["CSS1001", "CSS1005"], sheet.Diagnostics.Select(static diagnostic => diagnostic.Code));
+    }
+
+    /// <summary>
     /// What is in an <c>@scope</c> is about its scoping root and not about the style rule around it. That is what
     /// <c>&amp;</c> and declarations stand for there, with no specificity (CSS Cascade 6 §"scope-effects" and
     /// §"scoped-declarations"), and what the other selectors are relative to without saying so.

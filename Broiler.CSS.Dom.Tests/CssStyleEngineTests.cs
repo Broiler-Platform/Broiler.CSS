@@ -1330,6 +1330,103 @@ public sealed class CssStyleEngineTests
         Assert.Equal("green", new CssStyleEngine().GetComputedStyle(link).GetPropertyValue("color"));
     }
 
+    // A closer that closes nothing makes its declaration invalid, and no other. It hid the rest of the block.
+    [Theory]
+    [InlineData("width: 1px)")]
+    [InlineData("width: 1px]")]
+    [InlineData("width: calc(1px])")]
+    [InlineData("width: var(--w))")]
+    [InlineData("--w: 1px)")]
+    [InlineData("display: block)")]
+    [InlineData("background-image: url(/*)*/)")]
+    public void A_Declaration_With_A_Stray_Closer_Does_Not_Apply_And_Hides_Nothing(string faulty)
+    {
+        var (_, _, body) = NewDocument();
+        var link = body.OwnerDocument.CreateElement("a");
+        var paragraph = body.OwnerDocument.CreateElement("p");
+        body.AppendChild(link);
+        body.AppendChild(paragraph);
+        var property = faulty[..faulty.IndexOf(':')];
+
+        var engine = EngineWith($"a {{ {property}: inherit; {faulty}; color: green }} p {{ color: green }}");
+        var expected = EngineWith($"a {{ {property}: inherit }}").GetComputedStyle(link).GetPropertyValue(property);
+
+        Assert.Equal(expected, engine.GetComputedStyle(link).GetPropertyValue(property));
+        Assert.Equal("green", engine.GetComputedStyle(link).GetPropertyValue("color"));
+        Assert.Equal("green", engine.GetComputedStyle(paragraph).GetPropertyValue("color"));
+
+        // The same in a style attribute, whose declarations are split another way.
+        link.SetAttribute("style", $"{property}: inherit; {faulty}; color: green");
+        Assert.Equal(expected, new CssStyleEngine().GetComputedStyle(link).GetPropertyValue(property));
+        Assert.Equal("green", new CssStyleEngine().GetComputedStyle(link).GetPropertyValue("color"));
+    }
+
+    /// <summary>
+    /// The lists in front of a block are split at their commas behind a stray closer too, and then it matters what
+    /// it invalidates: all of a list of selectors, of names of layers or of container conditions, but only one of
+    /// the media queries.
+    /// </summary>
+    [Theory]
+    [InlineData("a) { opacity: 0 }", false)]
+    [InlineData("p), a { opacity: 0 }", false)]
+    [InlineData("a, p] { opacity: 0 }", false)]
+    [InlineData("a:not(p]) { opacity: 0 }", false)]
+    [InlineData("} p, a { opacity: 0 }", false)]
+    [InlineData("body { p), a { opacity: 0 } }", false)]
+    [InlineData("@media print), screen { a { opacity: 0 } }", true)]
+    [InlineData("@media screen), print { a { opacity: 0 } }", false)]
+    [InlineData("@media not print) { a { opacity: 0 } }", false)]
+    [InlineData("@media (min-width: 1px]) { a { opacity: 0 } }", false)]
+    [InlineData("@container (width > 1px), (width > 2px) { a { opacity: 0 } }", true)]
+    [InlineData("@container (width > 1px]), (width > 2px) { a { opacity: 0 } }", false)]
+    [InlineData("@container (width }> 1px), (width > 2px) { a { opacity: 0 } }", false)]
+    [InlineData("@container not style(--x: 1]) { a { opacity: 0 } }", false)]
+    [InlineData("@supports not (foo: bar)) { a { opacity: 0 } }", false)]
+    // Were b declared first, the layer a would come after it and win.
+    [InlineData("@layer a), b; @layer a { a { opacity: 0 } } @layer b { a { opacity: 1 } }", false)]
+    [InlineData("@layer b, a; @layer a { a { opacity: 0 } } @layer b { a { opacity: 1 } }", true)]
+    public void A_Stray_Closer_In_A_Prelude_Applies_Nothing_By_Mistake(string rule, bool applies)
+    {
+        var (_, _, body) = NewDocument();
+        var link = body.OwnerDocument.CreateElement("a");
+        body.AppendChild(link);
+
+        var engine = EngineWith($"body {{ container-type: inline-size; width: 500px }} {rule} a {{ color: green }}");
+        engine.UpdateEnvironment(new CssEnvironment(800, 600));
+
+        Assert.Equal(applies, engine.GetComputedStyle(link).GetPropertyValue("opacity") == "0");
+        Assert.Equal("green", engine.GetComputedStyle(link).GetPropertyValue("color"));
+    }
+
+    // A block without a selector is invalid with all that is in it. The rules nested in it were for the whole page.
+    [Theory]
+    [InlineData("{ a { opacity: 0 } }")]
+    [InlineData("{ @media screen { a { opacity: 0 } } }")]
+    [InlineData("@media screen { { a { opacity: 0 } } }")]
+    [InlineData("p { , { a { opacity: 0 } } }")]
+    // Were b declared in there, the layer a would come after it and win.
+    [InlineData("{ @layer b; } @layer a { a { opacity: 0 } } @layer b { a { opacity: 1 } }")]
+    public void A_Block_Without_A_Selector_Styles_Nothing(string css)
+    {
+        var (_, _, body) = NewDocument();
+        var link = body.OwnerDocument.CreateElement("a");
+        body.AppendChild(link);
+
+        var engine = EngineWith(css + " a { color: green }");
+
+        Assert.NotEqual("0", engine.GetComputedStyle(link).GetPropertyValue("opacity"));
+        Assert.Equal("green", engine.GetComputedStyle(link).GetPropertyValue("color"));
+    }
+
+    [Theory]
+    [InlineData("print), screen", true)]
+    [InlineData("print, not screen], screen", true)]
+    [InlineData("screen), print", false)]
+    [InlineData("(min-width: 1px))", false)]
+    [InlineData("not (min-width: 9999px))", false)]
+    public void MatchesMediaQuery_A_Stray_Closer_Spoils_Only_Its_Own_Query(string query, bool expected) =>
+        Assert.Equal(expected, CssStyleEngine.MatchesMediaQuery(query, new CssEnvironment(800, 600)));
+
     [Fact]
     public void Relative_Font_Weight_Resolves_Against_Inherited_Weight()
     {

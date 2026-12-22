@@ -100,8 +100,6 @@ public sealed class CssParser
                 continue;
             }
 
-            allowImports = false;
-
             var (Index, Character) = FindTopLevelDelimiter(text, position, '{', ';');
             if (Index < 0)
             {
@@ -147,8 +145,10 @@ public sealed class CssParser
                 continue;
             }
 
-            var selectorText = CssSyntax.TrimPreservingEscapes(CssSyntax.RemoveComments(text[position..Index]));
+            var prelude = text[position..Index];
+            var selectorText = CssSyntax.TrimPreservingEscapes(CssSyntax.RemoveComments(prelude));
             var effectiveSelector = ResolveSelector(selectorText, nesting);
+            var selectors = CssSelectorParser.Parse(effectiveSelector);
 
             var close = FindClosingBrace(text, Index);
             var ruleEnd = close + 1;
@@ -163,11 +163,38 @@ public sealed class CssParser
                 close = ruleEnd = text.Length;
             }
 
+            // Without a selector the rule is invalid, and all that is in it goes with it. The selectors in there
+            // would be relative to nothing, and `{ a { … } }` would be for every a.
+            if (selectors.Selectors.Count == 0)
+            {
+                AddDiagnostic(
+                    "CSS1001",
+                    "Rule without a selector was ignored.",
+                    CssDiagnosticSeverity.Error,
+                    sourceOffset + ruleStart,
+                    ruleEnd - ruleStart);
+                position = ruleEnd;
+                continue;
+            }
+
+            // The whole list of selectors is invalid. The matcher does not know that: it skips what it does not
+            // model, and `a), b` would be for every a and every b. In the list of an :is() or a :where() only the
+            // selector with the stray closer is invalid, which is not told apart here.
+            if (CssSyntax.HasStrayCloser(prelude))
+            {
+                ReportStrayCloser(sourceOffset + ruleStart, ruleEnd - ruleStart);
+                position = ruleEnd;
+                continue;
+            }
+
+            // Only a rule that is not dropped ends the @import rules (CSS Cascade 5 §"at-import").
+            allowImports = false;
+
             var blockStart = Index + 1;
             var (declarations, nestedRules) = ParseStyleRuleBlock(
                 text[blockStart..close], sourceOffset + blockStart, nesting.InRule(effectiveSelector));
             rules.Add(new CssStyleRule(
-                CssSelectorParser.Parse(effectiveSelector),
+                selectors,
                 declarations,
                 new CssSourceRange(sourceOffset + ruleStart, ruleEnd - ruleStart)));
             // CSS Nesting §: nested rules desugar to independent flattened rules placed
@@ -191,6 +218,18 @@ public sealed class CssParser
         }
         var name = text[nameStart..position].ToLowerInvariant();
         var delimiter = FindTopLevelDelimiter(text, position, '{', ';');
+        var preludeEnd = delimiter.Index < 0 ? text.Length : delimiter.Index;
+
+        // A stray closer is valid in no prelude. It makes a rule invalid, but in a list of media queries only the
+        // query it is in, and the others still count.
+        if (name is not ("media" or "import" or "custom-media") && CssSyntax.HasStrayCloser(text[position..preludeEnd]))
+        {
+            var ruleClose = delimiter.Character == '{' ? FindClosingBrace(text, preludeEnd) : preludeEnd;
+            position = ruleClose < 0 ? text.Length : Math.Min(ruleClose + 1, text.Length);
+            ReportStrayCloser(sourceOffset + start, position - start);
+            return null;
+        }
+
         if (delimiter.Index < 0)
         {
             var prelude = CssSyntax.TrimPreservingEscapes(
@@ -312,8 +351,9 @@ public sealed class CssParser
         if (trimmed.Length == 0)
             return;
 
+        // A stray closer is valid in no value, and the declaration it is in is dropped.
         var colon = FindTopLevelColon(trimmed);
-        if (colon <= 0)
+        if (colon <= 0 || CssSyntax.HasStrayCloser(raw))
         {
             AddDiagnostic(
                 "CSS2001",
@@ -474,7 +514,8 @@ public sealed class CssParser
 
             // A `{` first: this segment is a nested style rule. Its prelude is the nested
             // selector list; desugar it against the parent and recurse into its block.
-            var prelude = CssSyntax.TrimPreservingEscapes(CssSyntax.RemoveComments(text[position..delimiterIndex]));
+            var rawPrelude = text[position..delimiterIndex];
+            var prelude = CssSyntax.TrimPreservingEscapes(CssSyntax.RemoveComments(rawPrelude));
             var ruleStart = position;
             var close = FindClosingBrace(text, delimiterIndex);
             var ruleEnd = close + 1;
@@ -489,22 +530,30 @@ public sealed class CssParser
                 close = ruleEnd = text.Length;
             }
 
-            if (prelude.Length == 0)
+            var nestedSelector = ResolveSelector(prelude, nesting);
+            var selectors = CssSelectorParser.Parse(nestedSelector);
+            if (selectors.Selectors.Count == 0)
             {
-                // Empty prelude (e.g. a stray `{ ... }`): skip the block rather than emit an
-                // all-matching rule.
+                // No selector in the prelude (e.g. a stray `{ ... }`, or a lone comma): skip the block
+                // rather than emit an all-matching rule.
                 position = ruleEnd;
                 continue;
             }
 
-            var nestedSelector = ResolveSelector(prelude, nesting);
+            if (CssSyntax.HasStrayCloser(rawPrelude))
+            {
+                ReportStrayCloser(sourceOffset + ruleStart, ruleEnd - ruleStart);
+                position = ruleEnd;
+                continue;
+            }
+
             var blockStart = delimiterIndex + 1;
             var (childDeclarations, childNested) = ParseStyleRuleBlock(
                 text[blockStart..close], sourceOffset + blockStart, nesting.InRule(nestedSelector));
 
             EndRun();
             nestedRules.Add(new CssStyleRule(
-                CssSelectorParser.Parse(nestedSelector),
+                selectors,
                 childDeclarations,
                 new CssSourceRange(sourceOffset + ruleStart, ruleEnd - ruleStart)));
             nestedRules.AddRange(childNested);
@@ -700,10 +749,13 @@ public sealed class CssParser
         return count - 1;
     }
 
+    // Finds the first of the delimiters outside ( ), [ ], strings, escapes and comments. A { } counts only in one
+    // of the former. As in FindClosingBrace below, the innermost open bracket ends at its own closer, and any
+    // other closer is a stray token: the ) of `width: 1px); color: red` closes nothing, and the ; after it ends
+    // the declaration all the same.
     private static (int Index, char Character) FindTopLevelDelimiter(string text, int start, params char[] delimiters)
     {
-        var parentheses = 0;
-        var brackets = 0;
+        Stack<char>? closers = null;
         char quote = '\0';
         for (var index = start; index < text.Length; index++)
         {
@@ -739,13 +791,16 @@ public sealed class CssParser
                 continue;
             }
 
-            // The `/*` of `url(http://x.test/a/*b.png)` opens no comment. Taken for one, it hid the end of
-            // the declaration, and with it the rest of the sheet.
-            if (character == '(') { parentheses++; index = CssSyntax.SkipUrlWithCommentMark(text, index); }
-            else if (character == ')') parentheses--;
-            else if (character == '[') brackets++;
-            else if (character == ']') brackets--;
-            else if (parentheses == 0 && brackets == 0 && delimiters.Contains(character))
+            // The `/*` of `url(http://x.test/a/*b.png)` opens no comment, nor the `[` of `url(a[b.png)` a
+            // block. Taken for one, either hid the end of the declaration, and with it the rest of the sheet.
+            if (character == '(') { (closers ??= new()).Push(')'); index = CssSyntax.SkipUrlAddress(text, index); }
+            else if (character == '[') (closers ??= new()).Push(']');
+            else if (closers is { Count: > 0 })
+            {
+                if (character == '{') closers.Push('}');
+                else if (character == closers.Peek()) closers.Pop();
+            }
+            else if (delimiters.Contains(character))
                 return (index, character);
         }
         return (-1, '\0');
@@ -815,7 +870,7 @@ public sealed class CssParser
                 continue;
             }
             if (character == '(')
-                index = CssSyntax.SkipUrlWithCommentMark(text, index);
+                index = CssSyntax.SkipUrlAddress(text, index);
 
             switch (character)
             {
@@ -949,6 +1004,10 @@ public sealed class CssParser
             break;
         }
     }
+
+    // For a rule that is dropped because a closer in its prelude closes nothing.
+    private void ReportStrayCloser(int start, int length) =>
+        AddDiagnostic("CSS1001", "Rule with an unmatched bracket in its prelude was ignored.", CssDiagnosticSeverity.Error, start, length);
 
     private void AddDiagnostic(string code, string message, CssDiagnosticSeverity severity, int start, int length) =>
         _diagnostics.Add(new CssDiagnostic(code, message, severity, new CssSourceRange(start, Math.Max(0, length))));
