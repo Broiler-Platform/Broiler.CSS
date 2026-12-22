@@ -64,6 +64,12 @@ namespace Broiler.CSS.Dom;
 /// whether a mutation reaches the render tree at all — stays in Layout.
 /// </para>
 /// <para>
+/// <b>The style engine asks one too</b>, built over its own sheets, before it clears the styles it has
+/// cached for a change to the document. It also needs to know which pseudo-classes the selectors name:
+/// a change of text can make an element <c>:empty</c>, or turn its <c>:dir()</c>, and no attribute
+/// tells.
+/// </para>
+/// <para>
 /// <b>Immutable once built</b>, like the rule index (<see cref="CssCascadeRuleIndex"/>) it is the
 /// invalidation counterpart of, and for the same reason: it is a function of the stylesheets alone,
 /// so DOM churn must not throw it away.
@@ -73,31 +79,20 @@ public sealed class CascadeInvalidationSet
 {
     private static readonly char[] AsciiWhitespace = [' ', '\t', '\n', '\r', '\f'];
 
-    private readonly HashSet<string> _attributeNames;
-    private readonly HashSet<string> _classNames;
-    private readonly HashSet<string> _ids;
+    // Filled by the scans of Build, and never changed after it.
+    private readonly HashSet<string> _attributeNames = new(StringComparer.OrdinalIgnoreCase);
+    private readonly HashSet<string> _classNames = new(StringComparer.OrdinalIgnoreCase);
+    private readonly HashSet<string> _ids = new(StringComparer.OrdinalIgnoreCase);
+    private readonly HashSet<string> _pseudoClassNames = new(StringComparer.Ordinal);
+    private readonly HashSet<string> _classAttributeSelectors = new(StringComparer.Ordinal);
 
-    private CascadeInvalidationSet(
-        HashSet<string> attributeNames,
-        HashSet<string> classNames,
-        HashSet<string> ids,
-        bool conservative)
-    {
-        _attributeNames = attributeNames;
-        _classNames = classNames;
-        _ids = ids;
-        IsConservative = conservative;
-    }
+    private CascadeInvalidationSet(bool conservative) => IsConservative = conservative;
 
     /// <summary>
     /// The set that claims every attribute could matter. What an unscannable stylesheet produces,
     /// and what a caller with no stylesheets to offer should use.
     /// </summary>
-    public static CascadeInvalidationSet Everything { get; } = new(
-        new HashSet<string>(StringComparer.OrdinalIgnoreCase),
-        new HashSet<string>(StringComparer.OrdinalIgnoreCase),
-        new HashSet<string>(StringComparer.OrdinalIgnoreCase),
-        conservative: true);
+    public static CascadeInvalidationSet Everything { get; } = new(conservative: true);
 
     /// <summary>
     /// Whether this set gave up on scanning and claims everything. <see cref="AffectsStyle"/>
@@ -106,7 +101,8 @@ public sealed class CascadeInvalidationSet
     public bool IsConservative { get; }
 
     /// <summary>Distinct attribute names any selector filters on or tests through a pseudo-class, or any <c>attr()</c> reads.</summary>
-    public int AttributeNameCount => _attributeNames.Count;
+    public int AttributeNameCount =>
+        _attributeNames.Count + (_classAttributeSelectors.Count > 0 && !_attributeNames.Contains("class") ? 1 : 0);
 
     /// <summary>Distinct class names any selector names.</summary>
     public int ClassNameCount => _classNames.Count;
@@ -124,9 +120,7 @@ public sealed class CascadeInvalidationSet
         if (sheets is null)
             return Everything;
 
-        var attributeNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        var classNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        var ids = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var set = new CascadeInvalidationSet(conservative: false);
         var conservative = false;
         var sawSheet = false;
 
@@ -138,9 +132,9 @@ public sealed class CascadeInvalidationSet
                 {
                     case CssStyleRule styleRule:
                         foreach (var selector in styleRule.Selectors.Selectors)
-                            conservative |= !ScanSelector(selector.Text, attributeNames, classNames, ids);
+                            conservative |= !set.ScanSelector(selector.Text);
 
-                        conservative |= !ScanDeclarations(styleRule.Declarations, attributeNames);
+                        conservative |= !set.ScanDeclarations(styleRule.Declarations);
                         break;
 
                     // Conditional groups are walked whether or not they currently apply. @media and
@@ -148,7 +142,7 @@ public sealed class CascadeInvalidationSet
                     // apply, but this set outlives no build and costs one hash entry per name: a
                     // group that is inert today is not worth a second code path.
                     case CssAtRule atRule:
-                        conservative |= !ScanDeclarations(atRule.Declarations, attributeNames);
+                        conservative |= !set.ScanDeclarations(atRule.Declarations);
                         Walk(atRule.Rules);
                         break;
                 }
@@ -164,11 +158,14 @@ public sealed class CascadeInvalidationSet
             Walk(sheet.Rules);
         }
 
-        if (!sawSheet || conservative)
-            return Everything;
-
-        return new CascadeInvalidationSet(attributeNames, classNames, ids, conservative: false);
+        return sawSheet && !conservative ? set : Everything;
     }
+
+    /// <summary>
+    /// Whether any selector names the pseudo-class <paramref name="name"/> (lower-case), in whichever
+    /// compound or argument.
+    /// </summary>
+    internal bool NamesPseudoClass(string name) => IsConservative || _pseudoClassNames.Contains(name);
 
     /// <summary>
     /// Whether a write of <paramref name="attributeName"/> from <paramref name="oldValue"/> to
@@ -181,9 +178,11 @@ public sealed class CascadeInvalidationSet
     /// point of an invalidation set: <c>el.classList.add("is-open")</c> matters only if some
     /// selector says <c>.is-open</c>. The comparison is over the <em>changed</em> tokens — the
     /// symmetric difference of the two token lists — because reordering and duplication change no
-    /// match. Any <c>[class…]</c> or <c>[id…]</c> selector, or an <c>attr(class)</c>, files the name
-    /// itself and short-circuits all of that: a substring match like <c>[class*="btn"]</c> cannot be
-    /// answered token by token.
+    /// match. An attribute selector on <c>class</c>, <c>[class*="btn"]</c> say, cannot be answered token by
+    /// token, so the matcher is asked what it makes of the whole old and new value. One such selector
+    /// must not make every write count: Bootstrap has <c>a:not([href]):not([class])</c>, which only asks
+    /// whether there is a <c>class</c>. An <c>[id…]</c> selector and an <c>attr(class)</c> do file the name
+    /// itself, and short-circuit all of that.
     /// </para>
     /// <para>
     /// Every other attribute is answered by name alone. Values would need the selector's operator
@@ -205,10 +204,21 @@ public sealed class CascadeInvalidationSet
             return true;
 
         if (attributeName.Equals("class", StringComparison.OrdinalIgnoreCase))
-            return ChangedTokenIsNamed(oldValue, newValue, _classNames);
+            return ChangedTokenIsNamed(oldValue, newValue, _classNames) || AClassSelectorTellsApart(oldValue, newValue);
 
         if (attributeName.Equals("id", StringComparison.OrdinalIgnoreCase))
             return Named(oldValue, _ids) || Named(newValue, _ids);
+
+        return false;
+    }
+
+    private bool AClassSelectorTellsApart(string? oldValue, string? newValue)
+    {
+        foreach (var selector in _classAttributeSelectors)
+        {
+            if (CssSelectorMatcher.ClassSelectorTellsApart(selector, oldValue, newValue))
+                return true;
+        }
 
         return false;
     }
@@ -256,9 +266,10 @@ public sealed class CascadeInvalidationSet
     }
 
     /// <summary>
-    /// Files every class, id and attribute name mentioned anywhere in <paramref name="selector"/>, and
-    /// every attribute a pseudo-class in it tests. Returns <see langword="false"/> when the text
-    /// contains something it does not model, which makes the whole set conservative.
+    /// Files every class, id, attribute and pseudo-class name mentioned anywhere in
+    /// <paramref name="selector"/>, and every attribute a pseudo-class in it tests. Returns
+    /// <see langword="false"/> when the text contains something it does not model, which makes the whole
+    /// set conservative.
     /// </summary>
     /// <remarks>
     /// A flat scan rather than a parse, and it is flat on purpose: a <c>.name</c> inside
@@ -266,11 +277,7 @@ public sealed class CascadeInvalidationSet
     /// compound, because a change to it changes what the selector matches either way. Quoted strings
     /// are skipped so that <c>[title="a.b"]</c> and <c>[href*="#x"]</c> file no class and no id.
     /// </remarks>
-    private static bool ScanSelector(
-        string? selector,
-        HashSet<string> attributeNames,
-        HashSet<string> classNames,
-        HashSet<string> ids)
+    private bool ScanSelector(string? selector)
     {
         if (string.IsNullOrEmpty(selector))
             return true;
@@ -301,7 +308,7 @@ public sealed class CascadeInvalidationSet
                     var end = ScanName(selector, i + 1);
                     if (end == i + 1)
                         return false;
-                    classNames.Add(selector[(i + 1)..end]);
+                    _classNames.Add(selector[(i + 1)..end]);
                     i = end - 1;
                     break;
                 }
@@ -311,7 +318,7 @@ public sealed class CascadeInvalidationSet
                     var end = ScanName(selector, i + 1);
                     if (end == i + 1)
                         return false;
-                    ids.Add(selector[(i + 1)..end]);
+                    _ids.Add(selector[(i + 1)..end]);
                     i = end - 1;
                     break;
                 }
@@ -324,15 +331,19 @@ public sealed class CascadeInvalidationSet
 
                     // `[svg|href]` names an attribute in a namespace, and a namespaced attribute is
                     // not the one a plain `AttributeName` write reports. Give up rather than file
-                    // the wrong name.
-                    if (nameEnd < selector.Length && selector[nameEnd] == '|')
+                    // the wrong name. The `|=` of `[lang|=en]` is an operator.
+                    if (nameEnd + 1 < selector.Length && selector[nameEnd] == '|' && selector[nameEnd + 1] != '=')
                         return false;
-
-                    attributeNames.Add(selector[(i + 1)..nameEnd]);
 
                     var close = SkipToClose(selector, nameEnd);
                     if (close < 0)
                         return false;
+
+                    var attribute = selector[(i + 1)..nameEnd];
+                    if (attribute.Equals("class", StringComparison.OrdinalIgnoreCase))
+                        _classAttributeSelectors.Add(selector[i..(close + 1)]);
+                    else
+                        _attributeNames.Add(attribute);
                     i = close;
                     break;
                 }
@@ -353,10 +364,11 @@ public sealed class CascadeInvalidationSet
                         return false;
 
                     // An escape in the name is given up on here too.
-                    var name = selector[(i + 1)..end];
-                    if (name.Contains('\\') || CssSelectorMatcher.AttributesReadBy(name.ToLowerInvariant()) is not { } tested)
+                    var name = selector[(i + 1)..end].ToLowerInvariant();
+                    if (name.Contains('\\') || CssSelectorMatcher.AttributesReadBy(name) is not { } tested)
                         return false;
-                    attributeNames.UnionWith(tested);
+                    _pseudoClassNames.Add(name);
+                    _attributeNames.UnionWith(tested);
                     i = end - 1;
                     break;
                 }
@@ -371,7 +383,7 @@ public sealed class CascadeInvalidationSet
     /// <c>attr()</c>. Returns <see langword="false"/> on an <c>attr(</c> whose argument this cannot
     /// read.
     /// </summary>
-    private static bool ScanDeclarations(CssDeclarationBlock? declarations, HashSet<string> attributeNames)
+    private bool ScanDeclarations(CssDeclarationBlock? declarations)
     {
         if (declarations is null)
             return true;
@@ -393,7 +405,7 @@ public sealed class CascadeInvalidationSet
                 if (end == start)
                     return false;
 
-                attributeNames.Add(text[start..end]);
+                _attributeNames.Add(text[start..end]);
                 index = text.IndexOf("attr(", end, StringComparison.OrdinalIgnoreCase);
             }
         }

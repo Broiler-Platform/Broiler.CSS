@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
@@ -10,8 +11,7 @@ using Broiler.Dom;
 namespace Broiler.CSS.Dom;
 
 // Property metadata tables, custom-property resolution, attr() substitution,
-// form-control sizing, logical-size aliases, and mutation-driven cache
-// invalidation for the computed-style engine.
+// form-control sizing and logical-size aliases for the computed-style engine.
 public sealed partial class CssStyleEngine
 {
     private sealed class CustomPropertyRegistration
@@ -304,7 +304,15 @@ public sealed partial class CssStyleEngine
     /// fallback), keeping only recognizable lengths. Exposed as the single canonical
     /// implementation so bridge/layout consumers no longer maintain a private copy.
     /// </summary>
-    public static void ResolveLengthAttrFunctions(IDictionary<string, string> computed, DomElement element)
+    public static void ResolveLengthAttrFunctions(IDictionary<string, string> computed, DomElement element) =>
+        ResolveLengthAttrFunctions(computed, element, read: null);
+
+    // The attributes attr() has read for a result, wherever it was written: in a sheet, in an inline
+    // style, or put together from a custom property. A write of one of them can change that result.
+    private readonly ConcurrentDictionary<string, bool> _attributesReadByAttr = new(StringComparer.OrdinalIgnoreCase);
+
+    private static void ResolveLengthAttrFunctions(IDictionary<string, string> computed, DomElement element,
+        ConcurrentDictionary<string, bool>? read)
     {
         foreach (var (key, value) in SnapshotWhere(computed, static (_, value) =>
             value is not null && value.Contains("attr(", StringComparison.OrdinalIgnoreCase)))
@@ -317,6 +325,7 @@ public sealed partial class CssStyleEngine
                     var fallback = match.Groups["fallback"].Success
                         ? match.Groups["fallback"].Value.Trim()
                         : string.Empty;
+                    read?.TryAdd(attrName, true); // Before the value is read, so that a write after that finds it.
                     var attributeValue = Attr(element, attrName)?.Trim() ?? string.Empty;
 
                     if (!string.IsNullOrEmpty(attributeValue) && IsRecognizedLengthValue(attributeValue))
@@ -410,6 +419,17 @@ public sealed partial class CssStyleEngine
         if (!HasExplicitPhysicalOrLogicalSize(computed, "height", vertical ? "inline-size" : "block-size") && physicalHeight > 0)
             computed["height"] = FormatPx(physicalHeight);
     }
+
+    /// <summary>
+    /// Whether <see cref="ApplyApproximateFormControlComputedSizes"/> reads <paramref name="attribute"/> of
+    /// <paramref name="element"/>. It also reads the text of a button.
+    /// </summary>
+    private static bool IsReadForFormControlSize(DomElement element, string attribute) => TagLower(element) switch
+    {
+        "input" => IsKeyword(attribute, "type") || IsKeyword(attribute, "value"),
+        "select" => IsKeyword(attribute, "multiple") || IsKeyword(attribute, "size"),
+        _ => false,
+    };
 
     private static void ApplyButtonLikeMultilineSizing(ref double logicalBlockSize, string? rawText)
     {
@@ -526,50 +546,6 @@ public sealed partial class CssStyleEngine
 
     private static string FormatPx(double value) =>
         $"{Math.Round(value).ToString(CultureInfo.InvariantCulture)}px";
-
-    // ---- Mutation-driven invalidation -------------------------------------
-
-    private void ObserveDocument(DomElement element)
-    {
-        if (element.OwnerDocument is not { } document)
-            return;
-
-        bool firstObservation;
-        lock (_sync)
-            firstObservation = _observedDocuments.Add(document);
-
-        // Subscribe outside the lock (event add is itself synchronized); the Add guard ensures
-        // exactly one subscription per document even under concurrent first-time observation.
-        if (firstObservation)
-            document.Mutated += OnDocumentMutated;
-    }
-
-    private void OnDocumentMutated(DomMutationRecord record) => InvalidateAll();
-
-    private void InvalidateAll()
-    {
-        // The generation bump and _registrations reset are under _sync (reentrant: callers such as
-        // AddStyleSheet already hold it). Bump first, inside the lock, and clear the memos inside
-        // it too: the caches are concurrent now and would not need the lock for their own sake,
-        // but the generation-guarded stores in GetCascadedStyle / GetCascadedDeclarationMap
-        // compare and publish under this same lock, and a clear that slipped between their
-        // compare and their store would leave a stale entry behind for good.
-        lock (_sync)
-        {
-            _cacheGeneration++;
-            _registrations = null;
-            if (!_cache.IsEmpty)
-                _cache.Clear();
-            if (!_declaredCascadeCache.IsEmpty)
-                _declaredCascadeCache.Clear();
-            if (!_cascadedStyleCache.IsEmpty)
-                _cascadedStyleCache.Clear();
-            if (!_sparseCache.IsEmpty)
-                _sparseCache.Clear();
-            if (!_customPropertyCache.IsEmpty)
-                _customPropertyCache.Clear();
-        }
-    }
 
     // ---- Property metadata -------------------------------------------------
 

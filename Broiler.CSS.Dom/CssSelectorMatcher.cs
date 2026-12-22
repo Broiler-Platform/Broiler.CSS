@@ -666,12 +666,16 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
             return false;
         if (filter.InNoNamespace && !HasAttributeInNoNamespace(element, filter.Name))
             return false;
+        return MatchesValue(actual, filter,
+            filter.CaseInsensitive ?? (filter.Operator is not null && HasCaseInsensitiveValue(element, filter.Name)));
+    }
+
+    private static bool MatchesValue(string actual, AttributeFilter filter, bool ignoresCase)
+    {
         if (filter.Operator is null || filter.Value is null)
             return true;
 
-        var comparison = filter.CaseInsensitive ?? HasCaseInsensitiveValue(element, filter.Name)
-            ? StringComparison.OrdinalIgnoreCase
-            : StringComparison.Ordinal;
+        var comparison = ignoresCase ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
         return filter.Operator switch
         {
             "=" => string.Equals(actual, filter.Value, comparison),
@@ -682,6 +686,29 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
             "*=" => actual.Contains(filter.Value, comparison),
             _ => false,
         };
+    }
+
+    /// <summary>
+    /// Whether <paramref name="selector"/>, an attribute selector on <c>class</c> with its brackets, answers
+    /// differently for two values of the attribute; <see langword="null"/> stands for an element without
+    /// one. True as well for a selector this cannot read.
+    /// </summary>
+    /// <remarks>
+    /// For <see cref="CascadeInvalidationSet"/>, and answered by the matcher's own test, so that the two
+    /// cannot disagree. Only for <c>class</c>: whether the case of its value counts does not depend on the
+    /// element.
+    /// </remarks>
+    internal static bool ClassSelectorTellsApart(string selector, string? first, string? second)
+    {
+        if (ParseCompound(selector) is not { ScannedLeniently: false, Attributes: [var filter] } ||
+            !AsciiEquals(filter.Name, "class"))
+        {
+            return true;
+        }
+
+        return Matches(first) != Matches(second);
+
+        bool Matches(string? value) => value is not null && MatchesValue(value, filter, filter.CaseInsensitive ?? false);
     }
 
     // On its own, so that MatchesAttribute has no closure to allocate for every selector it tests.
@@ -894,8 +921,13 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
         return true;
     }
 
-    private static bool IsEmpty(DomElement element) =>
-        element.ChildNodes.All(child => child is DomComment || child is DomText text && text.Data.Length == 0);
+    private static bool IsEmpty(DomElement element) => !element.ChildNodes.Any(IsContent);
+
+    /// <summary>
+    /// Whether <paramref name="child"/> keeps its parent from being <c>:empty</c>: anything does but a
+    /// comment, or a text node without text.
+    /// </summary>
+    internal static bool IsContent(DomNode child) => child is not (DomComment or DomText { Data.Length: 0 });
 
     private static bool IsRoot(DomElement element) =>
         element.ParentNode is DomDocument || element.ParentNode is DomElement parent && parent.LocalName.StartsWith('#');

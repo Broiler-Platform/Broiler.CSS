@@ -9,9 +9,16 @@ namespace Broiler.CSS.Dom;
 /// element, and the rest of what an element is in a page someone is using (<see cref="CssElementState"/>).
 /// </summary>
 /// <remarks>
+/// <para>
 /// Every member has a default that answers as a document nobody has touched: <see langword="null"/>
 /// for a checkedness or a value, which the markup then answers, and <see cref="CssUserActionState.None"/>
 /// and <see cref="CssElementState.None"/> for the states, so a provider implements only what it knows.
+/// </para>
+/// <para>
+/// A style engine keeps the styles it resolved from the answers. When an answer changes, the host says so
+/// with <see cref="CssStyleEngine.InvalidateComputedStyleCaches()"/>, also when the answer follows from
+/// the document: the engine does not know what the provider reads there.
+/// </para>
 /// </remarks>
 public interface ICssSelectorStateProvider
 {
