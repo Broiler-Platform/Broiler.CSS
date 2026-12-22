@@ -79,6 +79,9 @@ public sealed class CascadeInvalidationSet
 {
     private static readonly char[] AsciiWhitespace = [' ', '\t', '\n', '\r', '\f'];
 
+    // What decides which slot an element is in: its own `slot`, and the `name` of the slots.
+    private static readonly string[] SlotAttributes = ["slot", "name"];
+
     // Filled by the scans of Build, and never changed after it.
     private readonly HashSet<string> _attributeNames = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> _classNames = new(StringComparer.OrdinalIgnoreCase);
@@ -350,10 +353,13 @@ public sealed class CascadeInvalidationSet
 
                 case ':':
                 {
-                    // `::before` is a pseudo-element, whose name tests nothing.
+                    // `::before` is a pseudo-element, whose name tests nothing. `::slotted()` depends on which
+                    // slot an element is in, and that on two attributes.
                     if (i + 1 < selector.Length && selector[i + 1] == ':')
                     {
                         i++;
+                        if (string.Compare(selector, i + 1, "slotted", 0, "slotted".Length, StringComparison.OrdinalIgnoreCase) == 0)
+                            _attributeNames.UnionWith(SlotAttributes);
                         break;
                     }
 
@@ -369,6 +375,9 @@ public sealed class CascadeInvalidationSet
                         return false;
                     _pseudoClassNames.Add(name);
                     _attributeNames.UnionWith(tested);
+                    // It looks outward from the host, and so through the slot the host is in.
+                    if (name == "host-context")
+                        _attributeNames.UnionWith(SlotAttributes);
                     i = end - 1;
                     break;
                 }

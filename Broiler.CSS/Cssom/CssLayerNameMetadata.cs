@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Text;
 
 namespace Broiler.CSS.Cssom;
@@ -60,7 +61,9 @@ public static class CssLayerNameMetadata
     }
 
     /// <summary>
-    /// Splits a dotted layer name (e.g. "base.reset") into its individual identifier segments.
+    /// Splits a dotted layer name (e.g. "base.reset") into its individual identifier segments, each written
+    /// with only the escapes it needs: <c>\62 ase</c> gives <c>base</c>, and <c>a\.b</c> is one segment and
+    /// keeps its backslash. Two segments are the same name if these texts are equal, case included.
     /// Returns an empty array if <paramref name="name"/> is not a valid layer name.
     /// </summary>
     public static string[] GetSegments(string? name)
@@ -68,7 +71,7 @@ public static class CssLayerNameMetadata
         if (string.IsNullOrWhiteSpace(name))
             return [];
 
-        var text = name.Trim();
+        var text = CssSyntax.TrimPreservingEscapes(name);
         var segments = new List<string>();
         var i = 0;
         var n = text.Length;
@@ -79,12 +82,11 @@ public static class CssLayerNameMetadata
             if (!TryConsumeIdent(text, ref i))
                 return [];
 
-            var segment = text[start..i];
-            var unescaped = RendererStyleQueries.UnescapeIdentifier(segment);
+            var unescaped = RendererStyleQueries.UnescapeIdentifier(text[start..i]);
             if (ReservedKeywords.Contains(unescaped))
                 return [];
 
-            segments.Add(segment);
+            segments.Add(SerializeIdentifier(unescaped));
 
             if (i >= n)
                 break;
@@ -101,24 +103,12 @@ public static class CssLayerNameMetadata
     }
 
     /// <summary>
-    /// Normalizes a layer name by unescaping each identifier segment and joining them with dots.
+    /// Normalizes a layer name by joining its segments, as <see cref="GetSegments"/> writes them, with dots.
+    /// Every spelling of a name gives the same text, and different names give different ones: <c>a\.b</c>
+    /// is not <c>a.b</c>.
     /// Returns an empty string if the name is anonymous or invalid.
     /// </summary>
-    public static string NormalizeLayerName(string? name)
-    {
-        var segments = GetSegments(name);
-        if (segments.Length == 0)
-            return string.Empty;
-
-        var builder = new StringBuilder();
-        for (var i = 0; i < segments.Length; i++)
-        {
-            if (i > 0)
-                builder.Append('.');
-            builder.Append(RendererStyleQueries.UnescapeIdentifier(segments[i]));
-        }
-        return builder.ToString();
-    }
+    public static string NormalizeLayerName(string? name) => string.Join('.', GetSegments(name));
 
     /// <summary>
     /// Parses an @layer statement prelude (e.g. "reset, base, framework.grid;") into individual layer names.
@@ -216,4 +206,28 @@ public static class CssLayerNameMetadata
 
     private static bool StartsName(string text, int i) =>
         i < text.Length && (CssSyntax.IsNameStart(text[i]) || CssSyntax.IsValidEscape(text, i));
+
+    /// <summary>
+    /// CSSOM §2.1 "serialize an identifier": writes <paramref name="identifier"/>, which has no escapes, as CSS
+    /// text, with an escape for each character that would not be read as part of the identifier without one.
+    /// </summary>
+    private static string SerializeIdentifier(string identifier)
+    {
+        var builder = new StringBuilder(identifier.Length);
+        for (var i = 0; i < identifier.Length; i++)
+        {
+            var c = identifier[i];
+            var isLeadingDigit = char.IsAsciiDigit(c) && (i == 0 || (i == 1 && identifier[0] == '-'));
+            if (c == '\0')
+                builder.Append('\uFFFD');
+            else if (isLeadingDigit || c is <= '\u001F' or '\u007F')
+                builder.Append(CultureInfo.InvariantCulture, $@"\{(int)c:x} ");
+            else if (CssSyntax.IsNameCharacter(c) && identifier != "-")
+                builder.Append(c);
+            else
+                builder.Append('\\').Append(c);
+        }
+
+        return builder.ToString();
+    }
 }

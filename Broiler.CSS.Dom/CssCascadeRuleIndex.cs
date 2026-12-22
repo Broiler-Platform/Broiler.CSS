@@ -60,6 +60,7 @@ internal sealed class CssCascadeRuleIndex
     internal readonly record struct Entry(
         CssStyleRule Rule,
         CssOrigin Origin,
+        DomShadowRoot? Tree,
         CssAtRule[]? ContainerConditions,
         int LayerIndex);
 
@@ -69,10 +70,15 @@ internal sealed class CssCascadeRuleIndex
     /// <param name="PseudoElement">The pseudo-element, or null for the element itself.</param>
     /// <param name="Element">The selector without it, which the element has to match.</param>
     /// <param name="Specificity">That of the whole selector.</param>
+    /// <param name="Slot">
+    /// For <c>slot.wide::slotted(p)</c>, which is for a <c>p</c>, the selector of the slot the element has to be
+    /// in. Null for a selector without <c>::slotted()</c>.
+    /// </param>
     internal readonly record struct Target(
         string? PseudoElement,
         CssSelectorMatcher.ParsedSelector Element,
-        CssSpecificity Specificity);
+        CssSpecificity Specificity,
+        CssSelectorMatcher.ParsedSelector? Slot = null);
 
     private readonly Entry[] _entries;
     private readonly Target[]?[] _targets;
@@ -80,7 +86,8 @@ internal sealed class CssCascadeRuleIndex
     private readonly Dictionary<string, List<int>> _byClass;
     private readonly Dictionary<string, List<int>> _byType;
     private readonly List<int> _universal;
-    private readonly Dictionary<CssOrigin, CssCascadeLayerOrder> _layerOrders;
+    // Layers belong to their tree: the "base" of a component is not that of the page.
+    private readonly Dictionary<(CssOrigin Origin, DomShadowRoot? Tree), CssCascadeLayerOrder> _layerOrders;
     private readonly Lazy<bool> _declaresWritingMode;
 
     private CssCascadeRuleIndex(
@@ -89,7 +96,7 @@ internal sealed class CssCascadeRuleIndex
         Dictionary<string, List<int>> byClass,
         Dictionary<string, List<int>> byType,
         List<int> universal,
-        Dictionary<CssOrigin, CssCascadeLayerOrder> layerOrders)
+        Dictionary<(CssOrigin Origin, DomShadowRoot? Tree), CssCascadeLayerOrder> layerOrders)
     {
         _entries = entries;
         _targets = new Target[entries.Length][];
@@ -116,9 +123,9 @@ internal sealed class CssCascadeRuleIndex
     /// </summary>
     internal bool DeclaresWritingMode => _declaresWritingMode.Value;
 
-    /// <summary>The layer order registry for the given origin.</summary>
+    /// <summary>The layer order registry for the given origin, of the sheets that belong to no shadow tree.</summary>
     internal CssCascadeLayerOrder GetLayerOrder(CssOrigin origin = CssOrigin.Author) =>
-        _layerOrders.TryGetValue(origin, out var order) ? order : EmptyLayerOrder;
+        _layerOrders.TryGetValue((origin, null), out var order) ? order : EmptyLayerOrder;
 
     /// <summary>
     /// Builds an index over the sheets in cascade order. <paramref name="mediaApplies"/> and
@@ -126,7 +133,7 @@ internal sealed class CssCascadeRuleIndex
     /// <c>@container</c> groups are kept for per-element evaluation.
     /// </summary>
     internal static CssCascadeRuleIndex Build(
-        IReadOnlyList<(CssStyleSheet Sheet, CssOrigin Origin)> sheets,
+        IReadOnlyList<CssStyleEngine.StyleSheetEntry> sheets,
         Func<string, bool> mediaApplies,
         Func<string, bool> supportsApplies,
         CssCascadeLayerOrder? layerOrder = null)
@@ -137,19 +144,19 @@ internal sealed class CssCascadeRuleIndex
         var byType = new Dictionary<string, List<int>>(StringComparer.OrdinalIgnoreCase);
         var universal = new List<int>();
 
-        var layerOrders = new Dictionary<CssOrigin, CssCascadeLayerOrder>();
+        var layerOrders = new Dictionary<(CssOrigin Origin, DomShadowRoot? Tree), CssCascadeLayerOrder>();
         if (layerOrder is not null)
         {
-            layerOrders[CssOrigin.Author] = layerOrder;
+            layerOrders[(CssOrigin.Author, null)] = layerOrder;
         }
         else
         {
-            foreach (var (sheet, origin) in sheets)
+            foreach (var (sheet, origin, tree) in sheets)
             {
-                if (!layerOrders.TryGetValue(origin, out var order))
+                if (!layerOrders.TryGetValue((origin, tree), out var order))
                 {
                     order = new CssCascadeLayerOrder();
-                    layerOrders[origin] = order;
+                    layerOrders[(origin, tree)] = order;
                 }
                 order.Scan(sheet.Rules);
             }
@@ -205,6 +212,7 @@ internal sealed class CssCascadeRuleIndex
         void Walk(
             IReadOnlyList<CssRule> rules,
             CssOrigin origin,
+            DomShadowRoot? tree,
             List<CssAtRule>? containerConditions,
             int layerIndex)
         {
@@ -216,6 +224,7 @@ internal sealed class CssCascadeRuleIndex
                         entries.Add(new Entry(
                             styleRule,
                             origin,
+                            tree,
                             containerConditions is { Count: > 0 } ? [.. containerConditions] : null,
                             layerIndex));
                         File(entries.Count - 1, styleRule);
@@ -223,12 +232,12 @@ internal sealed class CssCascadeRuleIndex
 
                     case CssAtRule atRule when atRule.Name.Equals("media", StringComparison.OrdinalIgnoreCase):
                         if (mediaApplies(atRule.Prelude))
-                            Walk(atRule.Rules, origin, containerConditions, layerIndex);
+                            Walk(atRule.Rules, origin, tree, containerConditions, layerIndex);
                         break;
 
                     case CssAtRule atRule when atRule.Name.Equals("supports", StringComparison.OrdinalIgnoreCase):
                         if (supportsApplies(atRule.Prelude))
-                            Walk(atRule.Rules, origin, containerConditions, layerIndex);
+                            Walk(atRule.Rules, origin, tree, containerConditions, layerIndex);
                         break;
 
                     case CssAtRule atRule when atRule.Name.Equals("container", StringComparison.OrdinalIgnoreCase):
@@ -237,28 +246,28 @@ internal sealed class CssCascadeRuleIndex
                         var nested = containerConditions is null
                             ? [atRule]
                             : new List<CssAtRule>(containerConditions) { atRule };
-                        Walk(atRule.Rules, origin, nested, layerIndex);
+                        Walk(atRule.Rules, origin, tree, nested, layerIndex);
                         break;
                     }
 
                     case CssAtRule atRule when atRule.Name.Equals("layer", StringComparison.OrdinalIgnoreCase):
                         if (atRule.HasBlock)
                         {
-                            var nestedLayerIndex = layerOrders.TryGetValue(origin, out var order)
+                            var nestedLayerIndex = layerOrders.TryGetValue((origin, tree), out var order)
                                 ? order.GetLayerIndex(atRule)
                                 : layerIndex;
                             if (nestedLayerIndex < 0)
                                 nestedLayerIndex = layerIndex;
 
-                            Walk(atRule.Rules, origin, containerConditions, nestedLayerIndex);
+                            Walk(atRule.Rules, origin, tree, containerConditions, nestedLayerIndex);
                         }
                         break;
                 }
             }
         }
 
-        foreach (var (sheet, origin) in sheets)
-            Walk(sheet.Rules, origin, containerConditions: null, CssCascadeLayerOrder.UnlayeredIndex);
+        foreach (var (sheet, origin, tree) in sheets)
+            Walk(sheet.Rules, origin, tree, containerConditions: null, CssCascadeLayerOrder.UnlayeredIndex);
 
         return new CssCascadeRuleIndex([.. entries], byId, byClass, byType, universal, layerOrders);
     }
@@ -360,7 +369,7 @@ internal sealed class CssCascadeRuleIndex
     }
 
     /// <summary>The entry at <paramref name="index"/>, as returned by <see cref="CollectCandidates"/>.</summary>
-    internal Entry this[int index] => _entries[index];
+    internal ref readonly Entry this[int index] => ref _entries[index];
 
     /// <summary>
     /// What the rule at <paramref name="index"/> is for. Its selectors are read when it is first a candidate,
