@@ -9,6 +9,12 @@ internal enum Substitutions
     /// <summary>There are none.</summary>
     None,
 
+    /// <summary>
+    /// There are none, but the text of one is behind a <c>#</c> or an <c>@</c>, as in <c>#var(--x)</c>. That is a hash
+    /// with a parenthesis behind it, which no property takes but a custom one.
+    /// </summary>
+    Stray,
+
     /// <summary>All are written as they have to be. Whether the value is valid shows when they are substituted.</summary>
     Valid,
 
@@ -18,7 +24,7 @@ internal enum Substitutions
 
 /// <summary>
 /// Finds the functions in a value that are substituted, <c>var()</c> and <c>env()</c>, and checks how they are
-/// written.
+/// written. It also knows how to keep the tokens apart that come to stand next to each other then.
 /// </summary>
 /// <remarks>
 /// <para>
@@ -35,8 +41,9 @@ internal enum Substitutions
 /// <c>;</c> nor a <c>!</c>.
 /// </para>
 /// <para>
-/// The text of a function in a string is none, and nor is the end of a longer name, as in <c>myvar(--x)</c>. A name
-/// is what its escapes stand for, so that <c>v\61r(--x)</c> is a <c>var()</c>.
+/// The text of a function in a string is none, and nor is the end of a longer name, as in <c>myvar(--x)</c>, or the
+/// name of a hash or an at-keyword, as in <c>#var(--x)</c>. A name is what its escapes stand for, so that
+/// <c>v\61r(--x)</c> is a <c>var()</c>.
 /// </para>
 /// </remarks>
 internal static class SubstitutionSyntax
@@ -60,7 +67,7 @@ internal static class SubstitutionSyntax
             {
                 var name = index;
                 index = ConsumeName(value, index);
-                if (IsFunction(value, name, index, out var isEnv))
+                if (IsFunction(value, name, index, out var isEnv) && !IsBehindMark(value, name))
                     return new Function(name, index, isEnv);
             }
             else
@@ -99,6 +106,13 @@ internal static class SubstitutionSyntax
                 index = ConsumeName(value, index);
                 if (IsFunction(value, name, index, out var isEnv))
                 {
+                    // Its parenthesis is one like any other then.
+                    if (IsBehindMark(value, name))
+                    {
+                        result = result == Substitutions.None ? Substitutions.Stray : result;
+                        continue;
+                    }
+
                     if (!TryReadArguments(value, ref index, isEnv))
                         return Substitutions.Malformed;
 
@@ -198,6 +212,54 @@ internal static class SubstitutionSyntax
     }
 
     /// <summary>
+    /// What has to stand between two texts that are put together. Each of them is whole tokens, and the two that meet
+    /// must not be read as one. <paramref name="before"/> can be empty, and <paramref name="after"/> is not.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// White space stands between two that a value can have side by side, as in <c>1px 0</c>. It also stands behind a
+    /// <c>)</c>: the engine splits a value there, and a calculation can come out as a number.
+    /// </para>
+    /// <para>
+    /// An empty comment, which Chromium uses for this too, stands between two that no property takes side by side: a
+    /// name and a parenthesis, or a sign, a dot, a <c>#</c> or an <c>@</c> by itself and what touches it. White space
+    /// could make them valid. The sign in <c>calc(1px +var(--x))</c> is no operator, and the one in
+    /// <c>calc(1px + 2px)</c> is (CSS Values 4 §10.1).
+    /// </para>
+    /// </remarks>
+    public static string SeparatorBetween(ReadOnlySpan<char> before, ReadOnlySpan<char> after)
+    {
+        const string Comment = "/**/";
+
+        // Most functions stand behind one of these three. It takes a backslash to make one part of a name.
+        if (before.IsEmpty || (before[^1] is ' ' or '(' or ',' && !before.Contains('\\')))
+            return "";
+
+        var startsPart = StartsNameOrNumber(after);
+        var opensComment = before[^1] == '/' && after[0] == '*';
+        if (!startsPart && !opensComment && after[0] is not ('(' or '%' or '+' or '-' or '.'))
+            return "";
+
+        var last = LastTokenOf(before.ToString());
+        if (last is "+" or "-" or "." or "#" or "@" || (opensComment && last is "/"))
+            return Comment;
+        if (last is not ("%" or ")") && (last.IsEmpty || !IsInName(last, 0)))
+            return "";
+        if (!startsPart)
+            return Comment;
+
+        // The first white space behind an escape can be part of it.
+        return last.Contains('\\') ? "  " : " ";
+    }
+
+    /// <summary>
+    /// Whether <paramref name="value"/>, which has been substituted, has a comment from <see cref="SeparatorBetween"/>
+    /// in it. Only a custom property can have such a value. There is no other comment, as the parser has taken them out
+    /// of what is declared.
+    /// </summary>
+    public static bool HasSeparatingComment(string value) => CssSyntax.RemoveComments(value).Length < value.Length;
+
+    /// <summary>
     /// Whether it takes a closer look to see if <paramref name="value"/> has a function. Every declaration is asked,
     /// and few have the text of one. With a backslash, the name can be written in another way.
     /// </summary>
@@ -214,6 +276,9 @@ internal static class SubstitutionSyntax
         isEnv = IsFunctionNamed("env", value, start, end);
         return isEnv || IsFunctionNamed("var", value, start, end);
     }
+
+    // The name is that of a hash or an at-keyword then, and not that of a function.
+    private static bool IsBehindMark(string value, int start) => start > 0 && value[start - 1] is '#' or '@';
 
     /// <summary>
     /// Whether what is between <paramref name="start"/> and <paramref name="end"/>, which <see cref="ConsumeName"/>
@@ -280,14 +345,50 @@ internal static class SubstitutionSyntax
         return digits.IsEmpty || (value[index] == '-' && digits.ContainsAnyExcept('0')) ? index : end;
     }
 
+    // ---- Where two texts meet ----------------------------------------------
+
+    // The last token of the text, or nothing if that is a url left open, whose address goes on in what follows.
+    private static ReadOnlySpan<char> LastTokenOf(string text)
+    {
+        var start = 0;
+        for (var index = 0; index < text.Length;)
+        {
+            start = index;
+            if (IsInName(text, index))
+            {
+                index = ConsumeName(text, index);
+                if (IsUnquotedUrl(text, start, index) && ConsumeUrlAddress(text, index + 1) == text.Length)
+                    return [];
+            }
+            else
+            {
+                index = text[index] is '"' or '\'' ? ConsumeString(text, index, out _) : index + 1;
+            }
+        }
+
+        return text.AsSpan(start);
+    }
+
+    // A sign or a dot starts one only together with what follows it: `-a`, `+1` and `.5`, but not `- a`, `+a` or `.a`.
+    private static bool StartsNameOrNumber(ReadOnlySpan<char> text)
+    {
+        if (text[0] is not ('+' or '-' or '.'))
+            return IsInName(text, 0);
+        if (text[0] == '-' && text.Length > 1 && IsInName(text, 1))
+            return true;
+
+        var digit = text[0] != '.' && text.Length > 1 && text[1] == '.' ? 2 : 1;
+        return text.Length > digit && char.IsAsciiDigit(text[digit]);
+    }
+
     // ---- The text around them ----------------------------------------------
 
-    private static bool IsInName(string text, int index) =>
+    private static bool IsInName(ReadOnlySpan<char> text, int index) =>
         CssSyntax.IsNameCharacter(text[index]) || IsEscape(text, index);
 
     // A backslash at the end of the text is an escape too (CSS Syntax 3 §4.3.8).
-    private static bool IsEscape(string text, int index) =>
-        text[index] == '\\' && (index == text.Length - 1 || CssSyntax.IsValidEscape(text, index));
+    private static bool IsEscape(ReadOnlySpan<char> text, int index) =>
+        text[index] == '\\' && (index == text.Length - 1 || text[index + 1] is not ('\n' or '\r' or '\f'));
 
     // A carriage return and a line feed are one newline.
     private static int ConsumeEscape(string text, int index)

@@ -51,8 +51,8 @@ public sealed class CssStyleEngineInvalidationTests
     // The inline style, also where it reads another attribute.
     [InlineData("", "div", "", "style=color: red")]
     [InlineData("", "div", "style=width: attr(data-w type(<length>), 1px)", "data-w=5px")]
-    // An attr() no text spells out: the custom property gives its name.
-    [InlineData("div { --f: attr; width: var(--f)(data-w type(<length>), 1px); }", "div", "", "data-w=5px")]
+    // An attr() no text spells out: the custom property gives the name of the attribute.
+    [InlineData("div { --n: data-w; width: attr(var(--n) type(<length>), 1px); }", "div", "", "data-w=5px")]
     // The direction, which says where a line starts.
     [InlineData("div { margin-inline-start: 1px; }", "div", "", "dir=rtl")]
     // What a form control is sized by.

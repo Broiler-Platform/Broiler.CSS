@@ -142,6 +142,7 @@ public sealed partial class CssStyleEngine
             return CustomPropertyInvalidMarker;
 
         var sb = new StringBuilder(value.Length);
+        ReadOnlyMemory<char> last = default; // the text that was put in last
         bool invalid = false;
         // Whether a value that was put in leaves something open. Only the end of a sheet makes one that does.
         bool isOpen = false;
@@ -151,11 +152,11 @@ public sealed partial class CssStyleEngine
         {
             if (SubstitutionSyntax.Find(value, position) is not { } function)
             {
-                Append(value.AsSpan(position));
+                Append(value.AsMemory(position));
                 break;
             }
 
-            Append(value.AsSpan(position, function.Start - position));
+            Append(value.AsMemory(position, function.Start - position));
 
             int end = EndOf(function, value);
             string arguments = value[(function.Open + 1)..end];
@@ -172,7 +173,7 @@ public sealed partial class CssStyleEngine
             }
             else
             {
-                Append(replacement);
+                Append(replacement.AsMemory());
                 isOpen = isOpen || (depth == 0 && !isCustom &&
                     !ReferenceEquals(CssSyntax.CloseOpenConstructs(replacement), replacement));
             }
@@ -189,20 +190,23 @@ public sealed partial class CssStyleEngine
 
         if (invalid)
             return CustomPropertyInvalidMarker;
-        return isOpen ? CssSyntax.CloseOpenConstructs(sb.ToString()) : sb.ToString();
 
-        // A function stands for whole tokens. What touches it, as in `var(--a)0`, is another one, and white
-        // space keeps the two from being read as one. A calculation is no exception: it can become a number.
-        void Append(ReadOnlySpan<char> text)
+        // A fallback is only part of a value, and that of a custom property can be nearly anything.
+        var result = sb.ToString();
+        if (depth > 0 || isCustom)
+            return result;
+        if (SubstitutionSyntax.HasSeparatingComment(result))
+            return CustomPropertyInvalidMarker;
+        return isOpen ? CssSyntax.CloseOpenConstructs(result) : result;
+
+        // A function stands for whole tokens. What touches it, as in `var(--a)0` and `.var(--a)`, is another one.
+        void Append(ReadOnlyMemory<char> text)
         {
-            if (sb.Length > 0 && text.Length > 0 &&
-                (CssSyntax.IsNameCharacter(sb[^1]) || sb[^1] is '%' or ')') &&
-                (CssSyntax.IsNameCharacter(text[0]) || text[0] is '.' or '+' or '%'))
-            {
-                sb.Append(' ');
-            }
+            if (text.IsEmpty)
+                return;
 
-            sb.Append(text);
+            sb.Append(SubstitutionSyntax.SeparatorBetween(last.Span, text.Span)).Append(text);
+            last = text;
         }
     }
 

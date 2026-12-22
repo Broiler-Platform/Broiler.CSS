@@ -63,8 +63,8 @@ public sealed partial class CssStyleEngine
 
         // The parser drops such a declaration, but it has not seen what a var() puts together or a script sets. It
         // also keeps a block for the mere text of a var() in it, as in `{ a: "var(--x)" }`.
-        if (!IsCustomProperty(property) &&
-            (CssParser.HasStrayBlock(v) || (substitutions == Substitutions.None && v.StartsWith('{'))))
+        if (!IsCustomProperty(property) && (substitutions == Substitutions.Stray ||
+            CssParser.HasStrayBlock(v) || (substitutions == Substitutions.None && v.StartsWith('{'))))
         {
             return false;
         }

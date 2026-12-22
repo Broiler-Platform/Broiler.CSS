@@ -32,6 +32,7 @@ public static class CssDeclarationValidator
     /// under <c>writing-mode</c> (<see cref="CssPropertyNames.StripVendorPrefix"/>).
     /// Only a custom property may have a <c>{}</c> block, as in <c>red { }</c>. Any other
     /// accepts one as its whole value, and only while there is a substitution to make in it.
+    /// There is none in <c>#var(--x)</c>, which only a custom property may have either.
     /// </summary>
     /// <param name="property">The CSS property name (case-insensitive).</param>
     /// <param name="value">
