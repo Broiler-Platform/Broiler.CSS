@@ -35,6 +35,50 @@ public sealed class CssomRuleMetadataTests
     }
 
     [Theory]
+    [InlineData("(.a)", ".a", null)]
+    [InlineData("(.a:hover, #b, div)", ".a:hover, #b, div", null)]
+    [InlineData("(.a) to (.b)", ".a", ".b")]
+    [InlineData("(.a)to (.b)", ".a", ".b")]
+    [InlineData("( .a ) TO\n( > .b, & .c )", ".a", "> .b, & .c")]
+    [InlineData("to (.a)", null, ".a")]
+    [InlineData("", null, null)]
+    [InlineData(" ", null, null)]
+    [InlineData("(:is(.a, .b) [title=\") to (\"])", ":is(.a, .b) [title=\") to (\"]", null)]
+    [InlineData("/* x */ (/* . */.a) /* ) */ to/**/(.b)", ".a", ".b")]
+    [InlineData(@"(.a\))", @".a\)", null)]
+    [InlineData(@"(.a\ )", @".a\ ", null)]
+    // That its selectors are not valid, or not in this place, is not for the grammar to say.
+    [InlineData("(.a::before) to (:bogus)", ".a::before", ":bogus")]
+    public void The_Prelude_Of_A_Scope_Has_Two_Parts(string prelude, string? start, string? end)
+    {
+        Assert.True(CssomRuleMetadata.TryParseScopePrelude(prelude, out var scope));
+        Assert.Equal(new CssScopeMetadata(start, end), scope);
+    }
+
+    [Theory]
+    [InlineData("()")]
+    [InlineData("( )")]
+    [InlineData("to ()")]
+    [InlineData("(.a) to ()")]
+    [InlineData("(.a, )")]
+    [InlineData("(.a,, .b)")]
+    [InlineData(".a")]
+    [InlineData("(.a) .b")]
+    [InlineData("(.a) (.b)")]
+    [InlineData("(.a) to")]
+    [InlineData("(.a) to .b")]
+    [InlineData("(.a) to(.b)")]
+    [InlineData("(.a) to (.b) (.c)")]
+    [InlineData("(.a) from (.b)")]
+    [InlineData("to-x (.a)")]
+    [InlineData("(.a")]
+    public void Anything_Else_Is_No_Prelude_Of_A_Scope(string prelude)
+    {
+        Assert.False(CssomRuleMetadata.TryParseScopePrelude(prelude, out var scope));
+        Assert.Equal(default, scope);
+    }
+
+    [Theory]
     [InlineData("@keyframes spin { from { top: 0 } }", "spin")]
     [InlineData("@keyframes \"quoted\" { from { top: 0 } }", "quoted")]
     public void GetKeyframesName_Unquotes(string css, string expected)

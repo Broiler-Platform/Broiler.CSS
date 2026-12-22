@@ -345,6 +345,55 @@ public sealed class CssSelectorMatcherTests
         Assert.True(matcher.Matches(checkbox, "input:enabled:checked"));
     }
 
+    // :scope is the scoping root wherever it is, and no other element's: `:has(:scope)` asks for one that has the
+    // root in it. It was the element itself there, which is never in itself. In `of S` there was no root at all.
+    [Theory]
+    [InlineData(":scope > .inner", true)]
+    [InlineData(".inner:not(:scope)", true)]
+    [InlineData(".inner:is(:scope > *, p)", true)]
+    [InlineData(".outer:has(:scope) .inner", true)]
+    [InlineData(".outer:has(> :scope > .inner) *", true)]
+    [InlineData(".inner:has(:scope)", false)]
+    [InlineData(".outer:has(:is(:scope > .outer)) .inner", false)]
+    [InlineData(".inner:nth-child(1 of :not(:scope))", true)]
+    [InlineData(":nth-child(1 of :scope) > .inner", true)]
+    [InlineData(".inner:nth-child(1 of :scope)", false)]
+    public void Scope_Is_The_Scoping_Root_Wherever_It_Is(string selector, bool expected)
+    {
+        var (outer, scope, inner) = NestedElements();
+        Assert.Equal("outer", outer.ClassName);
+
+        Assert.Equal(expected, new CssSelectorMatcher().Matches(inner, selector, scope));
+    }
+
+    // Selectors 4 §"the-scope-pseudo"
+    [Fact]
+    public void Without_A_Scoping_Root_Scope_Is_The_Root_Element()
+    {
+        var (outer, scope, inner) = NestedElements();
+        var matcher = new CssSelectorMatcher();
+
+        Assert.True(matcher.Matches(outer, ":scope"));
+        Assert.False(matcher.Matches(scope, ":scope"));
+        Assert.True(matcher.Matches(inner, ":scope > :not(:scope) > .inner"));
+        Assert.True(matcher.Matches(outer, ".outer:has(:is(:scope > .scope))"));
+    }
+
+    private static (DomElement Outer, DomElement Scope, DomElement Inner) NestedElements()
+    {
+        var document = new DomDocument();
+        var elements = Array.ConvertAll(new[] { "outer", "scope", "inner" }, name =>
+        {
+            var element = document.CreateElement("div");
+            element.ClassName = name;
+            return element;
+        });
+        document.AppendChild(elements[0]);
+        elements[0].AppendChild(elements[1]);
+        elements[1].AppendChild(elements[2]);
+        return (elements[0], elements[1], elements[2]);
+    }
+
     // The user-action pseudo-classes match what the state provider reports of the element itself, and
     // nothing at all without one: a still render has nothing hovered, pressed or focused.
     [Fact]

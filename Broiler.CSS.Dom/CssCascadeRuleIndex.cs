@@ -41,7 +41,8 @@ namespace Broiler.CSS.Dom;
 /// lifetime, so a group that does not apply is dropped at build time and costs nothing per
 /// element. <c>@container</c> depends on the element being styled, so those conditions travel with
 /// the entry and are evaluated per candidate — but only for candidates, which is already far fewer
-/// evaluations than the scan performed.
+/// evaluations than the scan performed. So does the <c>@scope</c> that a rule is in, whose prelude is
+/// read once for all the rules in it.
 /// </para>
 /// <para>
 /// An index is immutable once built, but for what it remembers of the rules it has been asked about
@@ -55,14 +56,15 @@ internal sealed class CssCascadeRuleIndex
 {
     /// <summary>
     /// One style rule as the cascade will visit it: its origin, its position in document order,
-    /// and any element-dependent conditional groups enclosing it.
+    /// any element-dependent conditional groups enclosing it, and the innermost <c>@scope</c> around it.
     /// </summary>
     internal readonly record struct Entry(
         CssStyleRule Rule,
         CssOrigin Origin,
         DomShadowRoot? Tree,
         CssAtRule[]? ContainerConditions,
-        int LayerIndex);
+        int LayerIndex,
+        CssCascadeScope? Scope);
 
     private static readonly CssCascadeLayerOrder EmptyLayerOrder = new();
 
@@ -167,46 +169,60 @@ internal sealed class CssCascadeRuleIndex
             }
         }
 
-        void File(int entryIndex, CssStyleRule rule)
+        // A rule with no selectors at all can never match, and is not filed: under the universal
+        // bucket every element would pay for it.
+        void File(int entryIndex, CssStyleRule rule, CssCascadeScope? scope)
         {
-            var filed = false;
-
             foreach (var selector in rule.Selectors.Selectors)
             {
-                var key = CssSelectorParser.GetKey(selector.Text);
-                var bucket = key.Kind switch
+                if (FileUnder(CssSelectorParser.GetKey(selector.Text), entryIndex) ||
+                    (scope is not null && CssCascadeScope.IsForRoot(selector) && FileUnderAll(scope.RootKeys, entryIndex)))
                 {
-                    CssSelectorKeyKind.Id => byId,
-                    CssSelectorKeyKind.Class => byClass,
-                    CssSelectorKeyKind.Type => byType,
-                    _ => null,
-                };
-
-                if (bucket is null)
-                {
-                    // One unkeyable selector in the list makes the whole rule universal: the rule
-                    // is visited as a unit, and dropping it from the universal bucket because a
-                    // *different* selector in the same list was keyable would lose the match.
-                    universal.Add(entryIndex);
-                    return;
+                    continue;
                 }
 
-                var list = bucket.TryGetValue(key.Name, out var existing)
-                    ? existing
-                    : bucket[key.Name] = [];
+                // One unkeyable selector in the list makes the whole rule universal: the rule
+                // is visited as a unit, and dropping it from the universal bucket because a
+                // *different* selector in the same list was keyable would lose the match.
+                universal.Add(entryIndex);
+                return;
+            }
+        }
 
-                // A selector list may name the same key twice (`.a p, .b p`); one entry per bucket
-                // is enough, and duplicates would make the candidate merge do needless work.
-                if (list.Count == 0 || list[^1] != entryIndex)
-                    list.Add(entryIndex);
-
-                filed = true;
+        bool FileUnderAll(IReadOnlyList<CssSelectorKey> keys, int entryIndex)
+        {
+            foreach (var key in keys)
+            {
+                if (!FileUnder(key, entryIndex))
+                    return false;
             }
 
-            // A rule with no selectors at all can never match; filing it universally would only
-            // make every element pay for it.
-            if (!filed)
-                return;
+            return true;
+        }
+
+        bool FileUnder(CssSelectorKey key, int entryIndex)
+        {
+            var bucket = key.Kind switch
+            {
+                CssSelectorKeyKind.Id => byId,
+                CssSelectorKeyKind.Class => byClass,
+                CssSelectorKeyKind.Type => byType,
+                _ => null,
+            };
+
+            if (bucket is null)
+                return false;
+
+            var list = bucket.TryGetValue(key.Name, out var existing)
+                ? existing
+                : bucket[key.Name] = [];
+
+            // A selector list may name the same key twice (`.a p, .b p`); one entry per bucket
+            // is enough, and duplicates would make the candidate merge do needless work.
+            if (list.Count == 0 || list[^1] != entryIndex)
+                list.Add(entryIndex);
+
+            return true;
         }
 
         void Walk(
@@ -214,7 +230,8 @@ internal sealed class CssCascadeRuleIndex
             CssOrigin origin,
             DomShadowRoot? tree,
             List<CssAtRule>? containerConditions,
-            int layerIndex)
+            int layerIndex,
+            CssCascadeScope? scope)
         {
             foreach (var rule in rules)
             {
@@ -226,18 +243,19 @@ internal sealed class CssCascadeRuleIndex
                             origin,
                             tree,
                             containerConditions is { Count: > 0 } ? [.. containerConditions] : null,
-                            layerIndex));
-                        File(entries.Count - 1, styleRule);
+                            layerIndex,
+                            scope));
+                        File(entries.Count - 1, styleRule, scope);
                         break;
 
                     case CssAtRule atRule when atRule.Name.Equals("media", StringComparison.OrdinalIgnoreCase):
                         if (mediaApplies(atRule.Prelude))
-                            Walk(atRule.Rules, origin, tree, containerConditions, layerIndex);
+                            Walk(atRule.Rules, origin, tree, containerConditions, layerIndex, scope);
                         break;
 
                     case CssAtRule atRule when atRule.Name.Equals("supports", StringComparison.OrdinalIgnoreCase):
                         if (supportsApplies(atRule.Prelude))
-                            Walk(atRule.Rules, origin, tree, containerConditions, layerIndex);
+                            Walk(atRule.Rules, origin, tree, containerConditions, layerIndex, scope);
                         break;
 
                     case CssAtRule atRule when atRule.Name.Equals("container", StringComparison.OrdinalIgnoreCase):
@@ -246,9 +264,15 @@ internal sealed class CssCascadeRuleIndex
                         var nested = containerConditions is null
                             ? [atRule]
                             : new List<CssAtRule>(containerConditions) { atRule };
-                        Walk(atRule.Rules, origin, tree, nested, layerIndex);
+                        Walk(atRule.Rules, origin, tree, nested, layerIndex, scope);
                         break;
                     }
+
+                    case CssAtRule atRule when atRule.Name.Equals("scope", StringComparison.OrdinalIgnoreCase):
+                        // Element-dependent too, but for one that applies to no element.
+                        if (CssCascadeScope.Create(atRule, scope, tree) is { } innerScope)
+                            Walk(atRule.Rules, origin, tree, containerConditions, layerIndex, innerScope);
+                        break;
 
                     case CssAtRule atRule when atRule.Name.Equals("layer", StringComparison.OrdinalIgnoreCase):
                         if (atRule.HasBlock)
@@ -259,7 +283,7 @@ internal sealed class CssCascadeRuleIndex
 
                             // A block without an index has an invalid name, and nothing in it applies.
                             if (nestedLayerIndex >= 0)
-                                Walk(atRule.Rules, origin, tree, containerConditions, nestedLayerIndex);
+                                Walk(atRule.Rules, origin, tree, containerConditions, nestedLayerIndex, scope);
                         }
                         break;
                 }
@@ -267,7 +291,7 @@ internal sealed class CssCascadeRuleIndex
         }
 
         foreach (var (sheet, origin, tree) in sheets)
-            Walk(sheet.Rules, origin, tree, containerConditions: null, CssCascadeLayerOrder.UnlayeredIndex);
+            Walk(sheet.Rules, origin, tree, containerConditions: null, CssCascadeLayerOrder.UnlayeredIndex, scope: null);
 
         return new CssCascadeRuleIndex([.. entries], byId, byClass, byType, universal, layerOrders);
     }
@@ -378,5 +402,6 @@ internal sealed class CssCascadeRuleIndex
     /// more than half on the one with the longest selector lists.
     /// </summary>
     /// <remarks>Threads that race here read the same rule, so it does not matter whose array is kept.</remarks>
-    internal Target[] TargetsAt(int index) => _targets[index] ??= CssStyleEngine.TargetsOf(_entries[index].Rule);
+    internal Target[] TargetsAt(int index) =>
+        _targets[index] ??= CssStyleEngine.TargetsOf(_entries[index].Rule, isScoped: _entries[index].Scope is not null);
 }
