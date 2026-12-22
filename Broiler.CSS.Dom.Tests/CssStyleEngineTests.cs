@@ -480,6 +480,27 @@ public sealed class CssStyleEngineTests
         Assert.Same(untouchedCascade, engine.GetCascadedStyle(rows[2].Cell));
     }
 
+    // Only a link gets the style of one, in the older spelling as in the standard one. The older was guessed
+    // to match, so `:-webkit-any-link { color: green }` coloured every element of the page.
+    [Theory]
+    [InlineData(":-webkit-any-link", "a")]
+    [InlineData(":not(:-webkit-any-link)", "form input label p")]
+    [InlineData(":any-link", "a")]
+    [InlineData(":not(:any-link)", "form input label p")]
+    public void Any_Link_Styles_Only_Links_In_Either_Spelling(string selector, string styled)
+    {
+        var (document, _, body) = NewDocument();
+        foreach (var name in new[] { "form", "input", "label", "p" })
+            body.AppendChild(document.CreateElement(name));
+        Link(body, "#");
+
+        var engine = EngineWith(selector + " { color: green; }");
+
+        Assert.Equal(styled, string.Join(' ', body.ChildElements
+            .Where(element => engine.GetCascadedStyle(element).ContainsKey("color"))
+            .Select(element => element.LocalName)));
+    }
+
     // A visited link takes only its colours from its visited style -- in which :visited matches it and
     // :link does not -- each with the alpha of its unvisited colour; everything else, and every query
     // but the renderer's cascade, is as if it were not visited.
@@ -832,6 +853,34 @@ public sealed class CssStyleEngineTests
         var engine = EngineWith("div { color: var(--missing, crimson); }");
 
         Assert.Equal("crimson", engine.GetComputedStyle(div).GetPropertyValue("color"));
+    }
+
+    /// <summary>
+    /// A parenthesis in a string and an escaped one neither end a <c>var()</c> or an <c>env()</c> nor open
+    /// anything in it. <c>var(--none, ")")</c> ended in the string, and its last two characters were left over
+    /// in the value. An escaped comma belongs to the name of the property.
+    /// </summary>
+    [Theory]
+    [InlineData("content", "content: var(--none, \")\")", "\")\"")]
+    [InlineData("content", "content: \"<\" var(--none, \"a (b\") \">\"", "\"<\" \"a (b\" \">\"")]
+    [InlineData("content", "content: var(--none, \"\\\")\") 'c'", "\"\\\")\" 'c'")]
+    [InlineData("content", "content: var(--none, var(--none, ')')) \"c\"", "')' \"c\"")]
+    [InlineData("content", "--x: \"a\"; content: var(--x, \")\") \"c\"", "\"a\" \"c\"")]
+    [InlineData("content", "--x: var(--none, \")\") \"c\"; content: var(--x)", "\")\" \"c\"")]
+    [InlineData("content", "content: env(none, \")\") \"c\"", "\")\" \"c\"")]
+    [InlineData("font-family", "font-family: var(--none, a\\)b), serif", "a\\)b, serif")]
+    [InlineData("font-family", "font: 12px var(--none, \"A (B\"), serif", "\"A (B\", serif")]
+    [InlineData("width", "--a\\,b: 7px; width: var(--a\\,b, 3px)", "7px")]
+    public void Strings_And_Escapes_Are_No_Syntax_In_A_Substitution(string property, string declarations, string expected)
+    {
+        var (_, _, body) = NewDocument();
+        var div = body.OwnerDocument.CreateElement("div");
+        body.AppendChild(div);
+
+        var engine = EngineWith($"div {{ {declarations}; }}");
+
+        Assert.Equal(expected, engine.GetComputedStyle(div).GetPropertyValue(property));
+        Assert.Equal(expected, engine.GetCascadedStyle(div)[property]);
     }
 
     [Fact]

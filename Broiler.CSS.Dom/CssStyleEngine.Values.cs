@@ -133,7 +133,7 @@ public sealed partial class CssStyleEngine
 
             // Both "var(" and "env(" carry a 3-character name before the '('.
             int openParenIndex = fnIndex + 3;
-            int closeParenIndex = FindMatchingClosingParen(value, openParenIndex);
+            int closeParenIndex = CssSyntax.FindMatching(value, openParenIndex, '(', ')');
             if (closeParenIndex < 0)
             {
                 string inner = value[(openParenIndex + 1)..];
@@ -334,30 +334,14 @@ public sealed partial class CssStyleEngine
         }
     }
 
-    private static int FindMatchingClosingParen(string value, int openParenIndex)
-    {
-        int depth = 0;
-        for (int i = openParenIndex; i < value.Length; i++)
-        {
-            if (value[i] == '(')
-                depth++;
-            else if (value[i] == ')')
-            {
-                depth--;
-                if (depth == 0)
-                    return i;
-            }
-        }
-
-        return -1;
-    }
-
     private static int FindTopLevelChar(string value, char target)
     {
         int depth = 0;
         for (int i = 0; i < value.Length; i++)
         {
-            if (value[i] == '(')
+            if (value[i] == '\\')
+                i++;
+            else if (value[i] == '(')
                 depth++;
             else if (value[i] == ')')
                 depth--;

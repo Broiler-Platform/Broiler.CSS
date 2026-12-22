@@ -667,8 +667,9 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
                 "visited" => CssVisitedLinkMatching.Active && IsLink(element) && IsVisitedLink(element),
                 // :any-link is the union of the two, and unlike :visited it is knowable: it
                 // is any element that IS a hyperlink. It used to fall through to the lenient
-                // default below and match every element, not just links.
-                "any-link" => IsNamed(element, "a", "area") && element.HasAttribute("href"),
+                // default below and match every element, not just links, and so did its older
+                // spelling.
+                "any-link" or "-webkit-any-link" => IsNamed(element, "a", "area") && element.HasAttribute("href"),
                 // The user-action pseudo-classes (Selectors 4 §9) match what the state
                 // provider says the user is doing to the element: a page someone is using
                 // has an element under the pointer, one pressed, one focused. Without a
@@ -767,7 +768,7 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
         ],
         "placeholder-shown" => ["placeholder", "type", "value"],
         "link" or "visited" => ["href", "xlink:href"],
-        "any-link" => ["href"],
+        "any-link" or "-webkit-any-link" => ["href"],
         "lang" => ["lang", "xml:lang"],
         // A text field with dir="auto" takes its direction from its value.
         "dir" => ["dir", "value"],
@@ -1725,7 +1726,7 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
         // Linguistic / directionality
         "lang", "dir",
         // Location / link
-        "any-link", "link", "visited",
+        "any-link", "-webkit-any-link", "link", "visited",
         "target", "target-within",
         // User action
         "hover", "active", "focus", "focus-visible", "focus-within",
