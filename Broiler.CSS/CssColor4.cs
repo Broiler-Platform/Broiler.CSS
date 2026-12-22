@@ -443,7 +443,7 @@ public static class CssColor4
 
     /// <summary>
     /// One component of a relative colour: a channel keyword, a plain number or percentage,
-    /// <c>none</c>, or a <c>calc()</c> over those.
+    /// <c>none</c>, or a math function over those.
     /// </summary>
     private static bool TryRelativeComponent(
         string token, Dictionary<string, double> bindings, double? percentReference, out double value)
@@ -455,132 +455,50 @@ public static class CssColor4
         if (bindings.TryGetValue(token, out value))
             return true;
 
-        if (token.StartsWith("calc(", StringComparison.OrdinalIgnoreCase) && token.EndsWith(')'))
-            return TryEvaluateCalc(token[5..^1], bindings, percentReference, out value);
-
         // A percentage in a relative colour is relative to that component's own reference range in
         // the destination space, the same one the absolute notation uses.
-        return TryComponent(token, percentReference, out value);
+        if (!token.Contains('('))
+            return TryComponent(token, percentReference, out value);
+
+        var isRead = CssCalculation<ChannelUnits>.TryEvaluateFunction(
+            WithChannels(token, bindings), new ChannelUnits(percentReference), out var result);
+        value = result.Value;
+        return isRead;
     }
 
     /// <summary>
-    /// A <c>calc()</c> over the bound channel keywords: the four operators, parentheses and unary
-    /// minus. Deliberately no units, lengths or nested CSS functions — a relative colour's
-    /// arithmetic is on plain numbers, and anything richer is left unconverted rather than
-    /// half-evaluated. A percentage is the number it stands for in the component the <c>calc()</c>
-    /// is, so <c>calc(50%)</c> is what <c>50%</c> is. The two may be mixed, as in
-    /// <c>calc(l - 10%)</c>, which a browser rejects.
+    /// <paramref name="calculation"/> with a number in the place of each channel keyword, as in
+    /// <c>min(0.63, 0.47)</c> for <c>min(l, 0.47)</c>.
     /// </summary>
-    private static bool TryEvaluateCalc(
-        string expression, Dictionary<string, double> bindings, double? percentReference, out double value)
+    private static string WithChannels(string calculation, Dictionary<string, double> bindings)
     {
-        var position = 0;
-        value = 0;
-        if (!TryParseSum(expression, bindings, percentReference, ref position, out var result))
-            return false;
+        var bound = new StringBuilder(calculation.Length);
+        for (var index = 0; index < calculation.Length;)
+        {
+            var start = index;
+            while (index < calculation.Length && CssSyntax.IsNameCharacter(calculation[index]))
+                index++;
 
-        SkipSpace(expression, ref position);
-        if (position != expression.Length)
-            return false;
+            var word = calculation[start..index];
+            bound.Append(bindings.TryGetValue(word, out var channel) ? channel.ToString(CultureInfo.InvariantCulture) : word);
+            if (index < calculation.Length)
+                bound.Append(calculation[index++]);
+        }
 
-        value = result;
-        return true;
+        return bound.ToString();
     }
 
-    private static void SkipSpace(string text, ref int position)
+    /// <summary>
+    /// The one unit in the channel of a colour. A percentage is the number that it stands for there, so that
+    /// <c>calc(50%)</c> is what <c>50%</c> is, and does not mix with numbers. A hue has none.
+    /// </summary>
+    private readonly struct ChannelUnits(double? percentReference) : ICssUnits
     {
-        while (position < text.Length && char.IsWhiteSpace(text[position]))
-            position++;
-    }
-
-    private static bool TryParseSum(
-        string text, Dictionary<string, double> bindings, double? percentReference, ref int position, out double value)
-    {
-        if (!TryParseProduct(text, bindings, percentReference, ref position, out value))
-            return false;
-
-        while (true)
+        public bool TryResolve(double number, ReadOnlySpan<char> unit, out double value)
         {
-            SkipSpace(text, ref position);
-            if (position >= text.Length || (text[position] != '+' && text[position] != '-'))
-                return true;
-
-            var op = text[position++];
-            if (!TryParseProduct(text, bindings, percentReference, ref position, out var operand))
-                return false;
-            value = op == '+' ? value + operand : value - operand;
+            value = number / 100.0 * (percentReference ?? 0);
+            return unit is "%" && percentReference is not null;
         }
-    }
-
-    private static bool TryParseProduct(
-        string text, Dictionary<string, double> bindings, double? percentReference, ref int position, out double value)
-    {
-        if (!TryParseUnary(text, bindings, percentReference, ref position, out value))
-            return false;
-
-        while (true)
-        {
-            SkipSpace(text, ref position);
-            if (position >= text.Length || (text[position] != '*' && text[position] != '/'))
-                return true;
-
-            var op = text[position++];
-            if (!TryParseUnary(text, bindings, percentReference, ref position, out var operand))
-                return false;
-            if (op == '/' && operand == 0)
-                return false;
-            value = op == '*' ? value * operand : value / operand;
-        }
-    }
-
-    private static bool TryParseUnary(
-        string text, Dictionary<string, double> bindings, double? percentReference, ref int position, out double value)
-    {
-        value = 0;
-        SkipSpace(text, ref position);
-        if (position >= text.Length)
-            return false;
-
-        if (text[position] == '-')
-        {
-            position++;
-            if (!TryParseUnary(text, bindings, percentReference, ref position, out value))
-                return false;
-            value = -value;
-            return true;
-        }
-
-        if (text[position] == '+')
-        {
-            position++;
-            return TryParseUnary(text, bindings, percentReference, ref position, out value);
-        }
-
-        if (text[position] == '(')
-        {
-            position++;
-            if (!TryParseSum(text, bindings, percentReference, ref position, out value))
-                return false;
-            SkipSpace(text, ref position);
-            if (position >= text.Length || text[position] != ')')
-                return false;
-            position++;
-            return true;
-        }
-
-        var start = position;
-        while (position < text.Length &&
-            (char.IsLetterOrDigit(text[position]) || text[position] is '.' or '%' or '-'))
-        {
-            position++;
-        }
-
-        if (position == start)
-            return false;
-
-        var token = text[start..position];
-        return bindings.TryGetValue(token, out value) ||
-            TryNumberOrPercentage(token, percentReference, out value);
     }
 
     /// <summary>Re-spells a resolved relative colour as the equivalent absolute one, so the single
