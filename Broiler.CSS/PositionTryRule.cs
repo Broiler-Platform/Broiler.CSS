@@ -21,8 +21,8 @@ namespace Broiler.CSS;
 /// resolved declarations to boxes.
 ///
 /// The grammar is intentionally the resolver's original regex approach (the CSS
-/// rule serializer does not round-trip the <c>@position-try</c> at-rule), ported
-/// verbatim: CSS comments are stripped first (a comment inside a rule body may
+/// rule serializer does not round-trip the <c>@position-try</c> at-rule): CSS
+/// comments are stripped first (a comment inside a rule body may
 /// contain <c>:</c>/<c>;</c> that would corrupt declaration parsing), duplicate
 /// rule names and duplicate declarations are last-wins, and declaration names are
 /// matched case-insensitively.
@@ -30,13 +30,13 @@ namespace Broiler.CSS;
 public static partial class PositionTryRule
 {
     private static readonly Regex RulePattern = PositionTryRuleRegex();
-    private static readonly Regex CommentPattern = CssCommentRegex();
 
     /// <summary>
     /// Parses every <c>@position-try --name { … }</c> at-rule in one stylesheet's
     /// text into a map from rule name to its declaration block. Rule names are
     /// case-sensitive (ordinal); declaration property names are case-insensitive.
-    /// Later duplicates win.
+    /// Later duplicates win. The end of the sheet closes a rule that is still open,
+    /// and what is open in it.
     /// </summary>
     /// <remarks>
     /// Read-only to its caller at both levels. Handing back a <see cref="Dictionary{TKey,
@@ -59,12 +59,18 @@ public static partial class PositionTryRule
 
         // Strip CSS comments first: a comment inside a @position-try body
         // (common in WPT, e.g. "/* 2: position right */") contains ':' and ';'
-        // that would otherwise corrupt declaration parsing.
-        var styleText = CommentPattern.Replace(cssText, " ");
+        // that would otherwise corrupt declaration parsing. Each leaves a space,
+        // as it may be all there is between "@position-try" and the name or
+        // between two values. One that is still open runs to the end of the sheet.
+        // The "/*" of `content: "a/*b"` opens no comment; taken for one, it hid
+        // every rule up to the end of the next real comment.
+        var styleText = CssSyntax.ReplaceComments(cssText, " ");
         foreach (Match m in RulePattern.Matches(styleText))
         {
             var name = m.Groups["name"].Value;
             var body = m.Groups["body"].Value;
+            if (!m.Groups["close"].Success)
+                body = CssSyntax.CloseOpenConstructs(body);
             var props = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             foreach (var decl in body.Split(';'))
             {
@@ -93,9 +99,6 @@ public static partial class PositionTryRule
         return [.. value.Split(',').Select(n => n.Trim())];
     }
 
-    [GeneratedRegex(@"@position-try\s+(?<name>--[a-zA-Z0-9_-]+)\s*\{(?<body>[^}]*)\}", RegexOptions.IgnoreCase | RegexOptions.Compiled)]
+    [GeneratedRegex(@"@position-try\s+(?<name>--[a-zA-Z0-9_-]+)\s*\{(?<body>[^}]*)(?<close>\})?", RegexOptions.IgnoreCase | RegexOptions.Compiled)]
     private static partial Regex PositionTryRuleRegex();
-
-    [GeneratedRegex(@"/\*.*?\*/", RegexOptions.Compiled | RegexOptions.Singleline)]
-    private static partial Regex CssCommentRegex();
 }

@@ -769,6 +769,14 @@ public sealed class CssStyleEngineContainerQueryTests
     [InlineData("container: other / size; container-name: main; container-type: inline-size", true, true, true)]
     [InlineData("container: main / inline-size; container-type: normal", true, false, false)]
     [InlineData("container: main / inline-size; container-name: other", false, false, true)]
+    // A variable can hold any of it, also the slash. Without a value it resets both.
+    [InlineData("--c: main / inline-size; container: var(--c)", true, true, true)]
+    [InlineData("--c: main; container: var(--c) / inline-size", true, true, true)]
+    [InlineData("--c: inline-size; container: main / var(--c)", true, true, true)]
+    [InlineData("container: main / var(--undefined, inline-size)", true, true, true)]
+    [InlineData("container: main / var(--undefined)", false, false, false)]
+    [InlineData("container: main / inline-size; container: var(--undefined)", false, false, false)]
+    [InlineData("--c: inline-size; container-type: var(--c); --n: main; container-name: var(--n)", true, true, true)]
     // An invalid value is no declaration, so that an earlier one stands.
     [InlineData("container: main / foo", false, false, false)]
     [InlineData("container: / inline-size", false, false, false)]
@@ -794,6 +802,46 @@ public sealed class CssStyleEngineContainerQueryTests
     [InlineData("container: main / inline-size;", false)]
     public void Shorthand_Tells_Size_From_Inline_Size(string container, bool applies) =>
         Assert.Equal(applies, Applies("(min-height: 50px)", container + "width: 100px; height: 100px;"));
+
+    // The size of a container can be in a variable as well.
+    [Theory]
+    [InlineData("--w: 100px; width: var(--w); height: var(--w);", true)]
+    [InlineData("--w: 50px; width: calc(var(--w) * 2); height: calc(var(--w) * 2);", true)]
+    [InlineData("--w: 50px; width: calc(var(--w) * 2); height: var(--w);", false)]
+    [InlineData("--w: 50px; width: var(--w); height: calc(var(--w) * 2);", false)]
+    public void Container_Can_Have_Its_Size_From_A_Variable(string size, bool applies) =>
+        Assert.Equal(applies, Applies("(width >= 100px) and (height >= 100px)", "container-type: size;" + size));
+
+    // Its size is remembered, and the variable can be that of an element further out. A host whose inline
+    // styles are not in the document clears the results of what a change of them reaches.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Container_Follows_The_Variable_It_Has_Its_Size_From(bool byHost)
+    {
+        var (engine, target) = BuildStyleScoped("@container (min-width: 100px) { div { color: rgb(1, 2, 3); } }",
+            "--w: 100px;", "container-type: inline-size; width: var(--w);");
+        var container = target.ParentElement!;
+        var outer = container.ParentElement!;
+        var inline = outer.GetAttribute("style");
+        engine.SetInlineStyleSource(element => ReferenceEquals(element, outer) ? inline : element.GetAttribute("style"));
+        Assert.Equal("rgb(1, 2, 3)", ColorOf(engine, target));
+
+        Change("--w: 50px;");
+        Assert.Equal("rgb(0, 0, 0)", ColorOf(engine, target));
+
+        Change("--w: 200px;");
+        Assert.Equal("rgb(1, 2, 3)", ColorOf(engine, target));
+
+        void Change(string style)
+        {
+            inline = style;
+            if (byHost)
+                engine.InvalidateComputedStyleCaches(new HashSet<DomElement> { outer, container, target });
+            else
+                outer.SetAttribute("style", style);
+        }
+    }
 
     // In a sheet each of its longhands competes with the declarations of that longhand, by the cascade.
     [Theory]
@@ -1004,7 +1052,7 @@ public sealed class CssStyleEngineContainerQueryTests
         Assert.Equal(applies, Applies(prelude, NamedContainer));
 
     // ──────── what the name and the type of a container come to ────────
-    // Both were read as they are written, valid or not. The outcomes are Chromium's, here and below.
+    // Any value was taken for valid, and a type only by itself. The outcomes are Chromium's, here and below.
 
     [Theory]
     // A type can have `scroll-state` and `anchored` beside the size, or without one.
@@ -1027,8 +1075,6 @@ public sealed class CssStyleEngineContainerQueryTests
     [InlineData("container-name: env(n, main); container-type: inline-size", true, true, true)]
     [InlineData("--t: inline-size; container-name: main; container-type: var(--t)", true, true, true)]
     [InlineData("--t: scroll-state; container-name: main; container-type: inline-size var(--t)", true, true, true)]
-    [InlineData("--n: main; container: var(--n) / size", true, true, true)]
-    [InlineData("--t: size; container: main / var(--t)", true, true, true)]
     // If that makes the declaration invalid, the earlier one does not come back.
     [InlineData("--n: 5; container-name: main; container-name: var(--n); container-type: inline-size", false, false, true)]
     [InlineData("--n: none; container-name: main var(--n); container-type: inline-size", false, false, true)]
@@ -1036,13 +1082,11 @@ public sealed class CssStyleEngineContainerQueryTests
     [InlineData("--t: foo; container-name: main; container-type: inline-size; container-type: var(--t)", true, false, false)]
     [InlineData("--t: size; container-name: main; container-type: inline-size var(--t)", true, false, false)]
     // The shorthand is taken apart once a var() in it has its value, and sets neither if it is invalid then.
-    [InlineData("--c: main / inline-size; container: var(--c)", true, true, true)]
     [InlineData("container: main var(--c, / inline-size)", true, true, true)]
     [InlineData("--c: main size; container: var(--c)", true, false, false)] // `size` is a name here
     [InlineData("--c: main / size; container: var(--c); container-type: normal", true, false, false)]
     [InlineData("container-type: size; container: var(--c, main)", true, false, false)]
     [InlineData("--n: 5; container: var(--n) / inline-size", false, false, false)]
-    [InlineData("container-name: main; container-type: size; container: main / var(--t)", false, false, false)]
     public void Container_Is_Found_By_What_Its_Name_And_Type_Come_To(
         string container, bool byName, bool byNameAndSize, bool bySize) =>
         AssertFound(container, byName, byNameAndSize, bySize);

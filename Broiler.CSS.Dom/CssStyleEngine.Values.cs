@@ -100,7 +100,13 @@ public sealed partial class CssStyleEngine
     /// The value of a custom property. The marker makes the reference invalid unless it has a fallback,
     /// and null leaves it as it is written.
     /// </param>
-    private static string ResolveKnownCustomProperties(string value, Func<string, string?> valueOf, int depth = 0)
+    /// <param name="isCustom">
+    /// Whether <paramref name="value"/> is that of a custom property. What the end of a sheet left open in
+    /// one, as in <c>--p: calc(1px</c>, is still open in the value that refers to it, and takes in what
+    /// follows the <c>var()</c>. Only the end of another property's value closes it, as in Chromium.
+    /// </param>
+    private static string ResolveKnownCustomProperties(
+        string value, Func<string, string?> valueOf, int depth = 0, bool isCustom = false)
     {
         if (!ContainsSubstitutionFunction(value))
             return value;
@@ -110,6 +116,8 @@ public sealed partial class CssStyleEngine
         var sb = new StringBuilder(value.Length);
         bool changed = false;
         bool invalid = false;
+        // Whether a value that was put in leaves something open. Only the end of a sheet makes one that does.
+        bool isOpen = false;
         int position = 0;
 
         while (position < value.Length)
@@ -170,6 +178,8 @@ public sealed partial class CssStyleEngine
             {
                 sb.Append(replacement);
                 changed = true;
+                isOpen = isOpen || (depth == 0 && !isCustom &&
+                    !ReferenceEquals(CssSyntax.CloseOpenConstructs(replacement), replacement));
             }
 
             // Guard against exponential blowup of non-cyclic var() chains: once
@@ -184,7 +194,9 @@ public sealed partial class CssStyleEngine
 
         if (invalid)
             return CustomPropertyInvalidMarker;
-        return changed ? sb.ToString() : value;
+        if (!changed)
+            return value;
+        return isOpen ? CssSyntax.CloseOpenConstructs(sb.ToString()) : sb.ToString();
     }
 
     private static string ResolveVarFunction(string inner, Func<string, string?> valueOf, int depth)
