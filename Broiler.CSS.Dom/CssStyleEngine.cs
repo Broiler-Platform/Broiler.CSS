@@ -510,7 +510,7 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
         ResolveCssWideKeywordProperties(computed, parentProps);
 
         // 4. Shorthand expansion and attr() length substitution.
-        ExpandCssShorthands(computed);
+        ExpandCssShorthands(computed, cascaded: true);
         ResolveLengthAttrFunctions(computed, element, _attributesReadByAttr);
 
         // 5. Relative font-weight keywords need the inherited numeric weight.
@@ -789,7 +789,7 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
         ResolveCssWideKeywordProperties(computed, parentStyle);
 
         // 5. Shorthand expansion and attr() length substitution.
-        ExpandCssShorthands(computed);
+        ExpandCssShorthands(computed, cascaded: true);
         ResolveLengthAttrFunctions(computed, element, _attributesReadByAttr);
 
         // 6. Relative font-weight keywords need the inherited numeric weight.
@@ -1359,7 +1359,7 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
     /// its own, because it keeps any already-present longhand regardless of origin.
     /// Reuses the canonical <see cref="ExpandCssShorthands"/> expander on the isolated
     /// declaration, so every modelled shorthand (margin/padding, the border families,
-    /// background, font, outline, inset, and the CSS-logical box shorthands) takes part
+    /// background, font, outline, inset, container, and the CSS-logical box shorthands) takes part
     /// with a single implementation. A property the expander does not model produces no
     /// extra keys, so nothing is seeded (a no-op).
     /// </summary>

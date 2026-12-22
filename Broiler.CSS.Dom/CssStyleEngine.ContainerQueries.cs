@@ -144,12 +144,12 @@ public sealed partial class CssStyleEngine
     }
 
     /// <summary>
-    /// Whether what <see cref="SplitContainerName"/> took for a name is a <c>&lt;container-name&gt;</c>: an
-    /// identifier other than <c>none</c>, <c>default</c> and the CSS-wide keywords. The segments of a
-    /// layer's name are identifiers that exclude the last two as well.
+    /// Whether <paramref name="name"/> is a <c>&lt;container-name&gt;</c>, in a query or in a declaration: an
+    /// identifier other than <c>none</c>, <c>and</c>, <c>or</c>, <c>not</c>, <c>default</c> and the CSS-wide
+    /// keywords. The segments of a layer's name are identifiers that exclude the last two as well.
     /// </summary>
     private static bool IsContainerName(string? name) =>
-        CssLayerNameMetadata.IsValidSegment(name) && !IsKeyword(name, "none");
+        name is not null && CssLayerNameMetadata.IsValidSegment(name) && !IsKeyword(name, "none") && !IsCombinator(name);
 
     /// <summary>
     /// The size container found for a query, by <paramref name="QueriedName"/> if the query has one.

@@ -91,6 +91,46 @@ public sealed class CssDeclarationValidatorTests
     [InlineData("width", "min(50%, var(--x))", true)]      // substitution deferred
     [InlineData("opacity", "clamp(0, 0.5, 1)", true)]      // <number> property, allowed
     [InlineData("line-height", "min(1.5, 2)", true)]       // <number> property, allowed
+    // container is <'container-name'> [ / <'container-type'> ]?. All of these are as in Chromium.
+    [InlineData("container", "main", true)]
+    [InlineData("container", "Side main / Size", true)]
+    [InlineData("container", "main/inline-size", true)]
+    [InlineData("container", "main / normal", true)]
+    [InlineData("container", "none / size", true)]
+    [InlineData("container", "--main / size", true)]
+    [InlineData("container", "inline-size", true)]                        // a name like any other
+    [InlineData("container", "Inherit", true)]
+    [InlineData("container", "var(--name) / foo", true)]
+    [InlineData("container", "main / scroll-state", true)]
+    [InlineData("container", "main / scroll-state inline-size", true)]
+    [InlineData("container", "main / size anchored scroll-state", true)]  // CSS Anchor Positioning 2
+    [InlineData("container", "a\\/b / size", true)]
+    [InlineData("container", "a\\ b / size", true)]
+    [InlineData("container", "\\31 23 / size", true)]                     // the name 123
+    [InlineData("container", "\\31  23 / size", false)]                   // the name 1, and 23 is none
+    [InlineData("container", "main /", false)]
+    [InlineData("container", "/ size", false)]
+    [InlineData("container", "/", false)]
+    [InlineData("container", "main / foo", false)]
+    [InlineData("container", "main / none", false)]
+    [InlineData("container", "main / inherit", false)]
+    [InlineData("container", "main / size / size", false)]
+    [InlineData("container", "main // size", false)]
+    [InlineData("container", "main / size inline-size", false)]
+    [InlineData("container", "main / size size", false)]
+    [InlineData("container", "main / normal size", false)]
+    [InlineData("container", "main / scroll-state scroll-state", false)]
+    [InlineData("container", "main none", false)]
+    [InlineData("container", "none main / size", false)]
+    [InlineData("container", "inherit / size", false)]
+    [InlineData("container", "main default", false)]
+    [InlineData("container", "And", false)]
+    [InlineData("container", "main or / size", false)]
+    [InlineData("container", "not / size", false)]
+    [InlineData("container", "5main", false)]
+    [InlineData("container", "\"main\" / size", false)]
+    [InlineData("container", "main, side / size", false)]
+    [InlineData("container", "main(side) / size", false)]
     public void IsAcceptableDeclarationValue_Matches_The_Cascade_Table(
         string property, string value, bool expected)
     {
