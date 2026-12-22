@@ -80,6 +80,9 @@ public sealed partial class CssStyleEngine
         if (IsKeyword(property, All))
             return false;
 
+        if (!IsCustomProperty(property) && !IsLightDarkValid(v))
+            return false;
+
         // A radius is checked in full by all of its names, as they compete for the corners: an invalid `border-radius`
         // would take the place of a valid corner.
         if (IsRadiusProperty(property))
@@ -313,6 +316,9 @@ public sealed partial class CssStyleEngine
 
             case "background":
                 return IsAcceptableBackgroundShorthand(v);
+
+            case "color-scheme":
+                return IsColorSchemeValue(v);
 
             case "container":
                 return IsContainerShorthand(v);

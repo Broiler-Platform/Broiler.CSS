@@ -48,6 +48,7 @@ public sealed partial class CssStyleEngine
             Remove(_cascadedStyleCache, elements, static key => key.Element);
             Remove(_customPropertyCache, elements, static key => key.Element);
             Remove(_textColorCache, elements, static key => key.Element);
+            Remove(_darkSchemeCache, elements, static key => key.Element);
             Remove(_fontSizeCache, elements, static key => key.Element);
             foreach (var flows in _flows.Values)
             {
@@ -267,6 +268,7 @@ public sealed partial class CssStyleEngine
             _sparseCache.Clear();
             _customPropertyCache.Clear();
             _textColorCache.Clear();
+            _darkSchemeCache.Clear();
             _fontSizeCache.Clear();
             foreach (var flows in _flows.Values)
                 flows.Clear();

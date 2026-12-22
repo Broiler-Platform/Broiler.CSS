@@ -99,6 +99,8 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
     // the memo each would look for it up to the nearest ancestor that declares one. Same lifecycle and
     // generation guard as the others.
     private readonly ConcurrentDictionary<(DomElement Element, RenderMode Mode), string?> _textColorCache = new();
+    // Whether their color scheme is a dark one (IsDark), for the same reason.
+    private readonly ConcurrentDictionary<(DomElement Element, RenderMode Mode), bool> _darkSchemeCache = new();
     // And their font size in the renderer (RendererFontSizeOf), for the same reason.
     private readonly ConcurrentDictionary<(DomElement Element, RenderMode Mode), RendererFontSize> _fontSizeCache = new();
     // The flow that elements pass down to their children (FlowOf), by render mode. Most documents declare
@@ -1058,10 +1060,10 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
 
     /// <summary>
     /// The map a style is computed in: the cascaded declarations of the element (or of its
-    /// pseudo-element), their <c>var()</c> and <c>env()</c> functions substituted and what can be
-    /// calculated calculated, with its resolved custom properties in place of the declared ones. A value
-    /// that is invalid then is <c>unset</c>, and that of a custom property empty. One that comes to a revert
-    /// keyword is that of a declaration below: see <see cref="ResolveSlot"/>.
+    /// pseudo-element), their <c>var()</c> and <c>env()</c> functions substituted, what can be calculated
+    /// calculated and each <c>light-dark()</c> resolved, with its resolved custom properties in place of the
+    /// declared ones. A value that is invalid then is <c>unset</c>, and that of a custom property empty. One
+    /// that comes to a revert keyword is that of a declaration below: see <see cref="ResolveSlot"/>.
     /// </summary>
     /// <param name="room">How many more properties the caller expects to add.</param>
     private Dictionary<string, string> CreateStyleMap(
@@ -1104,6 +1106,8 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
                 Add(kv.Key, ResolveLonghand(kv.Key, kv.Value, customProperties));
             }
         }
+
+        ResolveLightDark(map, element, pseudoElement);
 
         // A custom property is there also when it is invalid. The renderer would look for one that is
         // missing further up the tree.

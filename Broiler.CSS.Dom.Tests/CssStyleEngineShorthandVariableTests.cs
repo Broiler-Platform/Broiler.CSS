@@ -185,7 +185,6 @@ public sealed class CssStyleEngineShorthandVariableTests
     // A unit or a function that the engine does not know may fit, and the other parts are not lost for it.
     [Theory]
     [InlineData("--v: 1cqw round(1.4px, 1px); margin: var(--v)", "margin-top: 1cqw; margin-right: round(1.4px, 1px)")]
-    [InlineData("--v: 1px solid light-dark(red, blue); border: var(--v)", "border-left-style: solid; border-left-color: light-dark(red, blue)")]
     [InlineData("--v: 1px solid if(else: red); border: var(--v)", "border-left-style: solid; border-left-color: if(else: red)")]
     [InlineData("--v: 1px solid -webkit-link; border: var(--v)", "border-left-style: solid; border-left-color: -webkit-link")]
     [InlineData("--v: linear-gradient(red, blue) text; background: var(--v)", "background-image: linear-gradient(red, blue)")]

@@ -12,7 +12,8 @@ namespace Broiler.CSS.Dom;
 // unit-testable in isolation.
 public sealed partial class CssStyleEngine
 {
-    // How deep the fallback of a var() or an env() may be nested in the fallback of another.
+    // How deep the fallback of a var() or an env() may be nested in the fallback of another, and a light-dark() in
+    // another one.
     private const int MaxFallbackNesting = 32;
 
     // CSS Custom Properties: a var() reference is substituted with the
@@ -176,11 +177,11 @@ public sealed partial class CssStyleEngine
         {
             if (SubstitutionSyntax.Find(value, position) is not { } function)
             {
-                Append(value.AsSpan(position));
+                AppendTokens(sb, value.AsSpan(position));
                 break;
             }
 
-            Append(value.AsSpan(position, function.Start - position));
+            AppendTokens(sb, value.AsSpan(position, function.Start - position));
 
             int end = EndOf(function, value);
             string arguments = value[(function.Open + 1)..end];
@@ -197,7 +198,7 @@ public sealed partial class CssStyleEngine
             }
             else
             {
-                Append(replacement);
+                AppendTokens(sb, replacement);
                 isOpen = isOpen || (depth == 0 && !isCustom &&
                     !ReferenceEquals(CssSyntax.CloseOpenConstructs(replacement), replacement));
             }
@@ -215,20 +216,23 @@ public sealed partial class CssStyleEngine
         if (invalid)
             return CustomPropertyInvalidMarker;
         return isOpen ? CssSyntax.CloseOpenConstructs(sb.ToString()) : sb.ToString();
+    }
 
-        // A function stands for whole tokens. What touches it, as in `var(--a)0`, is another one, and white
-        // space keeps the two from being read as one. A calculation is no exception: it can become a number.
-        void Append(ReadOnlySpan<char> text)
+    /// <summary>
+    /// Appends what is put in the place of a function, or what is next to one. A function stands for whole tokens. What
+    /// touches it, as in <c>var(--a)0</c>, is another one, and white space keeps the two from being read as one. A
+    /// calculation is no exception: it can become a number.
+    /// </summary>
+    private static void AppendTokens(StringBuilder sb, ReadOnlySpan<char> text)
+    {
+        if (sb.Length > 0 && text.Length > 0 &&
+            (CssSyntax.IsNameCharacter(sb[^1]) || sb[^1] is '%' or ')') &&
+            (CssSyntax.IsNameCharacter(text[0]) || text[0] is '.' or '+' or '%'))
         {
-            if (sb.Length > 0 && text.Length > 0 &&
-                (CssSyntax.IsNameCharacter(sb[^1]) || sb[^1] is '%' or ')') &&
-                (CssSyntax.IsNameCharacter(text[0]) || text[0] is '.' or '+' or '%'))
-            {
-                sb.Append(' ');
-            }
-
-            sb.Append(text);
+            sb.Append(' ');
         }
+
+        sb.Append(text);
     }
 
     /// <summary>
