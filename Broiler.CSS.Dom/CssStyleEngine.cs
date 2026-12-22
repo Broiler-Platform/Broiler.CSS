@@ -956,7 +956,7 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
                     continue;
                 }
 
-                ApplyStyleRule(entry.Rule, entry.Origin, entry.LayerIndex, element, pseudoElement, winners, ref order);
+                ApplyStyleRule(entry.Rule, ruleIndex.TargetsAt(candidate), entry.Origin, entry.LayerIndex, element, pseudoElement, winners, ref order);
             }
         }
         else
@@ -1165,7 +1165,7 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
             switch (rule)
             {
                 case CssStyleRule styleRule:
-                    ApplyStyleRule(styleRule, origin, layerIndex, element, pseudoElement, winners, ref order);
+                    ApplyStyleRule(styleRule, TargetsOf(styleRule), origin, layerIndex, element, pseudoElement, winners, ref order);
                     break;
 
                 case CssAtRule atRule when atRule.Name.Equals("media", StringComparison.OrdinalIgnoreCase):
@@ -1214,6 +1214,7 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
 
     private void ApplyStyleRule(
         CssStyleRule styleRule,
+        CssCascadeRuleIndex.Target[] targets,
         CssOrigin origin,
         int layerIndex,
         DomElement element,
@@ -1222,15 +1223,15 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
         ref int order)
     {
         var bestSpecificity = -1;
-        foreach (var selector in styleRule.Selectors.Selectors)
+        foreach (var target in targets)
         {
-            if (SelectorMatchesComputedStyleTarget(element, CssSyntax.TrimPreservingEscapes(selector.Text), pseudoElement))
+            if (target.PseudoElement == pseudoElement && target.Element.Matches(_matcher, element))
             {
                 // Specificity is computed once at parse time and stored on the
                 // selector (CssSelector.Specificity); reuse it rather than
                 // re-parsing the selector text on every match in the cascade hot
                 // path.
-                var spec = selector.Specificity.Encoded;
+                var spec = target.Specificity.Encoded;
                 if (spec > bestSpecificity)
                     bestSpecificity = spec;
             }
@@ -1459,74 +1460,31 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
 
     // ---- Pseudo-element targeting -----------------------------------------
 
-    private bool SelectorMatchesComputedStyleTarget(DomElement element, string selector, string? pseudoElement)
-    {
-        if (pseudoElement is null)
-        {
-            return !ContainsPseudoElementSelector(selector)
-                && _matcher.Matches(element, selector)
-                // One colon with more after it, as in `a:before:hover`, takes reading the selector to see, so
-                // that is left for the few that match.
-                && CssSelectorMatcher.PseudoElementStart(selector) < 0;
-        }
-
-        if (!TryStripPseudoElementSelector(selector, pseudoElement, out var baseSelector))
-            return false;
-
-        return _matcher.Matches(element, baseSelector);
-    }
-
     /// <summary>
-    /// Whether <paramref name="selector"/> is for a pseudo-element, which it ends in or spells with two
-    /// colons, so that its rule does not style the element itself.
+    /// What <paramref name="rule"/> is for by each of its selectors, without those that reach nothing.
     /// </summary>
     /// <remarks>
-    /// A <c>::</c> in an argument or a value does not make it one. It used to, which lost the rules of
-    /// <c>a[title="::x"]</c> and of everything nested in a list that names a pseudo-element:
-    /// <c>.btn, .btn::before { &amp;.x { … } }</c> is desugared to <c>:is(.btn, .btn::before).x</c>.
+    /// By a selector that names a pseudo-element, in either spelling, a rule is for that one and not for the
+    /// element, and only if the selector ends there. With more behind it, it is for something the cascade
+    /// does not style: <c>a::before:hover</c>, or <c>x-button::part(label)::before</c>, which is for the box
+    /// of an element in the button's shadow tree and gave the button one. A pseudo-element in an argument or
+    /// a value is not the selector's own: <c>a[title="::x"]</c> is for the link, and so is
+    /// <c>:is(.btn, .btn::before).x</c>, to which <c>.btn, .btn::before { &amp;.x { … } }</c> is desugared.
     /// </remarks>
-    private static bool ContainsPseudoElementSelector(string selector)
+    internal static CssCascadeRuleIndex.Target[] TargetsOf(CssStyleRule rule)
     {
-        return EndsWithPseudoElement(selector, ":before")
-            || EndsWithPseudoElement(selector, ":after")
-            || EndsWithPseudoElement(selector, ":first-line")
-            || EndsWithPseudoElement(selector, ":first-letter")
-            // Asked last: it has to read the selector, and most that have a `::` end in one of these.
-            || CssSelectorMatcher.PseudoElementStart(selector, oneColon: false) >= 0;
-    }
+        var targets = new List<CssCascadeRuleIndex.Target>(rule.Selectors.Selectors.Count);
+        foreach (var selector in rule.Selectors.Selectors)
+        {
+            var text = CssSyntax.TrimPreservingEscapes(selector.Text);
+            var start = CssSelectorMatcher.PseudoElementStart(text);
+            if (start < 0)
+                targets.Add(new(null, new(text), selector.Specificity));
+            else if (NormalizePseudoElement(text[start..]) is { } pseudoElement)
+                targets.Add(new(pseudoElement, new(OriginatingSelector(text[..start])), selector.Specificity));
+        }
 
-    /// <summary>
-    /// Whether <paramref name="selector"/> ends with <paramref name="suffix"/>, a pseudo-element spelled with
-    /// two colons or with one. An escaped colon is part of a name and starts none: the class
-    /// <c>.x\:before</c> ends with neither, and <c>#\:r1\::before</c>, the id <c>:r1:</c>, with a one-colon
-    /// <c>:before</c>.
-    /// </summary>
-    private static bool EndsWithPseudoElement(string selector, string suffix) =>
-        selector.EndsWith(suffix, StringComparison.OrdinalIgnoreCase)
-        && !IsEscaped(selector, selector.Length - suffix.Length);
-
-    private static bool TryStripPseudoElementSelector(string selector, string pseudoElement, out string baseSelector)
-    {
-        baseSelector = selector;
-        // Both spellings end like this, and hardly any selector does.
-        if (!EndsWithPseudoElement(selector, pseudoElement[1..]))
-            return false;
-
-        // It has to be the first pseudo-element the selector names. A second one is not of the element:
-        // `x-button::part(label)::before` is for the box of an element in the button's shadow tree, and gave
-        // the button one, and `li::before::marker` is for the marker of a box. One in an argument or a value
-        // does not count, so `a[title="::x"]:before` is for ::before. Nor does `:marker`, which has only the
-        // two-colon spelling.
-        var start = CssSelectorMatcher.PseudoElementStart(selector);
-        if (start < 0 || NormalizePseudoElement(selector[start..]) != pseudoElement)
-            return false;
-
-        // A bare pseudo-element selector (e.g. `::backdrop`) has an empty base
-        // and is equivalent to `*::backdrop`: it targets the pseudo-element of
-        // any originating element. Match it as the universal selector rather
-        // than rejecting it (which dropped author `::backdrop { … }` rules).
-        baseSelector = OriginatingSelector(selector[..start]);
-        return true;
+        return [.. targets];
     }
 
     /// <summary>

@@ -504,6 +504,80 @@ public sealed class CssStyleEngineContainerQueryTests
     public void Unknown_Combines_By_Three_Valued_Logic(string query, bool? answer) =>
         AssertAnswer(query, answer);
 
+    // A condition is `not <query-in-parens>`, or <query-in-parens> joined by only `and` or only `or`.
+    // CSS drops a rule with any other, and reads one in parentheses as <general-enclosed>. The queries
+    // in it were evaluated from left to right all the same.
+    [Theory]
+    // An operator without a query before or behind it.
+    [InlineData("(min-width: 50px) and")]
+    [InlineData("(min-width: 500px) and")]
+    [InlineData("(min-width: 50px) or")]
+    [InlineData("and (min-width: 50px)")]
+    [InlineData("(min-width: 50px) and and (max-width: 150px)")]
+    // Two queries without an operator.
+    [InlineData("(min-width: 50px) (max-width: 150px)")]
+    [InlineData("(min-width: 500px) foo (max-width: 150px)")]
+    [InlineData("style(--flag: on) style(--flag: on)")]
+    // Both operators, without parentheses to say which goes first.
+    [InlineData("(min-width: 50px) and (max-width: 150px) or (min-width: 500px)")]
+    [InlineData("(min-width: 500px) or (min-width: 50px) and (max-width: 150px)")]
+    // `not` is for a single query, and that is the whole condition.
+    [InlineData("not (min-width: 500px) and (min-width: 50px)")]
+    [InlineData("not (min-width: 500px) or (min-width: 50px)")]
+    [InlineData("(min-width: 50px) and not (min-width: 500px)")]
+    [InlineData("not not (min-width: 500px)")]
+    [InlineData("(min-width: 50px) not")]
+    // What is not in parentheses is no query, rather than an unknown one that the others can outweigh.
+    [InlineData("(min-width: 50px) or width")]
+    [InlineData("(min-width: 500px) and width")]
+    [InlineData("(min-width: 500px) and [max-width:150px]")]
+    [InlineData("(min-width: 50px) or ,(max-width: 150px)")]
+    [InlineData("(min-width: 50px) or 5foo(width)")]
+    // A function has its parenthesis right behind its name.
+    [InlineData("style (--flag: on)")]
+    public void Condition_Outside_The_Grammar_Is_Unknown(string condition)
+    {
+        AssertAnswer(condition, null);
+        AssertAnswer($"({condition})", null);
+    }
+
+    // What the grammar does have must not be taken for a misfit.
+    [Theory]
+    [InlineData("(min-width: 50px) and (max-width: 150px) and (width)", true)]
+    [InlineData("(min-width: 50px) and (max-width: 150px) and (min-width: 500px)", false)]
+    [InlineData("(min-width: 500px) or (min-width: 400px) or (min-width: 50px)", true)]
+    [InlineData("(min-width: 500px) or (min-width: 400px) or (min-width: 300px)", false)]
+    [InlineData("(min-width: 500px) or ((min-width: 50px) and (max-width: 150px))", true)]
+    [InlineData("(min-width: 50px) and (not (min-width: 500px))", true)]
+    [InlineData("not ((min-width: 50px) and (min-width: 500px))", true)]
+    [InlineData("NOT (min-width: 500px)", true)]
+    [InlineData("(min-width: 50px) And (max-width: 150px) AND (width)", true)]
+    [InlineData("(min-width: 500px)or (min-width: 50px)", true)]
+    // A parenthesis in a string or an escape is not one of the condition's.
+    [InlineData("(min-width: 50px) or style(--flag: \")\")", true)]
+    [InlineData("style(--flag: \"(\") or (min-width: 50px)", true)]
+    [InlineData("not style(--flag: \") and (\")", true)]
+    [InlineData("not style(--flag: \\))", true)]
+    // Unknown, but a query: a function, which is what `not(` starts, and a condition outside the grammar.
+    [InlineData("(min-width: 50px) or not(min-width: 50px)", true)]
+    [InlineData("not(min-width: 500px)", null)]
+    [InlineData("(min-width: 50px) or ((min-width: 500px) and)", true)]
+    [InlineData("(min-width: 500px) and ((min-width: 50px) and)", false)]
+    public void Condition_In_The_Grammar_Has_Its_Answer(string condition, bool? answer)
+    {
+        Assert.Equal(answer == true, Applies(condition));
+        AssertAnswer($"({condition})", answer);
+    }
+
+    // The name of the container is no operand either: this is not `@media screen and (...)`.
+    [Theory]
+    [InlineData("main (min-width: 50px)", true)]
+    [InlineData("main not (min-width: 500px)", true)]
+    [InlineData("main and (min-width: 50px)", false)]
+    [InlineData("main (min-width: 50px) and", false)]
+    public void Condition_After_A_Container_Name_Follows_The_Grammar(string prelude, bool applies) =>
+        Assert.Equal(applies, Applies(prelude, "container-type: inline-size; container-name: main; width: 100px;"));
+
     // Nesting past the engine's limit is a condition it gives up on.
     [Theory]
     [InlineData(20, true)]
@@ -554,9 +628,9 @@ public sealed class CssStyleEngineContainerQueryTests
     public void Height_Is_Missing_Only_If_No_Container_Further_Out_Has_One(
         string outerStyle, string query, bool applies)
     {
-        Assert.Equal(applies, Applies(query,
+        Assert.Equal(applies, Applies(query, [
             outerStyle + "width: 800px; height: 300px;",
-            "container-type: inline-size; container-name: card; width: 100px;"));
+            "container-type: inline-size; container-name: card; width: 100px;"]));
     }
 
     // One container is asked for every size in a query: the nearest that has all the axes it needs. With
@@ -584,10 +658,11 @@ public sealed class CssStyleEngineContainerQueryTests
     // What is no size feature needs no axis.
     [InlineData("((max-width: 200px) or (foo: 1))", true)]
     [InlineData("((max-width: 200px) or scroll-state(stuck: top))", true)]
+    [InlineData("((max-width: 200px) or ((min-height: 200px) and))", true)]
     public void Every_Size_In_A_Query_Is_Asked_Of_One_Container(string query, bool? answer) =>
-        AssertAnswer(query, answer,
+        AssertAnswer(query, answer, [
             "container-type: size; width: 800px; height: 300px;",
-            "container-type: inline-size; width: 100px;");
+            "container-type: inline-size; width: 100px;"]);
 
     // Of several that have the axes and the name, it is the nearest.
     [Theory]
@@ -600,11 +675,11 @@ public sealed class CssStyleEngineContainerQueryTests
     [InlineData("a (min-width: 850px)", false)]
     public void The_Nearest_Container_With_The_Name_And_The_Axes_Is_Asked(string query, bool applies)
     {
-        Assert.Equal(applies, Applies(query,
+        Assert.Equal(applies, Applies(query, [
             "container-type: size; container-name: a; width: 900px; height: 700px;",
             "container-type: size; container-name: b; width: 800px; height: 300px;",
             "container-type: inline-size; container-name: a b; width: 400px;",
-            "container-type: inline-size; container-name: a; width: 100px;"));
+            "container-type: inline-size; container-name: a; width: 100px;"]));
     }
 
     // A style query is asked of the nearest element, also where the sizes next to it are not, and its
@@ -616,9 +691,9 @@ public sealed class CssStyleEngineContainerQueryTests
     [InlineData("(style(--flag: inner) and (max-width: 200px))", true)]
     [InlineData("(style(--height: 1px) or (max-width: 200px))", true)]
     public void A_Style_Query_Keeps_Its_Container_Next_To_A_Height(string query, bool answer) =>
-        AssertAnswer(query, answer,
+        AssertAnswer(query, answer, [
             "container-type: size; width: 800px; height: 300px; --flag: outer;",
-            "container-type: inline-size; width: 100px; --flag: inner;");
+            "container-type: inline-size; width: 100px; --flag: inner;"]);
 
     // Only a query for a height goes past an inline-size container to find its own. Going up to the root
     // for every query made a deep tree with many container rules slower to style.
@@ -679,21 +754,140 @@ public sealed class CssStyleEngineContainerQueryTests
         AssertAnswer(query.Replace("width", "height"), answer, "container-type: size; width: 100px;");
     }
 
-    private static void AssertAnswer(string query, bool? answer) =>
-        AssertAnswer(query, answer, "container-type: inline-size; width: 100px; --flag: on;");
+    // ──────── a bound in viewport units ────────
+    // Such a bound could not be read, whatever the viewport.
 
-    private static void AssertAnswer(string query, bool? answer, params string[] containers)
+    private static readonly CssEnvironment Viewport = new(1000, 800);
+
+    // The answers are Chromium's, here and for every unit below.
+    [Theory]
+    [InlineData("(min-width: 5vw)", true)]
+    [InlineData("(min-width: 50vw)", false)]
+    [InlineData("(max-width: 5vw)", false)]
+    [InlineData("(width: 10vw)", true)]
+    [InlineData("(width > 5VW)", true)]
+    [InlineData("(50vw <= width)", false)]
+    [InlineData("(5vw < width < 50vw)", true)]
+    [InlineData("(50px < width < 5vw)", false)]
+    // In a math function.
+    [InlineData("(width = calc(5vw + 50px))", true)]
+    [InlineData("(width = calc(2 * (10vw - 50px)))", true)]
+    [InlineData("(width = min(10vw, 200px))", true)]
+    [InlineData("(width = max(5vh, 10vw))", true)]
+    [InlineData("(width = clamp(50px, 10vw, 200px))", true)]
+    [InlineData("(min-width: calc(50vw - 10px))", false)]
+    public void Bound_In_Viewport_Units_Is_Read(string query, bool answer) =>
+        AssertAnswer(query, answer, viewport: Viewport);
+
+    // What 1% is in a viewport of 1000 by 800, and in one of 800 by 1000. The small, the large and the
+    // dynamic viewport are the same one here.
+    [Theory]
+    [InlineData("vw", 10, 8)]
+    [InlineData("vh", 8, 10)]
+    [InlineData("vi", 10, 8)]
+    [InlineData("vb", 8, 10)]
+    [InlineData("vmin", 8, 8)]
+    [InlineData("vmax", 10, 10)]
+    public void Every_Viewport_Unit_Is_Read_In_A_Bound(string unit, int landscape, int portrait)
     {
-        Assert.Equal(answer == true, Applies(query, containers));
-        Assert.Equal(answer == false, Applies($"not {query}", containers));
+        foreach (var variant in new[] { "", "s", "l", "d" })
+        {
+            var query = $"(width = 10{variant}{unit})";
+            AssertAnswer(query, true, $"container-type: inline-size; width: {10 * landscape}px;", new(1000, 800));
+            AssertAnswer(query, true, $"container-type: inline-size; width: {10 * portrait}px;", new(800, 1000));
+        }
     }
 
-    // Whether a rule under the query applies to an element in the containers, the outermost first.
-    private static bool Applies(string query, params string[] containers)
+    // The container's own size is resolved against the same viewport, also in paged media, where a media
+    // query has the page area instead.
+    [Theory]
+    [InlineData("(width = 10vw)", true)]
+    [InlineData("(height = 10vh)", true)]
+    [InlineData("(min-width: 11vw)", false)]
+    [InlineData("(min-height: 11vh)", false)]
+    public void Bound_Is_Resolved_Against_The_Viewport_Of_The_Container(string query, bool answer)
+    {
+        const string container = "container-type: size; width: 10vw; height: 10vh;";
+        AssertAnswer(query, answer, container, Viewport);
+        using (CssPagedMedia.Pin(480, 288))
+            AssertAnswer(query, answer, container, Viewport);
+    }
+
+    // Without a viewport such a bound is unknown, also where the other bound has failed already, and where
+    // the container's own size is in viewport units too.
+    [Theory]
+    [InlineData("(min-width: 5vw)")]
+    [InlineData("(max-width: 5svh)")]
+    [InlineData("(width > 5vmin)")]
+    [InlineData("(500px < width < 50vw)")]
+    [InlineData("(min-width: calc(5vw + 10px))")]
+    [InlineData("(min-width: max(50px, 0vw))")]
+    public void Bound_In_Viewport_Units_Is_Unknown_Without_A_Viewport(string query)
+    {
+        AssertAnswer(query, null, viewport: CssEnvironment.Headless);
+        AssertAnswer(query, null, "container-type: inline-size; width: 10vw;", CssEnvironment.Headless);
+    }
+
+    // A viewport does not help with a length that is relative to something else. Chromium reads a container
+    // unit here, this engine does not.
+    [Theory]
+    [InlineData("(min-width: 50%)")]
+    [InlineData("(min-width: 5cqw)")]
+    [InlineData("(min-width: 5cqh)")]
+    [InlineData("(min-width: 5cqi)")]
+    [InlineData("(min-width: 5cqb)")]
+    [InlineData("(min-width: 5cqmin)")]
+    [InlineData("(min-width: 5cqmax)")]
+    [InlineData("(min-width: calc(5vw + 1%))")]
+    [InlineData("(min-width: max(5vw, 1cqw))")]
+    [InlineData("(50vw < width < 50%)")]
+    public void Percentage_Or_Container_Unit_In_A_Bound_Stays_Unknown(string query) =>
+        AssertAnswer(query, null, viewport: Viewport);
+
+    [Fact]
+    public void Bound_In_Viewport_Units_Follows_The_Viewport()
+    {
+        var (engine, target) = BuildScoped(
+            "div { color: rgb(9, 9, 9); } @container (min-width: 5vw) { div { color: rgb(1, 2, 3); } }",
+            "inline-size", "width: 100px;");
+        Assert.Equal("rgb(9, 9, 9)", ColorOf(engine, target));
+
+        engine.UpdateEnvironment(new CssEnvironment(1000, 800)); // 5vw is 50px
+        Assert.Equal("rgb(1, 2, 3)", ColorOf(engine, target));
+
+        engine.UpdateEnvironment(new CssEnvironment(3000, 800)); // and 150px
+        Assert.Equal("rgb(9, 9, 9)", ColorOf(engine, target));
+    }
+
+    // Now that it is read, a size that needs layout fails it, as it fails a bound in pixels.
+    [Fact]
+    public void Size_That_Needs_Layout_Fails_A_Bound_In_Viewport_Units() =>
+        AssertAnswer("(min-width: 5vw)", false, "container-type: inline-size; width: auto;", Viewport);
+
+    private const string FlaggedContainer = "container-type: inline-size; width: 100px; --flag: on;";
+
+    private static void AssertAnswer(
+        string query, bool? answer, string container = FlaggedContainer, CssEnvironment? viewport = null) =>
+        AssertAnswer(query, answer, [container], viewport);
+
+    // In several containers, one in the other and the outermost first.
+    private static void AssertAnswer(
+        string query, bool? answer, string[] containers, CssEnvironment? viewport = null)
+    {
+        Assert.Equal(answer == true, Applies(query, containers, viewport));
+        Assert.Equal(answer == false, Applies($"not {query}", containers, viewport));
+    }
+
+    private static bool Applies(
+        string prelude, string container = FlaggedContainer, CssEnvironment? viewport = null) =>
+        Applies(prelude, [container], viewport);
+
+    private static bool Applies(string prelude, string[] containers, CssEnvironment? viewport = null)
     {
         var (engine, target) = BuildStyleScoped(
-            $"div {{ color: rgb(9, 9, 9); }} @container {query} {{ div {{ color: rgb(1, 2, 3); }} }}",
+            $"div {{ color: rgb(9, 9, 9); }} @container {prelude} {{ div {{ color: rgb(1, 2, 3); }} }}",
             containers);
+        engine.UpdateEnvironment(viewport ?? CssEnvironment.Headless);
         return ColorOf(engine, target) == "rgb(1, 2, 3)";
     }
 

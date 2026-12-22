@@ -7,7 +7,7 @@ namespace Broiler.CSS.Dom.Tests;
 /// guess.
 /// <para>
 /// <see cref="CssSelectorMatcher.Matches"/> is lenient on purpose: a pseudo-class the specs define
-/// but this matcher does not implement, and any vendor-prefixed name, match every element, because
+/// but this matcher does not implement, and a vendor-prefixed name, match every element, because
 /// for the cascade an over-applied declaration beats a dropped one. The pseudo is then removed from
 /// the compound, so a lone <c>:read-only</c> leaves no filter at all and matches the whole
 /// document. A caller collecting the <c>animation-*</c> declarations that apply to one element
@@ -44,7 +44,7 @@ public sealed class CssSelectorMatcherStrictTests
     [InlineData(":defined")]
     [InlineData(":host")]
     [InlineData(":-webkit-autofill")]
-    [InlineData("div:-moz-whatever")]
+    [InlineData("div:-webkit-whatever")]
     [InlineData(":not(:read-only)")]
     [InlineData(":is(span, :read-only)")]
     public void An_Unmodeled_Pseudo_Class_Has_No_Strict_Answer(string selector)
@@ -108,18 +108,79 @@ public sealed class CssSelectorMatcherStrictTests
 
     /// <summary>
     /// An unknown pseudo-class is knowable, not unmodelled: it makes the selector invalid, and the
-    /// specs say an invalid selector matches nothing.
+    /// specs say an invalid selector matches nothing. Inside <c>:not()</c> it does so too, where the
+    /// "no" for it used to come out as a match of every element.
     /// </summary>
     [Theory]
     [InlineData(":bogus")]
     [InlineData("div:unknownpseudo")]
     [InlineData(":matches(div)")]
+    [InlineData("div:read-only:bogus")]
+    [InlineData("div:not(:bogus)")]
+    [InlineData("div:not(p, p:bogus)")]
+    [InlineData("div:not(:matches(p))")]
+    [InlineData("div:not(:has(:bogus))")]
+    [InlineData("div:not(:nth-child(1 of :bogus))")]
+    [InlineData("div:has(span, :bogus)")]
+    [InlineData("div:host(:bogus)")]
+    [InlineData("div:nth-child(1 of div, :bogus)")]
     public void An_Invalid_Pseudo_Class_Is_A_Strict_No_Match(string selector)
     {
         var (matcher, div, _) = CreateTree();
 
         Assert.True(matcher.TryMatch(div, selector, out var matches));
         Assert.False(matches);
+    }
+
+    /// <summary>
+    /// <c>:is()</c> drops a selector that is invalid and leaves the one around it valid. So is one with a
+    /// pseudo-class browsers know, even where nothing in a document here can match it.
+    /// </summary>
+    [Theory]
+    [InlineData("div:is(:bogus, div)")]
+    [InlineData("div:not(:is(:bogus))")]
+    [InlineData("div:not(:active-view-transition)")]
+    [InlineData("div:not(:active-view-transition-type(slide))")]
+    [InlineData("div:not(:target-current)")]
+    [InlineData("div:not(:window-inactive)")]
+    public void A_Selector_That_Stays_Valid_Is_A_Strict_Match(string selector)
+    {
+        var (matcher, div, _) = CreateTree();
+
+        Assert.True(matcher.TryMatch(div, selector, out var matches));
+        Assert.True(matches);
+    }
+
+    /// <summary>
+    /// Mozilla's pseudo-classes are invalid too, as Chromium knows none of them, and so is what has one in
+    /// its argument unless that takes a forgiving list. The answers are Chromium's.
+    /// </summary>
+    [Theory]
+    [InlineData(":-moz-focusring", false)]
+    [InlineData("div:-moz-focusring", false)]
+    [InlineData("div:-MOZ-FocusRing", false)]
+    [InlineData("div:-moz-placeholder", false)]
+    [InlineData("div:-moz-locale-dir(ltr)", false)]
+    [InlineData("div:-moz-any(div)", false)]
+    [InlineData("div:not(:-moz-focusring)", false)]
+    [InlineData("div:not(.missing, :-MOZ-FocusRing)", false)]
+    [InlineData("div:not(:not(:-moz-focusring))", false)]
+    [InlineData("div:has(:-moz-focusring)", false)]
+    [InlineData("div:not(:has(:-moz-focusring))", false)]
+    [InlineData("div:nth-child(1 of :-moz-focusring)", false)]
+    [InlineData("div:is(:-moz-focusring)", false)]
+    [InlineData("div:is(:-moz-focusring, .item)", true)]
+    [InlineData("div:not(:is(:-moz-focusring))", true)]
+    [InlineData("div:not(:where(:-moz-focusring, .missing))", true)]
+    // Chromium knows this one. That nothing here matches it may not cost a :not() its answer.
+    [InlineData("div:not(:target-current)", true)]
+    public void A_Pseudo_Class_Of_Mozillas_Is_Invalid(string selector, bool expected)
+    {
+        var (matcher, div, _) = CreateTree();
+
+        Assert.True(matcher.TryMatch(div, selector, out var matches));
+        Assert.Equal(expected, matches);
+        Assert.Equal(expected, matcher.Matches(div, selector));
     }
 
     /// <summary>

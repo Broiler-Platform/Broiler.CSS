@@ -389,4 +389,26 @@ public sealed class CssKernelTests
         var rule = Assert.IsType<CssStyleRule>(sheet.Rules[^1]);
         Assert.Equal(expected, Assert.Single(rule.Selectors.Selectors).Text);
     }
+
+    /// <summary>
+    /// <c>&amp;</c> cannot stand for a pseudo-element, just as <c>:is()</c> cannot (CSS Nesting 1). Put in
+    /// its place as it is, a parent that names one made it a pseudo-element of the nested selector. One in an
+    /// argument that drops it, or in a value, is none of the parent's.
+    /// </summary>
+    [Theory]
+    [InlineData("p::before", ".dark &", ".dark :is(p::before)")]
+    [InlineData("p:before", "&.x", ":is(p:before).x")]
+    [InlineData("p:After", ".dark &", ".dark :is(p:After)")]
+    [InlineData("p::before", "b", ":is(p::before) b")]
+    [InlineData("p::part(label)", "&:hover", ":is(p::part(label)):hover")]
+    [InlineData("p", "&::before", "p::before")]
+    [InlineData("p:is(::before, .y)", "&.x", "p:is(::before, .y).x")]
+    [InlineData("p[title=\"::before\"]", "&.x", "p[title=\"::before\"].x")]
+    public void Nested_Selector_Takes_Over_No_Pseudo_Element_Of_Its_Parent(string parent, string nested, string expected)
+    {
+        var sheet = new CssParser().ParseStyleSheet(parent + " { " + nested + " { color: red; } }");
+
+        var rule = Assert.IsType<CssStyleRule>(sheet.Rules[^1]);
+        Assert.Equal(expected, Assert.Single(rule.Selectors.Selectors).Text);
+    }
 }

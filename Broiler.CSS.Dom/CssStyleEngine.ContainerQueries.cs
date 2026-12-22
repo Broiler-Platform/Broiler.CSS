@@ -27,13 +27,14 @@ namespace Broiler.CSS.Dom;
 /// <para>
 /// What the engine cannot judge is not false but <em>unknown</em>, which is null in the
 /// <c>bool?</c> of the methods below: a feature it does not know, a malformed range, a bound it cannot
-/// read, a query function it does not support, and every size in a query that needs an axis no
-/// container has, such as the height where all are <c>inline-size</c> containers. As with
-/// <see cref="MediaMatch"/>, a plain bool would let <c>not</c> turn a condition the engine cannot
-/// honour into one that matches everything. The operators <c>!</c>, <c>&amp;</c> and <c>|</c> of
-/// <c>bool?</c> are three-valued logic: <c>not</c> unknown is unknown, unknown <c>and</c> false is
-/// false, unknown <c>or</c> true is true. Chromium is stricter: there a query with anything unknown in
-/// it never applies, whatever the rest of it says.
+/// read (one in percent or container units, or in viewport units where there is no viewport), a query
+/// function it does not support, a condition outside the grammar, and every size in a query that needs
+/// an axis no container has, such as the height where all are <c>inline-size</c> containers. As with
+/// <see cref="MediaMatch"/>, a plain bool would let <c>not</c> turn a condition the engine cannot honour
+/// into one that matches everything. The operators <c>!</c>, <c>&amp;</c> and <c>|</c> of <c>bool?</c>
+/// are three-valued logic: <c>not</c> unknown is unknown, unknown <c>and</c> false is false, unknown
+/// <c>or</c> true is true. Chromium is stricter: there a query with anything unknown in it never
+/// applies, whatever the rest of it says.
 /// </para>
 /// </remarks>
 public sealed partial class CssStyleEngine
@@ -203,9 +204,12 @@ public sealed partial class CssStyleEngine
     private const int MaxContainerConditionDepth = 32;
 
     /// <summary>
-    /// Evaluates a condition against the containers of its query. Sets <paramref name="needsBlockAxis"/>
-    /// if a size feature in it needs a container with a block axis, whether or not
-    /// <paramref name="sizeContainer"/> has one.
+    /// Evaluates a condition, which is <c>not &lt;query-in-parens&gt;</c>, or
+    /// <c>&lt;query-in-parens&gt;</c> joined by only <c>and</c> or only <c>or</c>. Any other sequence is
+    /// unknown as a whole, whatever the queries in it say: CSS drops a rule with such a condition, and
+    /// reads one in parentheses as <c>&lt;general-enclosed&gt;</c>. Sets
+    /// <paramref name="needsBlockAxis"/> if a size feature in it needs a container with a block axis,
+    /// whether or not <paramref name="sizeContainer"/> has one.
     /// </summary>
     private bool? EvaluateContainerCondition(
         string condition, ContainerBox? sizeContainer, DomElement? styleContainer,
@@ -216,44 +220,51 @@ public sealed partial class CssStyleEngine
 
         var tokens = TokenizeContainerCondition(condition);
 
-        // Null is the answer unknown, so it cannot also say that there was no operand yet.
-        bool? accumulated = null;
-        var isFirstOperand = true;
-        string? op = null;
-        var negateNext = false;
+        // Where a word follows `not` instead of a query, the answer is unknown already.
+        if (tokens.Count == 2 && IsKeyword(tokens[0], "not"))
+            return !Evaluate(tokens[1], ref needsBlockAxis);
 
-        foreach (var token in tokens)
+        // The queries have the even places, the last one included, and one and the same operator has
+        // the places between them.
+        if (tokens.Count % 2 == 0)
+            return null;
+
+        var op = tokens.Count > 1 && IsKeyword(tokens[1], "or") ? "or" : "and";
+        for (var i = 0; i < tokens.Count; i++)
         {
-            if (token.Equals("and", StringComparison.OrdinalIgnoreCase) ||
-                token.Equals("or", StringComparison.OrdinalIgnoreCase))
-            {
-                op = token.ToLowerInvariant();
-                continue;
-            }
-            if (token.Equals("not", StringComparison.OrdinalIgnoreCase))
-            {
-                negateNext = true;
-                continue;
-            }
-
-            var value = EvaluateContainerGroup(token, sizeContainer, styleContainer, ref needsBlockAxis, depth);
-            if (negateNext)
-            {
-                value = !value;
-                negateNext = false;
-            }
-
-            accumulated = isFirstOperand
-                ? value
-                : op == "or" ? accumulated | value : accumulated & value;
-            isFirstOperand = false;
+            if (i % 2 == 0 ? !IsQueryInParens(tokens[i]) : !IsKeyword(tokens[i], op))
+                return null;
         }
 
-        return accumulated;
+        // Every query is evaluated, also once the answer is certain: each may need an axis.
+        var answer = Evaluate(tokens[0], ref needsBlockAxis);
+        for (var i = 2; i < tokens.Count; i += 2)
+        {
+            var next = Evaluate(tokens[i], ref needsBlockAxis);
+            answer = op == "or" ? answer | next : answer & next;
+        }
+
+        return answer;
+
+        bool? Evaluate(string query, ref bool needsBlockAxis) =>
+            EvaluateContainerGroup(query, sizeContainer, styleContainer, ref needsBlockAxis, depth);
     }
 
-    /// <summary>Splits a condition into top-level tokens: parenthesised groups (nesting respected) and
-    /// the <c>and</c>/<c>or</c>/<c>not</c> keywords between them.</summary>
+    /// <summary>
+    /// Whether a token of <see cref="TokenizeContainerCondition"/> is a <c>&lt;query-in-parens&gt;</c>:
+    /// a group in parentheses or a function token, whatever is asked in it. A word is none, not even
+    /// the name of a feature: a condition with one, such as that of
+    /// <c>(width > 5px and height > 5px)</c>, is outside the grammar.
+    /// </summary>
+    private static bool IsQueryInParens(string token)
+    {
+        var open = token.IndexOf('(');
+        return open == 0 || (open > 0 && IsMediaIdent(token[..open]));
+    }
+
+    /// <summary>Splits a condition into top-level tokens: parenthesised groups (nesting respected),
+    /// function tokens, and the <c>and</c>/<c>or</c>/<c>not</c> keywords between them. A token with a
+    /// parenthesis ends where that is closed; there are no tokens at all if one never is.</summary>
     private static List<string> TokenizeContainerCondition(string s)
     {
         var tokens = new List<string>();
@@ -266,63 +277,27 @@ public sealed partial class CssStyleEngine
                 continue;
             }
 
-            if (s[i] == '(')
-            {
-                var depth = 0;
-                var start = i;
-                for (; i < s.Length; i++)
-                {
-                    if (s[i] == '(')
-                        depth++;
-                    else if (s[i] == ')')
-                    {
-                        depth--;
-                        if (depth == 0)
-                        {
-                            i++;
-                            break;
-                        }
-                    }
-                }
-                tokens.Add(s[start..i]);
-            }
-            else
-            {
-                var start = i;
-                while (i < s.Length && !char.IsWhiteSpace(s[i]) && s[i] != '(')
-                    i++;
+            var start = i;
+            while (i < s.Length && !char.IsWhiteSpace(s[i]) && s[i] != '(')
+                i++;
 
-                // A function token — style(...) — keeps its argument list: splitting `style` from
-                // `(...)` would leave the argument looking like a nested condition and the name
-                // looking like a bare size feature, so both halves would evaluate false.
-                if (i < s.Length && s[i] == '(')
-                {
-                    var depth = 0;
-                    for (; i < s.Length; i++)
-                    {
-                        if (s[i] == '(')
-                        {
-                            depth++;
-                        }
-                        else if (s[i] == ')')
-                        {
-                            depth--;
-                            if (depth == 0)
-                            {
-                                i++;
-                                break;
-                            }
-                        }
-                    }
-                }
-
-                tokens.Add(s[start..i]);
+            // Parentheses are a group of their own, or right behind a word the argument list of a
+            // function token. Splitting `style` from its `(...)` would leave the argument looking like
+            // a nested condition.
+            if (i < s.Length && s[i] == '(')
+            {
+                i = MatchParen(s, i);
+                if (i < 0)
+                    return [];
             }
+
+            tokens.Add(s[start..i]);
         }
 
         return tokens;
     }
 
+    /// <summary>Evaluates a single <c>&lt;query-in-parens&gt;</c>.</summary>
     private bool? EvaluateContainerGroup(
         string group, ContainerBox? sizeContainer, DomElement? styleContainer, ref bool needsBlockAxis, int depth)
     {
@@ -338,13 +313,7 @@ public sealed partial class CssStyleEngine
         // feature. It has to be answered here rather than treated as nesting: its argument list is
         // parenthesised but is not a container condition, so recursing re-tokenized the identical
         // single token forever.
-        if (IsFunctionToken(inner))
-            return null;
-
-        // A feature has parentheses of its own. The words of `(width > 5px and height > 5px)` get here
-        // one by one, and none of them is a query: `height`, read as one, could be false and let a
-        // `not` match.
-        if (!TryUnwrapGroup(inner, out var unwrapped))
+        if (IsFunctionToken(inner) || !TryUnwrapGroup(inner, out var unwrapped))
             return null;
 
         inner = unwrapped;
@@ -412,39 +381,29 @@ public sealed partial class CssStyleEngine
     /// followed by a parenthesised argument list that closes at the end of the string.</summary>
     private static bool IsFunctionToken(string text) => TryReadFunction(text, out _, out _);
 
-    /// <summary>Reads a whole-string <c>name(args)</c> function token.</summary>
+    /// <summary>Reads a whole-string <c>name(args)</c> function token. The parenthesis comes right behind
+    /// the name: <c>not (width)</c> and <c>style (--flag: on)</c> are a word and a group, and
+    /// <c>not(width)</c> is a function that happens to be named like the operator.</summary>
     private static bool TryReadFunction(string text, out string name, out string arguments)
     {
         name = string.Empty;
         arguments = string.Empty;
 
-        var i = 0;
-        while (i < text.Length && (char.IsLetterOrDigit(text[i]) || text[i] is '-' or '_'))
-            i++;
-        if (i == 0)
+        var open = text.IndexOf('(');
+        if (open < 0 || !IsMediaIdent(text[..open]) || MatchParen(text, open) != text.Length)
             return false;
 
-        // `not (width > 0px)` is a negated group, not a call to a function named `not` — the
-        // combinators are keywords and can never open an argument list.
-        var end = i;
-        if (IsCombinator(text[..end]))
-            return false;
-
-        while (i < text.Length && char.IsWhiteSpace(text[i]))
-            i++;
-        if (i >= text.Length || text[i] != '(' || MatchParen(text, i) != text.Length)
-            return false;
-
-        name = text[..end];
-        arguments = text[(i + 1)..^1].Trim();
+        name = text[..open];
+        arguments = text[(open + 1)..^1].Trim();
         return true;
     }
 
     /// <summary>Returns the index just past the <c>)</c> closing the <c>(</c> at
-    /// <paramref name="open"/>, or <c>-1</c> when the parentheses never balance.</summary>
+    /// <paramref name="open"/>, or <c>-1</c> when the parentheses never balance. A parenthesis in a
+    /// string does not count: a condition cut there would not fit the grammar.</summary>
     private static int MatchParen(string text, int open)
     {
-        var close = FindMatchingClosingParen(text, open);
+        var close = CssSyntax.FindMatching(text, open, '(', ')');
         return close < 0 ? -1 : close + 1;
     }
 
@@ -542,7 +501,7 @@ public sealed partial class CssStyleEngine
         return sb.ToString();
     }
 
-    private static bool? EvaluateSizeFeature(string feature, ContainerBox? container, ref bool needsBlockAxis)
+    private bool? EvaluateSizeFeature(string feature, ContainerBox? container, ref bool needsBlockAxis)
     {
         var f = feature.Trim();
 
@@ -625,12 +584,17 @@ public sealed partial class CssStyleEngine
         }
     }
 
-    private static double? ParseFeatureLength(string value)
+    /// <summary>
+    /// The pixels of a bound, or null if the engine cannot read it: a percentage, a container unit, a
+    /// viewport unit without a viewport, or no length at all. The viewport is the one
+    /// <see cref="ResolveContainerLength"/> takes, so that the two sides of a comparison agree on it.
+    /// </summary>
+    private double? ParseFeatureLength(string value)
     {
         var v = value.Trim();
         if (v.Length == 0 || v.Contains('%'))
             return null;
-        var px = CssLengthParser.ParseToPixels(v);
+        var px = CssLengthParser.ParseToPixels(v, _environment.ViewportWidth, _environment.ViewportHeight);
         return double.IsNaN(px) ? null : px;
     }
 }
