@@ -258,6 +258,32 @@ public sealed class CssDeclarationValidatorTests
     [InlineData("-moz-writing-mode", "vertical-rl", false)]
     [InlineData("-o-writing-mode", "vertical-rl", false)]
     [InlineData("--ms-writing-mode", "tb-rl", true)]                      // a custom property like any other
+    // pointer-events takes these keywords alone, and Chromium ignores it with any prefix.
+    [InlineData("pointer-events", "auto", true)]
+    [InlineData("pointer-events", "none", true)]
+    [InlineData("pointer-events", "visiblePainted", true)]
+    [InlineData("pointer-events", "visibleFill", true)]
+    [InlineData("pointer-events", "visibleStroke", true)]
+    [InlineData("pointer-events", "visible", true)]
+    [InlineData("pointer-events", "painted", true)]
+    [InlineData("pointer-events", "fill", true)]
+    [InlineData("pointer-events", "stroke", true)]
+    [InlineData("pointer-events", "all", true)]
+    [InlineData("Pointer-Events", "BOUNDING-BOX", true)]
+    [InlineData("pointer-events", "Initial", true)]
+    [InlineData("pointer-events", "var(--events) none", true)]            // checked once it has its value
+    [InlineData("pointer-events", "bogus", false)]
+    [InlineData("pointer-events", "visible-painted", false)]
+    [InlineData("pointer-events", "hidden", false)]
+    [InlineData("pointer-events", "auto none", false)]
+    [InlineData("pointer-events", "inherit none", false)]
+    [InlineData("pointer-events", "\"none\"", false)]
+    [InlineData("pointer-events", "0", false)]
+    [InlineData("-webkit-pointer-events", "none", false)]
+    [InlineData("-Moz-Pointer-Events", "inherit", false)]
+    [InlineData("-ms-pointer-events", "var(--events)", false)]
+    [InlineData("-o-pointer-events", "bogus", false)]
+    [InlineData("--pointer-events", "bogus", true)]
     // Only a custom property takes a {} block. In any other it can be the whole value while there is something to
     // substitute in it. A script cannot set the others in Chromium either.
     [InlineData("color", "red { }", false)]

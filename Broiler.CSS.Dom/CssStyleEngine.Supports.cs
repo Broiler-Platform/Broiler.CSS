@@ -57,18 +57,11 @@ public sealed partial class CssStyleEngine
         if (value.Length == 0)
             return false;
 
-        // Custom properties (and the var() that references them) are always a
-        // supported declaration per CSS Properties & Values.
+        // A custom property takes any value, per CSS Properties & Values, unless a var() or an env() in it
+        // is malformed.
+        var substitutions = SubstitutionSyntax.Check(value);
         if (property.StartsWith("--", StringComparison.Ordinal))
-            return true;
-        // With a {} block beside something else it is no declaration, whatever functions it has.
-        if (CssParser.HasStrayBlock(value))
-            return false;
-        // var()/env() substitution functions are always valid declaration syntax;
-        // whether they resolve is a computed-value-time question @supports does not ask.
-        if (value.Contains("var(", StringComparison.OrdinalIgnoreCase)
-            || value.Contains("env(", StringComparison.OrdinalIgnoreCase))
-            return true;
+            return substitutions != Substitutions.Malformed;
 
         if (!IsKnownCssProperty(property))
             return false;
@@ -82,8 +75,9 @@ public sealed partial class CssStyleEngine
 
         // The cascade validator only rejects vendor-prefixed junk for <color>
         // properties, so "color: rainbow" slips through it. @supports needs a real
-        // <color> check.
-        if (IsColorProperty(property) && !IsColorValue(value))
+        // <color> check. What a var() or an env() comes to is a computed-value-time
+        // question that it does not ask.
+        if (IsColorProperty(property) && substitutions == Substitutions.None && !IsColorValue(value))
             return false;
 
         return true;
