@@ -9,7 +9,7 @@ public enum CssSelectorGapKind
 {
     /// <summary>
     /// A pseudo-class the specs define and the matcher does not implement, or a vendor-prefixed one
-    /// (<c>:read-only</c>, <c>:-webkit-autofill</c>): it matches EVERY element, so its rule applies
+    /// (<c>:read-only</c>, <c>:-webkit-full-screen</c>): it matches EVERY element, so its rule applies
     /// where a browser would apply it only to some.
     /// </summary>
     Guessed,
@@ -32,7 +32,8 @@ public enum CssSelectorGapKind
     /// and which element is the target, which controls the user has interacted with and which links are
     /// visited (<see cref="ICssSelectorStateProvider.GetElementState"/>), or without one the document's
     /// markup does (<see cref="CssUserActionStateMarkup"/>, <see cref="CssElementStateMarkup"/>), and
-    /// these pseudo-classes match that. <c>:autofill</c> stays here: nothing fills a form in.
+    /// these pseudo-classes match that. <c>:autofill</c> and its older spelling <c>:-webkit-autofill</c>
+    /// stay here: nothing fills a form in.
     /// </summary>
     Interactive,
 
@@ -186,7 +187,8 @@ public sealed partial class CssSelectorMatcher
         "before" or "after" or "first-line" or "first-letter" => null,
         "matches" or "any" or "-moz-any" => CssSelectorGapKind.Invalid,
         "hover" or "active" or "focus" or "focus-visible" or "focus-within" or "visited" or "target"
-            or "autofill" or "user-valid" or "user-invalid" or "popover-open" or "modal" => CssSelectorGapKind.Interactive,
+            or "autofill" or "-webkit-autofill" or "user-valid" or "user-invalid" or "popover-open" or "modal"
+            => CssSelectorGapKind.Interactive,
         "target-within" => CssSelectorGapKind.NotModeled,
         _ when NeverMatchedPseudoClasses.Contains(name) => CssSelectorGapKind.NotModeled,
         _ when IsGuessed(name) => CssSelectorGapKind.Guessed,
