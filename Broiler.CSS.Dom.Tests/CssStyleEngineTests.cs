@@ -2295,6 +2295,26 @@ public sealed class CssStyleEngineTests
         Assert.Equal(applies, EngineWith(css)
             .GetCascadedDeclaredValues(LinkTitledWithTwoColons(), pseudoElement).ContainsKey("color"));
 
+    // Declarations directly in a nested conditional group apply, which they did not, and count where they are
+    // written: the later of two that weigh the same wins. What they weigh is the matching selector of the
+    // style rule, so that the first of `.btn, #q` does not win over `.btn.x`. The answers are Chromium's.
+    [Theory]
+    [InlineData(".btn { @media all { color: green; } }", null)]
+    [InlineData(".btn { @supports (color: red) { color: green; } }", null)]
+    [InlineData(".btn { @layer l { color: green; } }", null)]
+    [InlineData(".btn { &.x { @media all { @media screen { color: green; } } } }", null)]
+    [InlineData("body { container-type: inline-size; width: 100px; } .btn { @container (min-width: 50px) { color: green; } }", null)]
+    [InlineData(".btn::before { @media all { color: green; } }", "::before")]
+    [InlineData(".btn { color: red; @media all { color: green; } }", null)]
+    [InlineData(".btn { @media all { color: red; } color: green; }", null)]
+    [InlineData(".btn { & { color: red; } color: green; }", null)]
+    [InlineData(".btn { @media all { & { color: red; } color: green; } }", null)]
+    [InlineData(".btn, #q { @media all { color: red; } } .btn.x { color: green; }", null)]
+    [InlineData(".btn { color: green; @media print { color: red; } }", null)]
+    [InlineData(".btn { color: green; @starting-style { color: red; } }", null)]
+    public void Declarations_Of_A_Nested_Group_Apply_Where_They_Are_Written(string css, string? pseudoElement) =>
+        Assert.Equal("green", EngineWith(css).GetComputedStyle(LinkTitledWithTwoColons(), null, pseudoElement).GetPropertyValue("color"));
+
     // An escaped colon is part of the name it is in and starts no pseudo-element: `.x\:before` is the
     // class "x:before", and `#\:r1\::before` the id ":r1:", as React makes them, and a one-colon :before.
     // The first styled the ::before of every .x, and never the element it names.

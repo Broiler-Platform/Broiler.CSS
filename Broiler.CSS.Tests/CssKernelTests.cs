@@ -411,4 +411,63 @@ public sealed class CssKernelTests
         var rule = Assert.IsType<CssStyleRule>(sheet.Rules[^1]);
         Assert.Equal(expected, Assert.Single(rule.Selectors.Selectors).Text);
     }
+
+    /// <summary>
+    /// A conditional group nested in a style rule may hold declarations itself, which were dropped, 6,684
+    /// blocks of them in the style sheets of daisyUI. Each run of declarations is a rule for what the style
+    /// rule matches, at the place it is written in (CSS Nesting 1, "nested declarations rule"). Those after a
+    /// nested rule used to come before it.
+    /// </summary>
+    [Theory]
+    [InlineData(".a { @media all { top: 0 } }", ".a { } @media all { .a { top: 0; } }")]
+    [InlineData(".a { @supports (top: 0) { top: 0; left: 0; } }", ".a { } @supports (top: 0) { .a { top: 0; left: 0; } }")]
+    [InlineData(".a { @layer l { top: 0 } @starting-style { top: 1px } }", ".a { } @layer l { .a { top: 0; } } @starting-style { .a { top: 1px; } }")]
+    [InlineData(".a { @media all { @container (width > 0) { top: 0 } } }", ".a { } @media all { @container (width > 0) { .a { top: 0; } } }")]
+    [InlineData(".a { &:hover { @media all { top: 0 } } }", ".a { } .a:hover { } @media all { .a:hover { top: 0; } }")]
+    [InlineData(".a { @media all { top: 0; &.b { top: 1px } top: 2px } }", ".a { } @media all { .a { top: 0; } .a.b { top: 1px; } .a { top: 2px; } }")]
+    [InlineData(".a { top: 0; .b { top: 1px } top: 2px; left: 0 }", ".a { top: 0; } .a .b { top: 1px; } .a { top: 2px; left: 0; }")]
+    [InlineData(".a { top: 0; @media all { top: 1px } top: 2px }", ".a { top: 0; } @media all { .a { top: 1px; } } .a { top: 2px; }")]
+    // The selector is the style rule's own. `&` would be :is(.a::before, #b), which matches no pseudo-element.
+    [InlineData(".a::before, #b { @media all { top: 0 } }", ".a::before, #b { } @media all { .a::before, #b { top: 0; } }")]
+    // A stray semicolon ends no rule here, and does not cost the next one either.
+    [InlineData(".a { @media all { ; .b { top: 0 } ; top: 1px } }", ".a { } @media all { .a .b { top: 0; } .a { top: 1px; } }")]
+    public void Declarations_In_A_Nested_Block_Are_Rules_In_Their_Place(string css, string expected)
+    {
+        var sheet = new CssParser().ParseStyleSheet(css);
+
+        Assert.Empty(sheet.Diagnostics);
+        Assert.Equal(expected, OnOneLine(sheet));
+    }
+
+    /// <summary>
+    /// Only a style rule brings declarations into a group. At the top level one makes the rule after it
+    /// invalid, and in <c>@scope</c> they are not for what the style rule matches.
+    /// </summary>
+    [Theory]
+    [InlineData("@media all { top: 0; .a { top: 1px } .b { top: 2px } }", "@media all { .b { top: 2px; } }")]
+    [InlineData(".a { @scope (.b) { top: 0 } }", ".a { } @scope (.b) { top: 0 }")]
+    public void Declarations_In_Other_Groups_Are_No_Rules(string css, string expected)
+    {
+        var sheet = new CssParser().ParseStyleSheet(css);
+
+        Assert.Equal("CSS1001", Assert.Single(sheet.Diagnostics).Code);
+        Assert.Equal(expected, OnOneLine(sheet));
+    }
+
+    [Fact]
+    public void The_Range_Of_Nested_Declarations_Is_Their_Own()
+    {
+        const string css = ".a { top: 0; @media all { /**/ left: 0; right: 0 } .b { top: 0 } bottom: 0; ; top: 1px; }";
+
+        var rules = new CssParser().ParseStyleSheet(css).Rules
+            .SelectMany(static rule => rule is CssAtRule group ? group.Rules : [rule])
+            .Cast<CssStyleRule>();
+
+        Assert.Equal(
+            [css, "left: 0; right: 0", ".b { top: 0 }", "bottom: 0; ; top: 1px"],
+            rules.Select(static rule => css.Substring(rule.Range.Start, rule.Range.Length)));
+    }
+
+    private static string OnOneLine(CssStyleSheet sheet) =>
+        string.Join(' ', CssSerializer.Serialize(sheet).Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
 }

@@ -31,11 +31,11 @@ public sealed class CssParser
         return ParseDeclarationBlock(source ?? string.Empty, 0);
     }
 
-    // <paramref name="parentSelector"/> is set when these rules are the body of an
-    // enclosing style rule (CSS Nesting Level 1) — either a directly nested rule or one
-    // inside a nested conditional group (@media/@supports/...). Each style rule's selector
-    // is then desugared against the parent (§"nest-desugaring"); at the top level it is
-    // <see langword="null"/> and selectors are absolute.
+    // <paramref name="parentSelector"/> is set when these rules are the body of an @scope nested
+    // in a style rule (CSS Nesting Level 1). Each style rule's selector is then desugared against
+    // the parent (§"nest-desugaring"); at the top level it is <see langword="null"/> and selectors
+    // are absolute. The body of a style rule itself, and of a conditional group in one, may hold
+    // declarations as well: see <see cref="ParseStyleRuleBlock"/>.
     private List<CssRule> ParseRules(string text, int sourceOffset, string? parentSelector = null, bool isTopLevel = false)
     {
         var rules = new List<CssRule>();
@@ -124,9 +124,7 @@ public sealed class CssParser
             }
 
             var selectorText = CssSyntax.TrimPreservingEscapes(CssSyntax.RemoveComments(text[position..Index]));
-            // CSS Nesting §: a rule nested in a parent style rule (or in a conditional group
-            // inside one) has its selector desugared relative to the parent. Top-level rules
-            // (parentSelector == null) keep their absolute selector.
+            // Top-level rules (parentSelector == null) keep their absolute selector.
             var effectiveSelector = parentSelector is null
                 ? selectorText
                 : DesugarNestedSelector(selectorText, parentSelector);
@@ -145,16 +143,12 @@ public sealed class CssParser
 
             var blockStart = Index + 1;
             var blockLength = Math.Max(0, close - blockStart);
-            var (declarations, nestedRules) = ParseStyleRuleBlock(
-                text.Substring(blockStart, blockLength), sourceOffset + blockStart, effectiveSelector);
-            rules.Add(new CssStyleRule(
-                CssSelectorParser.Parse(effectiveSelector),
-                declarations,
-                new CssSourceRange(sourceOffset + ruleStart, close - ruleStart + 1)));
-            // CSS Nesting §: nested rules desugar to independent flattened rules placed
-            // immediately after their parent, so the cascade's document-order tie-break keeps
-            // a nested declaration winning over an equally-specific one in the parent block.
-            rules.AddRange(nestedRules);
+            ParseStyleRuleBlock(
+                text.Substring(blockStart, blockLength),
+                sourceOffset + blockStart,
+                effectiveSelector,
+                new CssSourceRange(sourceOffset + ruleStart, close - ruleStart + 1),
+                rules);
             position = close + 1;
         }
         return rules;
@@ -222,9 +216,15 @@ public sealed class CssParser
 
         if (name is "font-face" or "page" or "property" or "counter-style" or "font-palette-values")
             declarations = ParseDeclarationBlock(blockText, sourceOffset + blockStart);
+        else if (parentSelector is not null && name is "media" or "supports" or "layer" or "container" or "starting-style")
+        {
+            // CSS Nesting: a conditional group nested in a style rule holds what the rule itself may, so
+            // declarations too. Those of an @scope are not for what the style rule matches.
+            nestedRules = [];
+            ParseStyleRuleBlock(blockText, sourceOffset + blockStart, parentSelector, ruleRange: null, nestedRules);
+        }
         else if (name is "media" or "supports" or "layer" or "container" or "scope" or "starting-style" or "keyframes" or "-webkit-keyframes")
-            // CSS Nesting §: a conditional group nested in a style rule carries the parent
-            // selector down so its inner rules desugar against it (keyframes' percentage
+            // The rules of a nested @scope desugar against the parent (keyframes' percentage
             // selectors have no parent, so parentSelector stays inert there).
             nestedRules = ParseRules(blockText, sourceOffset + blockStart, parentSelector, isTopLevel: false);
 
@@ -316,16 +316,23 @@ public sealed class CssParser
         return shared;
     }
 
-    // CSS Nesting Level 1: the body of a style rule may interleave declarations with nested
-    // style rules and nested conditional groups (@media/@supports/...). Walks the block at top
-    // level, returning the parent's own declarations plus the flattened, selector-desugared
-    // nested rules (in source order). <paramref name="parentSelector"/> is the enclosing rule's
-    // already-absolute selector, used to desugar each nested selector.
-    private (CssDeclarationBlock Declarations, List<CssRule> NestedRules) ParseStyleRuleBlock(
-        string text, int sourceOffset, string parentSelector)
+    // CSS Nesting Level 1: the body of a style rule, or of a conditional group nested in one, may mix
+    // declarations with nested style rules and nested conditional groups (@media/@supports/...). Walks the
+    // block at top level and adds it to <paramref name="rules"/> flattened, in source order, which the
+    // cascade breaks ties by. Nested rules are desugared against <paramref name="selector"/>, the
+    // already-absolute one of the style rule, and each run of declarations is a rule with that selector (a
+    // "nested declarations rule"). The first run in the body of the style rule is the rule itself, at
+    // <paramref name="ruleRange"/>, and is added even when empty; a group has no such rule and no range.
+    //
+    // A run has the selector as it is and not `&`, which cannot stand for a pseudo-element and weighs as
+    // much as the heaviest selector of a list.
+    private void ParseStyleRuleBlock(
+        string text, int sourceOffset, string selector, CssSourceRange? ruleRange, List<CssRule> rules)
     {
+        CssSelectorList? selectors = null;
         var declarations = new List<CssDeclaration>();
-        var nestedRules = new List<CssRule>();
+        var declarationsStart = 0;
+        var declarationsEnd = 0;
         var position = 0;
 
         while (position < text.Length)
@@ -335,10 +342,10 @@ public sealed class CssParser
                 break;
 
             // Nested conditional group / at-rule (e.g. `@media (...) { ... }`) — parse it with
-            // the parent selector so its inner rules desugar, and flatten it out as a sibling.
+            // the parent selector so its contents desugar, and flatten it out as a sibling.
             if (text[position] == '@')
             {
-                var atRule = ParseAtRule(text, ref position, sourceOffset, parentSelector);
+                var atRule = ParseAtRule(text, ref position, sourceOffset, selector);
                 if (atRule.Name.Equals("import", StringComparison.OrdinalIgnoreCase))
                 {
                     AddDiagnostic(
@@ -349,24 +356,22 @@ public sealed class CssParser
                         atRule.Range.Length);
                     continue;
                 }
-                nestedRules.Add(atRule);
+                AddDeclarations();
+                rules.Add(atRule);
                 continue;
             }
 
             var (delimiterIndex, delimiter) = FindTopLevelDelimiter(text, position, '{', ';');
 
-            // No further `{` or `;`: the remainder is a trailing declaration with no semicolon.
-            if (delimiterIndex < 0)
+            // A `;` before any `{` closes a declaration, and the last one may go without.
+            if (delimiterIndex < 0 || delimiter == ';')
             {
-                AddDeclarationFromSegment(text[position..], sourceOffset + position, declarations);
-                break;
-            }
-
-            // A `;` before any `{` closes a declaration belonging to the parent rule.
-            if (delimiter == ';')
-            {
-                AddDeclarationFromSegment(text[position..delimiterIndex], sourceOffset + position, declarations);
-                position = delimiterIndex + 1;
+                var segment = delimiterIndex < 0 ? text[position..] : text[position..delimiterIndex];
+                if (declarations.Count == 0)
+                    declarationsStart = position;
+                AddDeclarationFromSegment(segment, sourceOffset + position, declarations);
+                declarationsEnd = position + segment.TrimEnd().Length;
+                position += segment.Length + 1;
                 continue;
             }
 
@@ -385,30 +390,38 @@ public sealed class CssParser
                     text.Length - ruleStart);
                 close = text.Length - 1;
             }
+            position = close + 1;
 
+            // Empty prelude (e.g. a stray `{ ... }`): skip the block rather than emit an
+            // all-matching rule.
             if (prelude.Length == 0)
-            {
-                // Empty prelude (e.g. a stray `{ ... }`): skip the block rather than emit an
-                // all-matching rule.
-                position = close + 1;
                 continue;
-            }
 
-            var nestedSelector = DesugarNestedSelector(prelude, parentSelector);
+            AddDeclarations();
             var blockStart = delimiterIndex + 1;
             var blockLength = Math.Max(0, close - blockStart);
-            var (childDeclarations, childNested) = ParseStyleRuleBlock(
-                text.Substring(blockStart, blockLength), sourceOffset + blockStart, nestedSelector);
-
-            nestedRules.Add(new CssStyleRule(
-                CssSelectorParser.Parse(nestedSelector),
-                childDeclarations,
-                new CssSourceRange(sourceOffset + ruleStart, close - ruleStart + 1)));
-            nestedRules.AddRange(childNested);
-            position = close + 1;
+            ParseStyleRuleBlock(
+                text.Substring(blockStart, blockLength),
+                sourceOffset + blockStart,
+                DesugarNestedSelector(prelude, selector),
+                new CssSourceRange(sourceOffset + ruleStart, close - ruleStart + 1),
+                rules);
         }
 
-        return (new CssDeclarationBlock(declarations), nestedRules);
+        AddDeclarations();
+
+        void AddDeclarations()
+        {
+            if (ruleRange is null && declarations.Count == 0)
+                return;
+
+            rules.Add(new CssStyleRule(
+                selectors ??= CssSelectorParser.Parse(selector),
+                new CssDeclarationBlock(declarations),
+                ruleRange ?? new CssSourceRange(sourceOffset + declarationsStart, declarationsEnd - declarationsStart)));
+            ruleRange = null;
+            declarations.Clear();
+        }
     }
 
     // CSS Nesting Level 1 §"nest-desugaring": rewrites a nested selector list so it is absolute
