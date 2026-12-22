@@ -84,6 +84,187 @@ public sealed class CssStyleEngineShorthandVariableTests
     public void An_Invalid_Shorthand_Unsets_Its_Longhands(string declarations, string expected) =>
         AssertStyle($"{Variables} section {{ font: 10px monospace; }} div {{ {declarations} }}", expected);
 
+    // The same goes for a variable that is there and does not fit: with a part too many, or a wrong one. The
+    // others were taken for the longhands they are for, and `margin: var(--v)` with `1px red` had two red ones.
+    [Theory]
+    [InlineData("--v: 1px 2px 3px 4px 5px; margin: var(--v)")]
+    [InlineData("--v: 1px red; margin: var(--v)")]
+    [InlineData("--v: 1px 2; margin: var(--v)")]
+    [InlineData("--v: calc(1 + 1); margin: var(--v)")]
+    [InlineData("--v: 1deg; margin: var(--v)")]
+    [InlineData("--v: 1px; margin: var(--v) var(--none, inherit)")]
+    [InlineData("--v: 1px 2px 3px; margin-block: var(--v)")]
+    [InlineData("--v: 1px 2px 3px; margin-inline: var(--v)")]
+    [InlineData("--v: 1px solid; inset: var(--v)")]
+    [InlineData("--v: -1px; padding: var(--v)")]
+    [InlineData("--v: -1dvh; padding: 1px var(--v)")]
+    [InlineData("--v: auto; padding: var(--v)")]
+    [InlineData("--v: 1px 2px 3px; padding: var(--v) var(--v)")]
+    [InlineData("--v: 1px 2px 3px; padding-block: var(--v)")]
+    [InlineData("--v: -1px; padding-inline: 1px var(--v)")]
+    [InlineData("--v: 1px solid red blue; border: var(--v)")]
+    [InlineData("--v: 1px 2px; border: var(--v) solid")]
+    [InlineData("--v: solid dotted; border-left: var(--v)")]
+    [InlineData("--v: 1px solid bogus; border-top: var(--v)")]
+    [InlineData("--v: 1px solid #12345; border-right: var(--v)")]
+    [InlineData("--v: 1px solid rgb(1, 2); border: var(--v)")]
+    [InlineData("--v: 10%; border-bottom: var(--v) solid")]
+    [InlineData("--v: 5; border-inline: var(--v) solid")]
+    [InlineData("--v: auto; border-block: var(--v)")]
+    [InlineData("--v: 1px solid; border-width: var(--v)")]
+    [InlineData("--v: -1px; border-width: var(--v)")]
+    [InlineData("--v: 1px 2px 3px; border-width: var(--v) var(--v)")]
+    [InlineData("--v: solid 1px; border-style: var(--v)")]
+    [InlineData("--v: red blue red blue red; border-color: var(--v)")]
+    [InlineData("--v: rgb(1, 2); border-color: var(--v)")]
+    [InlineData("--v: hidden; outline: var(--v)")]
+    [InlineData("--v: 1px auto solid; outline: var(--v)")]
+    [InlineData("--v: 12px; font: var(--v)")]
+    [InlineData("--v: serif; font: var(--v)")]
+    [InlineData("--v: 12 serif; font: var(--v)")]
+    [InlineData("--v: -12px serif; font: var(--v)")]
+    [InlineData("--v: 12px/-1 serif; font: var(--v)")]
+    [InlineData("--v: bogus 12px serif; font: var(--v)")]
+    [InlineData("--v: bold 300 12px serif; font: var(--v)")]
+    [InlineData("--v: 12px serif,; font: var(--v)")]
+    [InlineData("--v: 12px serif 5px; font: var(--v)")]
+    [InlineData("--v: 12px inherit; font: var(--v)")]
+    [InlineData("--v: 12px \"A\" B; font: var(--v)")]
+    [InlineData("--v: bogus; background: var(--v)")]
+    [InlineData("--v: rgb(1, 2, 3) rgb(4, 5, 6); background: var(--v)")]
+    [InlineData("--v: rgb(1, 2, 3), url(a.png); background: var(--v)")]
+    [InlineData("--v: ; background: var(--v), red")]
+    [InlineData("--v: url(a.png) url(b.png); background: var(--v)")]
+    [InlineData("--v: 1px red 2px; background: var(--v)")]
+    [InlineData("--v: left right; background: var(--v)")]
+    [InlineData("--v: red / 5px; background: var(--v)")]
+    [InlineData("--v: left / -5px; background: var(--v)")]
+    [InlineData("--v: left / 5px 6px 7px; background: var(--v)")]
+    [InlineData("--v: left/cover 5px; background: var(--v)")]
+    [InlineData("--v: left /; background: var(--v)")]
+    [InlineData("--v: fixed local; background: var(--v)")]
+    [InlineData("--v: repeat-x no-repeat; background: var(--v)")]
+    [InlineData("--v: content-box content-box content-box; background: var(--v)")]
+    [InlineData("--v: main / bogus; container: var(--v)")]
+    public void A_Variable_That_Does_Not_Fit_Unsets_The_Longhands(string declarations)
+    {
+        var shorthand = declarations.Split(';')[^1].Split(':')[0].Trim();
+
+        Assert.Equal(StyleOf($"{Earlier} {shorthand}: unset"), StyleOf($"{Earlier} {declarations}"));
+        Assert.NotEqual(StyleOf(Earlier), StyleOf($"{Earlier} {declarations}"));
+    }
+
+    // Every longhand is declared before. An invalid shorthand has won over that all the same.
+    private const string Earlier =
+        "margin: 9px; padding: 9px; inset: 9px; border: 9px dotted blue; outline: 9px dotted blue; font: 9px Nine; " +
+        "background: url(9.png) 9px 9px / 9px round fixed content-box blue; container: nine / size;";
+
+    // A unit or a function that the engine does not know may fit, and the other parts are not lost for it.
+    [Theory]
+    [InlineData("--v: 1cqw round(1.4px, 1px); margin: var(--v)", "margin-top: 1cqw; margin-right: round(1.4px, 1px)")]
+    [InlineData("--v: 1px solid light-dark(red, blue); border: var(--v)", "border-left-style: solid; border-left-color: light-dark(red, blue)")]
+    [InlineData("--v: 1px solid if(else: red); border: var(--v)", "border-left-style: solid; border-left-color: if(else: red)")]
+    [InlineData("--v: 1px solid -webkit-link; border: var(--v)", "border-left-style: solid; border-left-color: -webkit-link")]
+    [InlineData("--v: linear-gradient(red, blue) text; background: var(--v)", "background-image: linear-gradient(red, blue)")]
+    [InlineData("--v: condensed oblique 10deg 12px -apple-system, A\\ B; font: var(--v)", "font-size: 12px; font-family: -apple-system, A\\ B")]
+    // Nor for a calculation that comes out below the range, which is brought into it, or for a negative 0.
+    [InlineData("--v: 1px calc(0px - 1px); padding: var(--v)", "padding-top: 1px")]
+    [InlineData("--v: 1px -0px; padding: var(--v)", "padding-top: 1px; padding-right: -0px")]
+    public void What_The_Engine_Cannot_Judge_Fits(string declarations, string expected) =>
+        AssertStyle($"div {{ {declarations} }}", expected);
+
+    /// <summary>The unitless-length quirk holds for a value out of a variable too.</summary>
+    [Fact]
+    public void A_Number_Is_A_Length_Only_In_Quirks_Mode()
+    {
+        const string Css = "div { --v: 1px 5; margin: var(--v); }";
+        AssertStyle(Css, "margin-top: 0px; margin-right: 0px");
+
+        CssDocumentMode.QuirksMode = true;
+        try
+        {
+            AssertStyle(Css, "margin-top: 1px; margin-right: 5");
+        }
+        finally
+        {
+            CssDocumentMode.QuirksMode = false;
+        }
+    }
+
+    /// <summary>
+    /// A shorthand has the style of its value written out, whichever of its parts a variable stands for: one of
+    /// them, several in a row or all.
+    /// </summary>
+    [Theory]
+    [InlineData("margin", "1px|2%|calc(1em + 1px)|auto")]
+    [InlineData("padding", "1px|2%|calc(1em + 1px)|0")]
+    [InlineData("inset", "1px|auto|2%|0")]
+    [InlineData("border", "thin|dashed|rgb(1, 2, 3)")]
+    [InlineData("border-left", "red|solid|calc(1px + 1px)")]
+    [InlineData("border-top", "solid|2px")]
+    [InlineData("border-right", "none")]
+    [InlineData("border-bottom", "1px|double|currentcolor")]
+    [InlineData("border-width", "1px|medium|.5em|0")]
+    [InlineData("border-style", "solid|none|hidden|inset")]
+    [InlineData("border-color", "red|#0f08|hsl(120, 50%, 50%)|transparent")]
+    [InlineData("outline", "2px|auto|blue")]
+    [InlineData("font", "italic|small-caps|300|1.5em|/|normal|\"A B\",|Open|Sans,|serif")]
+    [InlineData("background", "url(a.png)|1px|2%|/|auto|3px|repeat-x|local|padding-box|border-box,|linear-gradient(red, blue),|center|red")]
+    [InlineData("container", "side|main|/|inline-size")]
+    [InlineData("margin-block", "1px|auto")]
+    [InlineData("margin-inline", "-1px|2%")]
+    [InlineData("padding-block", "1px|2%")]
+    [InlineData("padding-inline", "1em")]
+    [InlineData("border-inline", "1px|solid|red")]
+    [InlineData("border-block", "dotted|thick")]
+    public void A_Variable_Changes_Nothing_About_The_Value(string shorthand, string value)
+    {
+        var parts = value.Split('|');
+        var written = StyleOf($"{shorthand}: {string.Join(' ', parts)}");
+
+        for (var start = 0; start < parts.Length; start++)
+        {
+            for (var end = start + 1; end <= parts.Length; end++)
+            {
+                var text = string.Join(' ', [.. parts[..start], "var(--v)", .. parts[end..]]);
+                Assert.Equal(written, StyleOf($"--v: {string.Join(' ', parts[start..end])}; {shorthand}: {text}"));
+            }
+        }
+    }
+
+    // White space is not needed between two tokens, and minifiers leave it out. The two were put together:
+    // `margin: var(--a)0` with `1px` was `1px0`.
+    [Theory]
+    [InlineData("--a: 1px; --b: 2px; margin: var(--a)var(--b)", "margin-top: 1px; margin-right: 2px")]
+    [InlineData("--a: 1px; margin: 0 var(--a)0 2%", "margin-top: 0; margin-right: 1px; margin-bottom: 0; margin-left: 2%")]
+    [InlineData("--a: 1px; margin: var(--a)-2px", "margin-top: 1px; margin-right: -2px")]
+    [InlineData("--a: 1px; margin: var(--a)+2px", "margin-top: 1px; margin-right: +2px")]
+    [InlineData("--a: 10%; margin: var(--a).5px", "margin-top: 10%; margin-right: .5px")]
+    [InlineData("--a: 1px; --m: var(--a)2px; margin: var(--m)", "margin-top: 1px; margin-right: 2px")]
+    [InlineData("margin: var(--none, 1px)var(--none, 2px)", "margin-top: 1px; margin-right: 2px")]
+    [InlineData("--w: 1px; border: var(--w)solid#f00", "border-left-width: 1px; border-left-style: solid; border-left-color: #f00")]
+    // The same goes for a function that is written out next to one, also when it becomes a number.
+    [InlineData("--a: 1px; margin: calc(var(--a) + 1em)0 var(--a)", "margin-top: calc(1px + 1em); margin-right: 0; margin-bottom: 1px")]
+    [InlineData("--a: 1px; margin: calc(var(--a)*2)0 var(--a)", "margin-top: 2px; margin-right: 0; margin-bottom: 1px")]
+    [InlineData("--a: 12px; font: var(--a)\"A B\"", "font-size: 12px; font-family: \"A B\"")]
+    [InlineData("--f: 12px\"A\\\"B\",C\\\"D,E; font: var(--f)", "font-size: 12px; font-family: \"A\\\"B\",C\\\"D,E")]
+    [InlineData("--f: calc(20px / 2)/calc(1 + 1) serif; font: var(--f)", "font: 10px/2 serif; font-size: 10px; line-height: 2")]
+    [InlineData("--a: url(a.png); background: var(--a)center/cover", "background-image: url(a.png); background-position: center; background-size: cover")]
+    // And for a property that is no shorthand.
+    [InlineData("--a: 1px; border-radius: 0 var(--a)0 2px", "border-radius: 0 1px 0 2px")]
+    [InlineData("--a: inset; --b: red; box-shadow: var(--a)0 0 0 calc(1px + 1px)var(--b)", "box-shadow: inset 0 0 0 2px red")]
+    [InlineData("--a: 1px; width: calc(var(--a)*2)", "width: 2px")]
+    // A number and a unit are two tokens, which make no length.
+    [InlineData("--a: 5; margin: 1px; margin: var(--a)px", "margin-top: 0px")]
+    [InlineData("--a: 5; margin: 1px; margin: var(--a)%", "margin-top: 0px")]
+    public void Tokens_That_Touch_Stay_Apart(string declarations, string expected) =>
+        AssertStyle($"div {{ {declarations} }}", expected);
+
+    // The end of a sheet closes the reference.
+    [Fact]
+    public void A_Token_That_Touches_An_Open_Reference_Stays_Apart() =>
+        AssertStyle("div { --a: 1px; margin: var(--m); --m: 10%var(--a", "margin-top: 10%; margin-right: 1px");
+
     [Fact]
     public void A_Shorthand_With_A_Variable_Styles_A_Pseudo_Element_And_An_Inline_Style()
     {
@@ -123,6 +304,15 @@ public sealed class CssStyleEngineShorthandVariableTests
             Assert.Equal(value, computed.GetPropertyValue(property));
             Assert.Equal(value, cascaded.GetValueOrDefault(property, string.Empty));
         }
+    }
+
+    /// <summary>All of the style that <paramref name="declarations"/> make, for the computed style and for the renderer's cascade.</summary>
+    private static string StyleOf(string declarations)
+    {
+        var box = Box();
+        var engine = EngineWith($"section {{ font: italic bold 20px/2 Section; }} div {{ {declarations} }}");
+        return string.Join('\n', engine.GetComputedStyle(box).Properties.Concat(engine.GetCascadedStyle(box))
+            .Where(static property => property.Key != "--v").Select(static property => $"{property.Key}: {property.Value}").Order());
     }
 
     private static CssStyleEngine EngineWith(string css)

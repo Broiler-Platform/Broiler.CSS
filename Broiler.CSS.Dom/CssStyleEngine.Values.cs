@@ -125,11 +125,11 @@ public sealed partial class CssStyleEngine
             int fnIndex = FindNextSubstitutionFunction(value, position, out bool isEnv);
             if (fnIndex < 0)
             {
-                sb.Append(value, position, value.Length - position);
+                Append(value.AsSpan(position));
                 break;
             }
 
-            sb.Append(value, position, fnIndex - position);
+            Append(value.AsSpan(position, fnIndex - position));
 
             // Both "var(" and "env(" carry a 3-character name before the '('.
             int openParenIndex = fnIndex + 3;
@@ -150,7 +150,7 @@ public sealed partial class CssStyleEngine
                 }
                 else
                 {
-                    sb.Append(recovered);
+                    Append(recovered);
                     changed = true;
                 }
                 break;
@@ -176,7 +176,7 @@ public sealed partial class CssStyleEngine
             }
             else
             {
-                sb.Append(replacement);
+                Append(replacement);
                 changed = true;
                 isOpen = isOpen || (depth == 0 && !isCustom &&
                     !ReferenceEquals(CssSyntax.CloseOpenConstructs(replacement), replacement));
@@ -197,6 +197,20 @@ public sealed partial class CssStyleEngine
         if (!changed)
             return value;
         return isOpen ? CssSyntax.CloseOpenConstructs(sb.ToString()) : sb.ToString();
+
+        // A function stands for whole tokens. What touches it, as in `var(--a)0`, is another one, and white
+        // space keeps the two from being read as one. A calculation is no exception: it can become a number.
+        void Append(ReadOnlySpan<char> text)
+        {
+            if (sb.Length > 0 && text.Length > 0 &&
+                (CssSyntax.IsNameCharacter(sb[^1]) || sb[^1] is '%' or ')') &&
+                (CssSyntax.IsNameCharacter(text[0]) || text[0] is '.' or '+' or '%'))
+            {
+                sb.Append(' ');
+            }
+
+            sb.Append(text);
+        }
     }
 
     private static string ResolveVarFunction(string inner, Func<string, string?> valueOf, int depth)

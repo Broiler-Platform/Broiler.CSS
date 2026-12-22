@@ -972,7 +972,7 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
 
     /// <summary>
     /// The value of <paramref name="shorthand"/> with its functions substituted and calculated, or null if
-    /// it is invalid then, as it is with a <c>var()</c> that finds nothing.
+    /// it is invalid then, as it is with a <c>var()</c> that finds nothing or something that does not fit.
     /// </summary>
     private static string? SubstituteShorthand(
         PendingShorthand shorthand,
@@ -980,7 +980,12 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
     {
         var value = ResolveKnownCustomProperties(shorthand.Value,
             name => customProperties.GetValueOrDefault(name, CustomPropertyInvalidMarker)).Trim();
-        return value != CustomPropertyInvalidMarker && IsAcceptableDeclarationValue(shorthand.Property, value)
+        if (value == CustomPropertyInvalidMarker)
+            return null;
+
+        // It is checked as it is written: what a calculation comes out as is brought into range.
+        value = SeparateParts(value);
+        return IsAcceptableDeclarationValue(shorthand.Property, value) && FitsShorthand(shorthand.Property, value)
             ? Calculate(shorthand.Property, value)
             : null;
     }
