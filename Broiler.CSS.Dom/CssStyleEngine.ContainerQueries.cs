@@ -367,7 +367,9 @@ public sealed partial class CssStyleEngine
         }
 
         double? Resolve(string physical, string logical) => ResolveContainerLength(
-            cascade.ValueOf(physical, logical) is { } value ? Substitute(element, physical, value) : null);
+            cascade.ValueOf(physical, logical, out var slot) is { } value
+                ? Substitute(element, physical, value, slot: slot)
+                : null);
     }
 
     /// <summary>

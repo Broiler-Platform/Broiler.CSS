@@ -106,7 +106,7 @@ public sealed partial class CssStyleEngine
     /// <c>var()</c> and CSS-wide keywords resolved. The map is shared and must not be changed.
     /// </summary>
     private IReadOnlyDictionary<string, string> GetResolvedCustomProperties(DomElement element,
-        string? pseudoElement, IReadOnlyDictionary<string, string> declared)
+        string? pseudoElement, CascadedDeclarations declared)
     {
         // The element's own map already holds every custom property its cascade declares, inline
         // style among them, so nothing in `declared` adds to it. Overlaying them again would also
@@ -176,7 +176,7 @@ public sealed partial class CssStyleEngine
         for (var index = chain.Count - 1; index >= 0; index--)
         {
             Interlocked.Increment(ref _customPropertyResolutionCount);
-            var declared = GetCascadedDeclarationMap(chain[index], pseudoElement: null, includeInlineStyle: true).Values;
+            var declared = GetCascadedDeclarationMap(chain[index], pseudoElement: null, includeInlineStyle: true);
             resolved = ResolveCustomProperties(declared, resolved, registrations);
             StoreIfCurrent(_customPropertyCache, (chain[index], mode), resolved, generation);
         }
@@ -202,12 +202,12 @@ public sealed partial class CssStyleEngine
     /// custom properties among <paramref name="declared"/>, its cascade, over them. One whose value is
     /// invalid has the <see cref="CustomPropertyInvalidMarker"/>, for a child to inherit.
     /// </summary>
-    private static IReadOnlyDictionary<string, string> ResolveCustomProperties(IReadOnlyDictionary<string, string> declared,
+    private static IReadOnlyDictionary<string, string> ResolveCustomProperties(CascadedDeclarations declared,
         IReadOnlyDictionary<string, string> parentResolved, Dictionary<string, CustomPropertyRegistration> registrations)
     {
         // An element that declares none has its parent's, already resolved, unless an @property rule
         // stops one from inheriting. Most elements are like that: a page keeps its variables on :root.
-        if (registrations.Count == 0 && !DeclaresCustomProperty(declared))
+        if (registrations.Count == 0 && !DeclaresCustomProperty(declared.Values))
             return parentResolved;
 
         // First what each property is without a declaration: inherited, or its initial value.
@@ -228,15 +228,20 @@ public sealed partial class CssStyleEngine
         // Then the declarations, and last those that refer to other properties, which need the values
         // these have here and not the text they are declared with.
         Dictionary<string, PendingCustomProperty>? pending = null;
-        foreach (var kv in declared)
+        foreach (var kv in declared.Values)
         {
             if (!IsCustomProperty(kv.Key))
                 continue;
 
             if (ContainsSubstitutionFunction(kv.Value))
-                (pending ??= new(StringComparer.OrdinalIgnoreCase)).Add(kv.Key, new PendingCustomProperty(kv.Key, kv.Value));
+            {
+                (pending ??= new(StringComparer.OrdinalIgnoreCase)).Add(kv.Key,
+                    new PendingCustomProperty(kv.Key, kv.Value, declared.Slots?.GetValueOrDefault(kv.Key)?.RollBack()));
+            }
             else
+            {
                 DeclareCustomProperty(kv.Key, kv.Value, resolved, parentResolved, registrations);
+            }
         }
 
         if (pending is not null)
@@ -247,8 +252,8 @@ public sealed partial class CssStyleEngine
 
     /// <summary>
     /// Gives <paramref name="name"/> its declared <paramref name="value"/> in <paramref name="resolved"/>,
-    /// which holds what it is without a declaration. That is also what <c>unset</c> and the revert
-    /// keywords make of it.
+    /// which holds what it is without a declaration. That is also what <c>unset</c> makes of it, and a
+    /// revert keyword with nothing below its declaration.
     /// </summary>
     private static void DeclareCustomProperty(string name, string value, Dictionary<string, string> resolved,
         IReadOnlyDictionary<string, string> parentResolved, Dictionary<string, CustomPropertyRegistration> registrations)
@@ -262,7 +267,8 @@ public sealed partial class CssStyleEngine
     }
 
     /// <summary>A declared custom property that has a <c>var()</c> or an <c>env()</c> to substitute.</summary>
-    private sealed class PendingCustomProperty(string name, string value)
+    /// <param name="slot">The slot in the cascade that has the value, if it may come to a revert keyword.</param>
+    private sealed class PendingCustomProperty(string name, string value, CascadeSlot? slot)
     {
         public string Name => name;
 
@@ -275,6 +281,21 @@ public sealed partial class CssStyleEngine
         public Queue<PendingCustomProperty> Awaited { get; } = new();
 
         public bool InCycle { get; set; }
+
+        /// <summary>
+        /// Takes the value of the declaration below, which is then to be substituted, if this one's has come
+        /// to a revert keyword. False if there is none below, and if <paramref name="substituted"/> is
+        /// anything else.
+        /// </summary>
+        public bool RollBack(string substituted)
+        {
+            if (slot?.NextLower(substituted) is not { } lower)
+                return false;
+
+            slot = lower;
+            value = lower.Value;
+            return true;
+        }
     }
 
     /// <summary>
@@ -331,6 +352,10 @@ public sealed partial class CssStyleEngine
                 }, isCustom: true);
 
                 if (property.Awaited.Count > 0)
+                    continue;
+
+                // It stays where it is among those that wait. The value below may refer to one of them.
+                if (!property.InCycle && property.RollBack(value))
                     continue;
 
                 waiting.RemoveAt(waiting.Count - 1);
@@ -608,7 +633,10 @@ public sealed partial class CssStyleEngine
                 return;
 
             // By the logical name, for which a value is checked again once a var() is substituted.
-            map[physical] = ResolveLonghand(logical, cascade.ValueOf(physical, logical)!, customProperties);
+            var value = cascade.ValueOf(physical, logical, out var slot)!;
+            map[physical] = slot is null
+                ? ResolveLonghand(logical, value, customProperties)
+                : ResolveSlot(logical, slot, customProperties);
             map.Remove(logical);
         }
     }

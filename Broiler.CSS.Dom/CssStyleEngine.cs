@@ -915,8 +915,9 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
     /// The map a style is computed in: the cascaded declarations of the element (or of its
     /// pseudo-element), their <c>var()</c> and <c>env()</c> functions substituted and what can be
     /// calculated calculated, with its resolved custom properties in place of the declared ones. A value
-    /// that is invalid then is <c>unset</c>, and that of a custom property empty. A size that is declared by
-    /// both its names has only the physical one: see <see cref="MergeSizes"/>.
+    /// that is invalid then is <c>unset</c>, and that of a custom property empty. One that comes to a revert
+    /// keyword is that of a declaration below: see <see cref="ResolveSlot"/>. A size that is declared by both
+    /// its names has only the physical one: see <see cref="MergeSizes"/>.
     /// </summary>
     /// <param name="room">How many more properties the caller expects to add.</param>
     private Dictionary<string, string> CreateStyleMap(
@@ -927,14 +928,18 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
     {
         var cascade = GetCascadedDeclarationMap(element, pseudoElement, includeInlineStyle);
         var (declared, pending) = cascade;
-        var customProperties = GetResolvedCustomProperties(element, pseudoElement, declared);
+        var customProperties = GetResolvedCustomProperties(element, pseudoElement, cascade);
         var map = new Dictionary<string, string>(declared.Count + customProperties.Count + room, StringComparer.OrdinalIgnoreCase);
         PendingShorthand? substituted = null;
         string? shorthandValue = null;
         Longhand[] longhands = [];
         foreach (var kv in declared)
         {
-            if (pending is not null && pending.TryGetValue(kv.Key, out var shorthand))
+            if (cascade.MayRevert && !IsCustomProperty(kv.Key))
+            {
+                Add(kv.Key, ResolveSlot(kv.Key, cascade.Slots![kv.Key], customProperties));
+            }
+            else if (pending is not null && pending.TryGetValue(kv.Key, out var shorthand))
             {
                 // The longhands of one shorthand follow each other, so this is done once for all of them.
                 if (shorthand != substituted)
@@ -981,6 +986,38 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
             : Calculate(property, value.Trim());
 
     /// <summary>
+    /// The value that <paramref name="property"/> has from <paramref name="slot"/>, as a style is computed
+    /// from it: substituted and calculated, and <c>unset</c> if it is invalid then. If the declaration comes to
+    /// <c>revert</c> or <c>revert-layer</c>, what is below it in the cascade counts instead.
+    /// </summary>
+    private static string ResolveSlot(
+        string property, CascadeSlot slot, IReadOnlyDictionary<string, string> customProperties)
+    {
+        while (true)
+        {
+            // It is the whole shorthand that comes to a keyword, and each longhand goes back then.
+            var shorthand = slot.Shorthand;
+            var declared = shorthand is null
+                ? ResolveLonghand(property, slot.Value, customProperties)
+                : SubstituteShorthand(shorthand, customProperties);
+            if (slot.NextLower(declared) is { } lower)
+            {
+                slot = lower;
+                continue;
+            }
+
+            // An invalid shorthand is unset with its longhands. A valid one resets those it leaves out.
+            if (shorthand is not null && declared is not null &&
+                !property.Equals(shorthand.Property, StringComparison.OrdinalIgnoreCase))
+            {
+                declared = ValueOf(ShorthandLonghands(shorthand.Property, declared), property);
+            }
+
+            return declared ?? "unset";
+        }
+    }
+
+    /// <summary>
     /// The value of <paramref name="property"/>, a longhand, in <paramref name="cascade"/>, which is the one
     /// of <paramref name="element"/>, with its functions substituted. Null if it has none or is invalid then.
     /// This is for a search that asks elements for a property or two, and does not need their styles.
@@ -992,20 +1029,24 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
 
         PendingShorthand? shorthand = null;
         cascade.Pending?.TryGetValue(property, out shorthand);
-        return Substitute(element, property, value, shorthand);
+        return Substitute(element, property, value, shorthand, cascade.Slots?.GetValueOrDefault(property));
     }
 
     /// <summary>
     /// The <paramref name="value"/> that <paramref name="element"/> declares for <paramref name="property"/>,
     /// with its functions substituted, or null if it is invalid then. If the property is pending on a
-    /// <paramref name="shorthand"/>, its value is taken from that.
+    /// <paramref name="shorthand"/>, its value is taken from that. With its <paramref name="slot"/> in the
+    /// cascade it is what <see cref="ResolveSlot"/> has, which is <c>unset</c> if it is invalid.
     /// </summary>
-    private string? Substitute(DomElement element, string property, string value, PendingShorthand? shorthand = null)
+    private string? Substitute(
+        DomElement element, string property, string value, PendingShorthand? shorthand = null, CascadeSlot? slot = null)
     {
         if (shorthand is null && !ContainsSubstitutionFunction(value))
             return value;
 
         var customProperties = GetResolvedCustomProperties(element, CollectCustomPropertyRegistrations());
+        if (slot is not null)
+            return ResolveSlot(property, slot, customProperties);
         if (shorthand is null)
             return SubstituteLonghand(property, value, customProperties);
 
@@ -1100,9 +1141,16 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
         public bool HasLogicalSize { get; init; }
 
         /// <summary>
+        /// Whether one of them may come to <c>revert</c> or <c>revert-layer</c> when its functions are
+        /// substituted, which is after the cascade. What is below it counts then.
+        /// </summary>
+        public bool MayRevert { get; init; }
+
+        /// <summary>
         /// The declarations that <see cref="Values"/> has the winners of. Only they tell which of two
-        /// properties comes later in the cascade. Kept where that matters, for an element that declares both a
-        /// physical and a logical size, and null for any other.
+        /// properties comes later in the cascade, and what is below a declaration. Kept where that matters,
+        /// for an element that declares both a physical and a logical size or <see cref="MayRevert"/>, and
+        /// null for any other.
         /// </summary>
         public Dictionary<string, CascadeSlot>? Slots { get; init; }
 
@@ -1114,23 +1162,26 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
         /// The declarations of both then compete as if they were of one property, by every criterion of the
         /// cascade. A <c>width: revert-layer</c> can roll back to an <c>inline-size</c>. Chromium does the same.
         /// </remarks>
-        public string? ValueOf(string physical, string logical)
+        /// <param name="slot">The first slot of the two together, or null if <see cref="Slots"/> is.</param>
+        public string? ValueOf(string physical, string logical, out CascadeSlot? slot)
         {
             // Only one of the two is declared then, if any is.
+            slot = null;
             if (Slots is null)
                 return Values.GetValueOrDefault(physical) ?? Values.GetValueOrDefault(logical);
 
             var winners = new Dictionary<string, CascadeSlot>(1);
             foreach (var property in new[] { physical, logical })
             {
-                for (var slot = Slots.GetValueOrDefault(property); slot is not null; slot = slot.NextTier)
+                for (var tier = Slots.GetValueOrDefault(property); tier is not null; tier = tier.NextTier)
                 {
-                    AddSlot(winners, physical, slot.Value, slot.Shorthand,
-                        slot.Rank, slot.LayerIndex, slot.Specificity, slot.Proximity, slot.Order);
+                    AddSlot(winners, physical, tier.Value, tier.Shorthand,
+                        tier.Rank, tier.LayerIndex, tier.Specificity, tier.Proximity, tier.Order);
                 }
             }
 
-            return winners.GetValueOrDefault(physical)?.RollBack().Value;
+            slot = winners.GetValueOrDefault(physical);
+            return slot?.RollBack().Value;
         }
     }
 
@@ -1306,12 +1357,14 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
     {
         var map = new Dictionary<string, string>(winners.Count, StringComparer.OrdinalIgnoreCase);
         Dictionary<string, PendingShorthand>? pending = null;
+        var mayRevert = false;
         foreach (var (prop, head) in winners)
         {
             var current = head.RollBack();
             map[prop] = current.Value;
             if (current.Shorthand is { } shorthand)
                 (pending ??= new(StringComparer.OrdinalIgnoreCase)).Add(prop, shorthand);
+            mayRevert = mayRevert || current.MayRevert;
         }
 
         var hasLogicalSize = map.ContainsKey("inline-size") || map.ContainsKey("block-size");
@@ -1319,7 +1372,8 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
         return new CascadedDeclarations(map, pending)
         {
             HasLogicalSize = hasLogicalSize,
-            Slots = hasBoth ? winners : null, // Nobody asks for those of any other element.
+            MayRevert = mayRevert,
+            Slots = hasBoth || mayRevert ? winners : null, // Nobody asks for those of any other element.
         };
     }
 
@@ -1880,45 +1934,65 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
         }
 
         /// <summary>
-        /// The slot whose value counts when this one wins: this one, or for <c>revert-layer</c> the one that
-        /// it rolls back to, if there is one.
+        /// The slot whose value counts when this one wins: this one, or for <c>revert</c> and
+        /// <c>revert-layer</c> the one that it rolls back to, if there is one.
         /// </summary>
         public CascadeSlot RollBack()
         {
+            // The value of a pending longhand is a part of the shorthand's text, and no keyword yet.
             var current = this;
-            while (string.Equals(current.Value, "revert-layer", StringComparison.OrdinalIgnoreCase) &&
-                   current.NextLowerLayer() is { } lower)
-            {
+            while (current.Shorthand is null && current.NextLower(current.Value) is { } lower)
                 current = lower;
-            }
 
             return current;
         }
 
         /// <summary>
-        /// The slot that <c>revert-layer</c> in this one rolls back to: the next one in the cascade that is
-        /// in a lower layer, or null if none is.
+        /// Whether its value may come to a revert keyword only when a <c>var()</c> is substituted, and there is
+        /// something below. That keyword is in the text then, in a fallback: no custom property has one for its
+        /// value, as <c>--x: revert</c> rolls back <c>--x</c> itself.
+        /// </summary>
+        public bool MayRevert => NextTier is not null &&
+            (Shorthand?.Value ?? Value).Contains("revert", StringComparison.OrdinalIgnoreCase);
+
+        /// <summary>
+        /// The slot that this one rolls back to if its declaration has come to <paramref name="value"/> and that
+        /// is <c>revert</c> or <c>revert-layer</c>: the next one in the cascade that is in a lower origin, or in
+        /// a lower layer. Null if none is, and if the value is anything else.
         /// </summary>
         /// <remarks>
         /// <para>
         /// Which of two layers is the lower one does not depend on importance: it is the one whose normal
         /// declarations lose, for their origin, their context or their layer in it. An important
         /// <c>revert-layer</c> therefore takes back the normal declarations of its layer as well, and
-        /// everything between the two, which is from higher layers. This is what Chromium does.
+        /// everything between the two, which is from higher layers. It is the same with origins and an
+        /// important <c>revert</c>. This is what Chromium does.
         /// </para>
         /// <para>
         /// The style attribute is the exception, as it is above the sheets of its context for important
         /// declarations too. Theirs are between its two levels, but in a lower layer, so an important
-        /// <c>revert-layer</c> in the attribute does not skip them.
+        /// <c>revert-layer</c> in the attribute does not skip them. They are in the same origin, so an
+        /// important <c>revert</c> does.
         /// </para>
         /// </remarks>
-        public CascadeSlot? NextLowerLayer()
+        public CascadeSlot? NextLower(string? value)
         {
+            if (NextTier is null)
+                return null;
+
+            var toLowerOrigin = IsKeyword(value, "revert");
+            if (!toLowerOrigin && !IsKeyword(value, "revert-layer"))
+                return null;
+
             var slot = NextTier;
-            while (slot is not null && !slot.IsInLowerLayerThan(this))
+            while (slot is not null && !(toLowerOrigin ? slot.IsInLowerOriginThan(this) : slot.IsInLowerLayerThan(this)))
                 slot = slot.NextTier;
             return slot;
         }
+
+        // The contexts of an origin have ranks next to each other.
+        private bool IsInLowerOriginThan(CascadeSlot other) =>
+            NormalRankOf(Rank) / CssTreeContexts.Count < NormalRankOf(other.Rank) / CssTreeContexts.Count;
 
         private bool IsInLowerLayerThan(CascadeSlot other)
         {
