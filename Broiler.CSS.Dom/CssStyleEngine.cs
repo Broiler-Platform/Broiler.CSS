@@ -369,9 +369,7 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
     /// (<c>false</c>) keeps the full-inheritance behaviour. Where <c>pointer-events</c> is absent, the
     /// hit test of HtmlBridge looks for the inherited value by itself, so it is there only where that is
     /// certain: not for an <c>inherit</c> or an <c>unset</c> with nothing declared further up, and not
-    /// on an SVG element that does not declare it, where an attribute can set it. A list
-    /// that declares no <c>list-style-type</c> does not have that of a list around it here, but none: its
-    /// own comes from the user-agent sheet, which HtmlBridge does not have.</param>
+    /// on an SVG element that does not declare it, where an attribute can set it.</param>
     /// </remarks>
     public IReadOnlyDictionary<string, string> GetSparseComputedStyle(
         DomElement element,
@@ -466,10 +464,6 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
     /// <c>style=</c> participates in the same cascade when <paramref name="includeInlineStyle"/>
     /// is set; the default remains stylesheet-only for declared-style consumers.
     /// <para>
-    /// Of lists and tables a property that is inherited is left out instead, as the renderer can know its value
-    /// better. A <c>list-style</c> is there by itself, or else the longhands are.
-    /// </para>
-    /// <para>
     /// A flow-relative longhand and the physical one that it stands for on this element are one property, and
     /// what wins in the cascade is there by the physical name. Only in vertical text a size that is declared by
     /// its flow-relative name alone keeps that, by which the renderer knows the axis.
@@ -477,6 +471,10 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
     /// <para>
     /// A line height in em is in px here, and so are the other lengths that are inherited, as the renderer lets an
     /// element inherit what is written, and that would be of its own font size.
+    /// </para>
+    /// <para>
+    /// A <c>list-style</c> is here without its longhands, as the renderer takes it apart. Where another declaration
+    /// has won for one of these they are here instead of it, because the renderer would undo that one.
     /// </para>
     /// <para>
     /// A border that is declared without a color is <c>currentcolor</c>, and so can a background be. The renderer
@@ -645,7 +643,6 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
 
         // 4. CSS-wide keywords (initial/unset/revert resolved; inherit preserved here), and attr() length
         // substitution.
-        LeaveInheritedToRenderer(computed, InheritanceParent(element, pseudoElement));
         ResolveCssWideKeywordProperties(computed, parentProps, forRenderer: true);
         ResolveLengthAttrFunctions(computed, element, _attributesReadByAttr);
 
@@ -657,7 +654,8 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
 
         // 6. Fold any remaining `inherit` to the parent's computed (used) value so the
         // renderer projects a concrete value. Drop it if the parent has none.
-        FoldInheritKeyword(computed, parentProps);
+        FoldInheritKeyword(computed, parentProps, forRenderer: true);
+        GiveListStyleOnce(computed);
 
         // 7. Last, as what a size inherits is that of the same physical name.
         NameForRenderer(computed, GetCascadedDeclarationMap(element, pseudoElement, includeInlineStyle));
@@ -666,6 +664,28 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
             ResolveFontRelativeLengths(computed, fontSize);
 
         return computed;
+    }
+
+    /// <summary>
+    /// Leaves in <paramref name="computed"/>, a style for the renderer, either <c>list-style</c>, which that takes
+    /// apart by itself, or its longhands, if another declaration has won for one of them. The renderer would undo that
+    /// one if it came to <c>list-style</c> after it.
+    /// </summary>
+    private static void GiveListStyleOnce(Dictionary<string, string> computed)
+    {
+        if (!computed.TryGetValue(ListStyle, out var value))
+            return;
+
+        var longhands = ShorthandLonghands(ListStyle, value);
+        if (Array.TrueForAll(longhands, longhand => computed.GetValueOrDefault(longhand.Name) == longhand.Value))
+        {
+            foreach (var longhand in longhands)
+                computed.Remove(longhand.Name);
+        }
+        else
+        {
+            computed.Remove(ListStyle);
+        }
     }
 
     /// <summary>
@@ -702,12 +722,16 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
 
     private static void FoldInheritKeyword(
         Dictionary<string, string> computed,
-        Lazy<IReadOnlyDictionary<string, string>?> parentProps)
+        Lazy<IReadOnlyDictionary<string, string>?> parentProps,
+        bool forRenderer)
     {
         foreach (var (key, _) in SnapshotWhere(computed, static (key, value) =>
             !IsCustomProperty(key) && IsKeyword(value, "inherit")))
         {
-            if (parentProps.Value is { } parent && parent.TryGetValue(key, out var inherited) && !string.IsNullOrWhiteSpace(inherited))
+            // The parent has not inherited what is left to the renderer. If it has the initial value, that may only be
+            // for want of another one.
+            if (parentProps.Value is { } parent && parent.TryGetValue(key, out var inherited) && !string.IsNullOrWhiteSpace(inherited) &&
+                !(forRenderer && InheritedByRenderer.GetValueOrDefault(key) == inherited))
                 computed[key] = inherited;
             else
                 computed.Remove(key);
@@ -945,6 +969,8 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
 
         // 4. Shorthand expansion, before the CSS-wide keywords for the reason in ComputeCascadedStyle.
         ExpandPhysicalShorthands(computed);
+        var reset = pseudoElement is null ? ResetByBrowsers(element) : [];
+        ResolveResets(computed, reset);
         ExpandAll(computed, pseudoElement, parentStyle, forRenderer: false);
 
         // 5. CSS-wide keywords (initial / unset / revert; inherit preserved), and attr() length
@@ -968,23 +994,20 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
         // bridge's own model, which folds `inherit` itself, and is left as it was.
         if (!sparseInheritance)
         {
-            FoldInheritKeyword(computed, parentStyle);
+            FoldInheritKeyword(computed, parentStyle, forRenderer: false);
             ResolveComputedFontSize(computed, InheritanceParent(element, pseudoElement), parentProps, ancestorsInProgress);
         }
 
-        // 7. Inheritance backfill for inherited properties not otherwise set. In SVG an attribute can
-        // set pointer-events too, which the engine does not read. HtmlBridge does where the property is
-        // absent, and goes on at the parent if there is no such attribute. And a user-agent sheet gives
-        // every list a type, so the items of one in a menu with `list-style: none` have markers. HtmlBridge
-        // has no such sheet, and its hit test would not find them if that list inherited the `none`.
+        // 7. Inheritance backfill for inherited properties not otherwise set, but for those that
+        // browsers reset. In SVG an attribute can set pointer-events too, which the engine does not
+        // read. HtmlBridge does where the property is absent, and goes on at the parent if there is no
+        // such attribute.
         if (parentProps != null)
         {
             var leavesPointerEvents = sparseInheritance && element.NamespaceUri == DomNamespaces.Svg;
-            var leavesListType = sparseInheritance && pseudoElement is null &&
-                TagLower(element) is "ul" or "ol" or "menu" or "dir";
             foreach (var property in CssInheritedProperties)
             {
-                if ((leavesPointerEvents && property == PointerEvents) || (leavesListType && property == "list-style-type"))
+                if ((leavesPointerEvents && property == PointerEvents) || Array.IndexOf(reset, property) >= 0)
                     continue;
 
                 if (parentProps.TryGetValue(property, out var inherited) && !string.IsNullOrWhiteSpace(inherited))

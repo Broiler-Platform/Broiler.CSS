@@ -2,7 +2,6 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Text;
-using Broiler.CSS.Cssom;
 
 namespace Broiler.CSS.Dom;
 
@@ -99,7 +98,7 @@ public sealed partial class CssStyleEngine
             "outline" => IsLine(parts, isOutline: true),
             "font" => IsFont(NormalizeFontSlashTokens(parts)),
             "background" => IsBackground(value),
-            _ => true, // border-style, also that of an axis, container and list-style have been checked in full
+            _ => true, // border-style, also that of an axis, list-style and container have been checked in full
         };
 
         static bool IsMargin(string part) => part == "auto" || IsLengthPart(part);
@@ -167,34 +166,17 @@ public sealed partial class CssStyleEngine
     private static bool IsNegative(string part) =>
         part.StartsWith('-') && (!CssValueParser.TryParseNumeric(part, out var numeric) || numeric.Number < 0);
 
-    private static bool IsLineWidth(string part) => part is "thin" or "medium" or "thick" || IsLengthFromZero(part);
-
-    /// <summary>Whether <paramref name="part"/> is a length that is no percentage and not negative.</summary>
-    private static bool IsLengthFromZero(string part) =>
-        IsLengthPart(part) && !IsNegative(part) && KindOf(part) != PartKind.Percentage;
-
-    /// <summary>
-    /// Whether <paramref name="part"/> is an image, by the name of its function. <c>none</c> is not. The arguments are
-    /// not checked.
-    /// </summary>
-    private static bool IsImagePart(string part)
-    {
-        var function = CssPropertyNames.StripVendorPrefix(part[..Math.Max(part.IndexOf('('), 0)]);
-        return function is "url" or "image" or "image-set" or "cross-fade" or "light-dark" or "paint" ||
-            function.EndsWith("gradient", StringComparison.Ordinal);
-    }
-
-    /// <summary>
-    /// Whether <paramref name="part"/> is a <c>list-style-type</c>: a string, or a counter style, which can have any name
-    /// but that of a CSS-wide keyword.
-    /// </summary>
-    private static bool IsCounterStyle(string part) =>
-        part[0] is '"' or '\'' || part.StartsWith("symbols(", StringComparison.Ordinal) ||
-        (part != "default" && !IsCssWideKeyword(part) && CssLayerNameMetadata.IsValidSegment(part));
+    private static bool IsLineWidth(string part) =>
+        part is "thin" or "medium" or "thick" ||
+        (IsLengthPart(part) && !IsNegative(part) && KindOf(part) != PartKind.Percentage);
 
     private static bool IsColorPart(string part) =>
         (KindOf(part) is PartKind.Color or PartKind.Unknown && !HasInvalidLegacyColorFunction(part)) ||
         part.StartsWith("-webkit-", StringComparison.Ordinal);
+
+    /// <summary>Whether <paramref name="part"/> is an image, or a function that the engine does not know.</summary>
+    private static bool IsImagePart(string part) =>
+        part[0] is not ('"' or '\'') && part.Contains('(') && KindOf(part.ToLowerInvariant()) is PartKind.Image or PartKind.Unknown;
 
     /// <summary>Whether <paramref name="parts"/> are a width, a style and a color, each once at most and in any order.</summary>
     private static bool IsLine(string[] parts, bool isOutline)

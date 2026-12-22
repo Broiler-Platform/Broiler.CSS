@@ -196,7 +196,7 @@ public sealed partial class CssSelectorMatcher
         return false;
     }
 
-    private static bool IsHtmlElement(DomElement element) =>
+    internal static bool IsHtmlElement(DomElement element) =>
         element.NamespaceUri is null or "http://www.w3.org/1999/xhtml";
 
     // ───────────────── HTML §4.10.16: constraint validation ─────────────────

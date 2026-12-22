@@ -21,8 +21,9 @@ public sealed class CssStyleEngineInheritedLengthTests
     [InlineData("text-indent", "calc(10% + 1em)", "calc(10% + 12px)")]
     [InlineData("letter-spacing", ".1em", "1.2px")]
     [InlineData("word-spacing", "0.5em", "6px")]
-    [InlineData("border-spacing", "1em .25em", "12px 3px")]
     [InlineData("text-shadow", "0 .1em .5em red, 1em -2em lemonchiffon", "0 1.2px 6px red, 12px -24px lemonchiffon")]
+    [InlineData("border-spacing", "1em", "12px")]
+    [InlineData("border-spacing", ".5em calc(1em + 1px)", "6px 13px")]
     public void A_Length_In_Em_Is_Inherited_As_What_It_Comes_To(string property, string value, string expected) =>
         AssertInherited(property, expected, $"#p {{ font-size: 20px }} #t {{ font-size: 12px; {property}: {value} }} #c {{ font-size: 30px }}");
 

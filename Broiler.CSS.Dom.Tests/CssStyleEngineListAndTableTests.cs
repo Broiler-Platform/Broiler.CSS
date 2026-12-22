@@ -3,334 +3,282 @@ using Broiler.Dom;
 namespace Broiler.CSS.Dom.Tests;
 
 /// <summary>
-/// What is in a list inherits the markers of that, and what is in a table the way its borders are drawn.
+/// What draws the markers of a list and the borders of a table is inherited, and <c>list-style</c> sets three of it.
 /// <para>
-/// REGRESSION GUARD: the engine had initial values for these properties, and did not inherit them. The items of a list
-/// with <c>list-style-type: square</c> had <c>disc</c>. And it did not take a <c>list-style</c> apart, by which most
-/// pages say it.
+/// REGRESSION GUARD: the engine inherited none of it and did not know what <c>list-style</c> stands for. An item in a
+/// list with <c>list-style: none</c> had the marker <c>disc</c>, and so had the list itself. A cell in a table with
+/// collapsed borders had separate ones.
 /// </para>
 /// </summary>
-/// <remarks>The expected values are the ones Chromium 159 computes, with the urls as they are written.</remarks>
+/// <remarks>The expected values are the ones Chromium 159 computes, but where a test is about a host without the style sheet of a browser.</remarks>
 public sealed class CssStyleEngineListAndTableTests
 {
-    /// <summary>The properties, in the order in which the values are written here, with bars between them.</summary>
-    private static readonly string[] Properties =
-        ["list-style-type", "list-style-position", "list-style-image", "border-collapse", "border-spacing"];
+    private const string Image = "url(\"http://x.test/a.png\")";
 
-    private const string Around = "list-style: url(a.png) square inside; border-collapse: collapse; border-spacing: 3px 4px";
-    private const string Inherited = "square | inside | url(a.png) | collapse | 3px 4px";
-    private const string Initial = "disc | outside | none | separate | 0px";
+    private static readonly string[] Longhands = ["list-style-type", "list-style-position", "list-style-image"];
 
     /// <summary>
-    /// What the element is in, from the outside in. A <c>!</c> marks what has the style that it is to inherit, and a
-    /// <c>=</c> what is told to inherit. <c>#</c> goes into the shadow tree of the element before it, and <c>&lt;</c>
-    /// back to the host, whose children are in the slots of that tree.
+    /// A declaration for one of the properties on <c>#p</c>, and what <c>#i</c> in it has then, for each keyword that it can
+    /// have itself, and for a value that is dropped.
     /// </summary>
-    private static readonly string[] Places =
-    [
-        "div!", "div! p", "div! p=",
-        "x-c! #", "x-c! # p", "x-c! # p=", "div! x-c #", "div! x-c # x-c #", "x-c! # slot", "x-c # slot!",
-        "x-c! # slot <", "x-c # div! slot <", "x-c # slot! <", "x-c # slot! < p=", "x-c # x-c # slot! < slot <",
-    ];
-
     [Theory]
-    [InlineData("", Inherited)]
-    [InlineData("list-style-type: circle", "circle | inside | url(a.png) | collapse | 3px 4px")]
-    [InlineData("list-style-position: outside", "square | outside | url(a.png) | collapse | 3px 4px")]
-    [InlineData("list-style-image: none", "square | inside | none | collapse | 3px 4px")]
-    [InlineData("border-collapse: separate", "square | inside | url(a.png) | separate | 3px 4px")]
-    [InlineData("border-spacing: 5px", "square | inside | url(a.png) | collapse | 5px")]
-    // A keyword is for the one property, or for the three of the shorthand.
-    [InlineData("list-style-type: initial; border-spacing: initial", "disc | inside | url(a.png) | collapse | 0px")]
-    [InlineData("list-style-position: initial; list-style-image: initial; border-collapse: initial", "square | outside | none | separate | 3px 4px")]
-    [InlineData("list-style-type: inherit; list-style-position: unset; list-style-image: revert; border-collapse: revert-layer; border-spacing: inherit", Inherited)]
-    [InlineData("list-style-type: unset; list-style-position: revert; list-style-image: revert-layer; border-collapse: inherit; border-spacing: unset", Inherited)]
-    [InlineData("list-style: initial", "disc | outside | none | collapse | 3px 4px")]
-    [InlineData("list-style: inherit", Inherited)]
-    [InlineData("list-style: unset", Inherited)]
-    [InlineData("list-style: revert", Inherited)]
-    [InlineData("list-style: revert-layer", Inherited)]
-    // The shorthand resets what it leaves out, and that is not inherited then.
-    [InlineData("list-style: disc", "disc | outside | none | collapse | 3px 4px")]
-    [InlineData("list-style: outside", "disc | outside | none | collapse | 3px 4px")]
-    [InlineData("list-style: none", "none | outside | none | collapse | 3px 4px")]
-    [InlineData("list-style: circle inside", "circle | inside | none | collapse | 3px 4px")]
-    [InlineData("list-style: none url(b.png)", "none | outside | url(b.png) | collapse | 3px 4px")]
-    [InlineData("list-style: \"- \" inside", "\"- \" | inside | none | collapse | 3px 4px")]
-    [InlineData("list-style-type: decimal; list-style: inside", "disc | inside | none | collapse | 3px 4px")]
-    [InlineData("list-style: inside; list-style-type: decimal", "decimal | inside | none | collapse | 3px 4px")]
-    [InlineData("list-style: circle; list-style-position: inherit", "circle | inside | none | collapse | 3px 4px")]
-    [InlineData("list-style: var(--none, circle)", "circle | outside | none | collapse | 3px 4px")]
-    [InlineData("list-style: circle; list-style: var(--none)", Inherited)]
-    [InlineData("list-style: circle; list-style: var(--none, square circle)", Inherited)]
-    [InlineData("list-style: var(--none, initial); border-spacing: var(--none, 5px)", "disc | outside | none | collapse | 5px")]
-    [InlineData("all: initial", Initial)]
-    [InlineData("all: inherit", Inherited)]
-    [InlineData("all: unset", Inherited)]
-    [InlineData("all: revert", Inherited)]
-    [InlineData("all: revert-layer", Inherited)]
-    [InlineData("list-style: circle; border-spacing: 5px; all: unset", Inherited)]
-    [InlineData("all: initial; list-style: circle; border-collapse: collapse", "circle | outside | none | collapse | 0px")]
-    [InlineData("all: initial; list-style: inherit; border-spacing: inherit", "square | inside | url(a.png) | separate | 3px 4px")]
-    [InlineData("list-style: circle; border-collapse: collapse; all: initial", Initial)]
-    // One that is dropped leaves what is declared before it, or what is inherited.
-    [InlineData("list-style: square circle; border-collapse: bogus; border-spacing: 3%", Inherited)]
-    [InlineData("list-style-position: bogus; list-style-image: bogus; -webkit-list-style: none; -moz-border-spacing: 5px", Inherited)]
-    [InlineData("list-style: circle; list-style: none disc none; border-spacing: 5px; border-spacing: -1px", "circle | outside | none | collapse | 5px")]
-    public void They_Are_Inherited(string own, string expected)
+    [InlineData("list-style-type", "square")]
+    [InlineData("list-style-type", "none")]
+    [InlineData("list-style-position", "inside")]
+    [InlineData("list-style-image", Image)]
+    [InlineData("border-collapse", "collapse")]
+    [InlineData("border-spacing", "3px 4px")]
+    public void A_Child_Has_The_Value_Of_Its_Parent(string property, string value)
     {
-        foreach (var place in Places)
+        var initial = CssComputedDefaults.InitialValues[property];
+        foreach (var (own, expected) in new[]
         {
-            foreach (var isInline in new[] { true, false })
+            ("", value), ("inherit", value), ("unset", value), ("revert", value), ("revert-layer", value), ("initial", initial),
+            ("5%", value), ("var(--none)", value), ("var(--none, initial)", initial),
+        })
+        {
+            var declaration = own.Length == 0 ? "" : $"{property}: {own}";
+            Assert.Equal((own, expected), (own, StyleOf([property], $"#p {{ {property}: {value} }} #i {{ {declaration} }}")));
+
+            // The element is also further down, at the top of a shadow tree, and in a slot that is in something with the value.
+            foreach (var place in new[] { "deep", "shadow", "slot" })
             {
-                var (element, engine) = Build(place, Around, own, isInline);
-                Assert.Equal((place, expected), (place, Join(engine.GetComputedStyle(element).GetPropertyValue)));
-                Assert.Equal((place, expected), (place, Join(property => engine.GetSparseComputedStyle(element)[property])));
-                Assert.Equal((place, expected), (place, ForHtmlBridge(engine, element)));
-                Assert.Equal((place, expected), (place, Rendered(engine, element, Inherited)));
+                var (element, engine) = Place(place, $"{property}: {value}", declaration);
+                Assert.Equal((place, own, expected), (place, own, engine.GetComputedStyle(element).GetPropertyValue(property)));
+
+                // An `inherit` stays, for HtmlBridge to resolve.
+                var sparse = engine.GetSparseComputedStyle(element, sparseInheritance: true)[property];
+                Assert.Equal((place, own, expected), (place, own, sparse == "inherit" ? value : sparse));
             }
         }
+
+        Assert.Equal(value, StyleOf([property], $"#p {{ {property}: {value} }} #i {{ all: unset }}"));
+        Assert.Equal(initial, StyleOf([property], $"#p {{ {property}: {value} }} #i {{ all: initial }}"));
+    }
+
+    /// <summary>The marker, its position and its image, which <c>#p</c> has from <c>list-style</c>, and what is in it too.</summary>
+    [Theory]
+    [InlineData("none", "none outside none")]
+    [InlineData("square", "square outside none")]
+    [InlineData("inside", "disc inside none")]
+    [InlineData("INSIDE lower-roman", "lower-roman inside none")]
+    [InlineData(Image, "disc outside " + Image)]
+    [InlineData("inside " + Image + " square", "square inside " + Image)]
+    // `none` is for the marker or for the image, whichever the rest leaves open.
+    [InlineData("none disc", "disc outside none")]
+    [InlineData("none " + Image, "none outside " + Image)]
+    [InlineData("inside none", "none inside none")]
+    [InlineData("none none", "none outside none")]
+    // A marker can be a string, which needs no space next to it, and any name, as an @counter-style can have it.
+    [InlineData("\"- \" inside", "\"- \" inside none")]
+    [InlineData("inside\"- \"", "\"- \" inside none")]
+    [InlineData("my-style inside", "my-style inside none")]
+    [InlineData("inside symbols(\"*\")", "symbols(\"*\") inside none")]
+    [InlineData("inside outside", "outside inside none")]
+    // Those that are invalid are dropped.
+    [InlineData("square circle", "circle inside none")]
+    [InlineData("none none disc", "circle inside none")]
+    [InlineData("square, inside", "circle inside none")]
+    [InlineData("5px", "circle inside none")]
+    public void List_Style_Sets_All_Three(string value, string expected)
+    {
+        var css = $"#p {{ list-style: circle inside }} #p {{ list-style: {value} }}";
+
+        Assert.Equal(expected, StyleOf(Longhands, css, "p"));
+        Assert.Equal(expected, StyleOf(Longhands, css));
     }
 
     /// <summary>
-    /// With nothing declared further up a script gets the initial value. For HtmlBridge a property is absent, here
-    /// <c>-</c>, that is set nowhere.
+    /// It competes with the longhands for each of them. The renderer takes it apart by itself, and overrides with it what
+    /// it was given before.
     /// </summary>
     [Theory]
-    [InlineData("", Initial, "- | - | - | - | -")]
-    [InlineData("list-style: square circle; border-collapse: bogus; border-spacing: 3%", Initial, "- | - | - | - | -")]
-    [InlineData("all: unset", Initial, "- | - | - | - | -")]
-    [InlineData("list-style-type: circle; border-spacing: 5px", "circle | outside | none | separate | 5px", "circle | - | - | - | 5px")]
-    [InlineData("list-style: inside", "disc | inside | none | separate | 0px", "disc | inside | none | - | -")]
-    [InlineData("list-style: var(--none, inside)", "disc | inside | none | separate | 0px", "disc | inside | none | - | -")]
-    [InlineData("list-style: initial", Initial, "disc | outside | none | - | -")]
-    [InlineData("border-collapse: initial", Initial, "- | - | - | separate | -")]
-    public void What_Is_Set_Nowhere_Is_Absent_For_HtmlBridge(string own, string expected, string forHtmlBridge)
-    {
-        foreach (var place in Places.Where(static place => !place.Contains('=')))
-        {
-            foreach (var isInline in new[] { true, false })
-            {
-                var (element, engine) = Build(place, "", own, isInline);
-                Assert.Equal((place, expected), (place, Join(engine.GetComputedStyle(element).GetPropertyValue)));
-                Assert.Equal((place, forHtmlBridge), (place, ForHtmlBridge(engine, element)));
-                Assert.Equal((place, expected), (place, Rendered(engine, element, Initial)));
-            }
-        }
-    }
+    [InlineData("#i { list-style-type: square; list-style: inside }", "disc inside none")]
+    [InlineData("#i { list-style: inside; list-style-type: square }", "square inside none")]
+    [InlineData("#i { list-style-type: square !important; list-style: none inside }", "square inside none")]
+    [InlineData("#i#i { list-style-type: square } #i { list-style: none }", "square outside none")]
+    [InlineData("#i#i { list-style: none } #i { list-style-type: square }", "none outside none")]
+    // A sheet that takes the markers away, and one that brings them back.
+    [InlineData("#p, #i { list-style: circle } * { list-style: none } #i { list-style-type: decimal }", "decimal outside none")]
+    [InlineData("@layer a { #i { list-style: square inside } } #i { list-style: none; list-style-type: revert-layer }", "square outside none")]
+    [InlineData("#p { list-style: square inside } #i { list-style: none; list-style-position: unset }", "none inside none")]
+    [InlineData("#p { list-style: square inside } #i { list-style: none; list-style-type: inherit }", "square outside none")]
+    // A keyword is for all three, whatever the parent declares them with.
+    [InlineData("#p { list-style-type: square; list-style-position: inside } #i { list-style: none; list-style: inherit }", "square inside none")]
+    [InlineData("#p { list-style: square inside } #i { list-style: none; list-style: unset }", "square inside none")]
+    [InlineData("#p { list-style: square inside } #i { list-style: none; list-style: initial }", "disc outside none")]
+    [InlineData("#p { list-style: square inside } #i { all: initial; list-style-position: inside }", "disc inside none")]
+    // With a variable it is taken apart when that is known, and what does not fit is unset.
+    [InlineData("#i { --v: square inside; list-style: var(--v) }", "square inside none")]
+    [InlineData("#i { --v: square; list-style-type: circle; list-style: var(--v) inside }", "square inside none")]
+    [InlineData("#i { list-style: var(--none, none); list-style-position: inside }", "none inside none")]
+    [InlineData("#p { list-style: circle inside } #i { list-style: none; list-style: var(--none) }", "circle inside none")]
+    [InlineData("#p { list-style: circle inside } #i { --v: square circle; list-style: none; list-style: var(--v) }", "circle inside none")]
+    public void List_Style_Competes_For_Each_Of_Them(string css, string expected) =>
+        Assert.Equal(expected, StyleOf(Longhands, css));
 
-    /// <summary>HtmlBridge resolves the keyword itself, with the style that it has made of the parent's.</summary>
+    /// <summary>The renderer gets the shorthand alone, or the longhands alone when it would come to something else.</summary>
     [Fact]
-    public void An_Inherit_Is_Left_To_HtmlBridge()
+    public void The_Renderer_Gets_List_Style_Or_Its_Longhands()
     {
-        var (element, engine) = Build("div! p=", Around, "list-style: inherit; border-spacing: inherit", isInline: true);
+        var (element, engine) = Build("#i { list-style: none inside }");
+        Assert.Equal(["list-style"], engine.GetCascadedStyle(element).Keys);
 
-        var sparse = engine.GetSparseComputedStyle(element, sparseInheritance: true);
-        Assert.All(["list-style-type", "list-style-position", "list-style-image", "border-spacing"], property => Assert.Equal("inherit", sparse[property]));
-        Assert.All(Properties, property => Assert.True(CssComputedDefaults.InitialValues.ContainsKey(property)));
+        (element, engine) = Build("#i#i { list-style-type: square } #i { list-style: none inside }");
+        Assert.Equal(Longhands.Order(), engine.GetCascadedStyle(element).Keys.Order());
     }
 
     /// <summary>
-    /// A user-agent sheet gives each list a type, so that one in a menu without markers has some. HtmlBridge has no such
-    /// sheet. It takes an item for one without a marker if the type is <c>none</c> and there is no image, and so it does
-    /// not get the type that the list inherits, which a script does. The rest is inherited, as it is with the sheet.
+    /// The style sheet of a browser sets how the borders of a table are drawn, and the marker of a list. So these do not have
+    /// it from what they are in, but when they are told to. A host may have no such sheet: then it is initial.
     /// </summary>
     [Theory]
-    [InlineData("ul")]
-    [InlineData("ol")]
-    [InlineData("menu")]
-    [InlineData("dir")]
-    public void A_List_In_A_List_Does_Not_Inherit_The_Type_For_HtmlBridge(string name)
+    [InlineData("table", "border-collapse", "separate")]
+    [InlineData("table", "border-spacing", "0px")]
+    [InlineData("ul", "list-style-type", "disc")]
+    [InlineData("ol", "list-style-type", "disc")]
+    [InlineData("menu", "list-style-type", "disc")]
+    [InlineData("dir", "list-style-type", "disc")]
+    public void A_Table_And_A_List_Do_Not_Have_It_From_Outside(string tag, string property, string initial)
     {
-        Assert.Equal(("- | inside | none | - | -", "none"), Item("", ""));
-        Assert.Equal(("circle | inside | none | - | -", "circle"), Item("", $"{name} {{ list-style-type: circle }}"));
-        Assert.Equal(("square | inside | none | - | -", "square"), Item("list-style-type: square", ""));
-        Assert.Equal(("none | inside | none | - | -", "none"), Item("list-style-type: unset", ""));
-
-        // For the same reason an item needs the image as well as the type.
-        Assert.Equal(("none | outside | url(a.png) | - | -", "none"), Item("list-style: none url(a.png)", ""));
-
-        (string ForHtmlBridge, string TypeForScripts) Item(string own, string userAgent)
+        const string Around = "#p { border-collapse: collapse; border-spacing: 3px 4px; list-style: square inside } ";
+        const string Browser = "table { border-collapse: separate; border-spacing: 2px } ul, menu, dir { list-style-type: disc } ol { list-style-type: decimal }";
+        var outer = property switch { "border-collapse" => "collapse", "border-spacing" => "3px 4px", _ => "square" };
+        var browsers = property == "border-spacing" ? "2px" : tag == "ol" ? "decimal" : initial;
+        foreach (var (own, isTold) in new[]
         {
-            var (outerItem, engine) = Build("ul!", "list-style: none inside", "", isInline: true, name: "li");
-            engine.AddStyleSheet(new CssParser().ParseStyleSheet(userAgent), CssOrigin.UserAgent);
-            var list = Add(outerItem, name, own);
-            var item = Add(list, "li");
+            ("", false), ($"{property}: inherit", true), ($"{property}: unset", true), ($"{property}: revert", false), ($"{property}: revert-layer", false),
+            ("all: inherit", true), ("all: unset", true), ("all: revert", false), ($"{property}: var(--none)", true), ($"{property}: 5%", false),
+            ($"all: inherit; {property}: revert", false), ($"all: revert; {property}: inherit", true), ($"{property}: revert; all: unset", true),
+        })
+        {
+            var css = $"{Around} #i {{ {own} }}";
+            foreach (var name in new[] { "i", "c" })
+            {
+                // For a script and for HtmlBridge. The renderer has a sheet that says it.
+                var (element, engine) = Build(css, name, tag);
+                Assert.Equal((own, name, isTold ? outer : initial), (own, name, engine.GetComputedStyle(element).GetPropertyValue(property)));
+                Assert.Equal((own, name, isTold ? outer : null), (own, name, ForHtmlBridge(engine, element, property)));
+            }
 
-            // What is in the list, or before its items, has the type that the list has.
-            var forHtmlBridge = ForHtmlBridge(engine, list);
-            Assert.Equal(forHtmlBridge, ForHtmlBridge(engine, item));
-            Assert.Equal(forHtmlBridge, ForHtmlBridge(engine, list, "::before"));
-            return (forHtmlBridge, engine.GetComputedStyle(item).GetPropertyValue("list-style-type"));
+            Assert.Equal((own, isTold ? outer : browsers), (own, StyleOf([property], css, "c", tag, Browser)));
         }
+
+        // It has everything else from there.
+        Assert.Equal(tag == "table" ? "square inside none" : "disc inside none", ScriptStyleOf(Longhands, Around, "i", tag));
+    }
+
+    /// <summary>This is about the elements of HTML by these names. How another one is displayed does not matter.</summary>
+    [Fact]
+    public void Only_Those_Of_Html_Are_Reset()
+    {
+        const string Css = "#p, #i::before { border-collapse: collapse } #i { display: table }";
+        var (element, engine) = Build(Css);
+        Assert.Equal("collapse", engine.GetComputedStyle(element).GetPropertyValue("border-collapse"));
+
+        (element, engine) = Build(Css, "i", "table", DomNamespaces.Svg);
+        Assert.Equal("collapse", engine.GetComputedStyle(element).GetPropertyValue("border-collapse"));
+
+        // A pseudo-element of a table has it from the table.
+        (element, engine) = Build("#i { border-collapse: collapse }", "i", "table");
+        Assert.Equal("collapse", engine.GetComputedStyle(element, pseudoElement: "::before").GetPropertyValue("border-collapse"));
     }
 
     /// <summary>
-    /// The shorthand and its longhands compete in the cascade. The type of an <c>ol</c> comes from the user-agent sheet,
-    /// and a shorthand of the author resets that too.
+    /// The <paramref name="properties"/> of an element, separated by spaces. A script, HtmlBridge and the renderer have to have
+    /// the same.
     /// </summary>
-    [Theory]
-    [InlineData("", "decimal | outside | none")]
-    [InlineData("#list { list-style-position: inside }", "decimal | inside | none")]
-    [InlineData("#list { list-style: none }", "none | outside | none")]
-    [InlineData("#list { list-style: inside }", "disc | inside | none")]
-    [InlineData("#list { list-style: revert }", "decimal | outside | none")]
-    [InlineData("#list { list-style: unset }", "disc | outside | none")]
-    [InlineData("#list#list { list-style-type: square } #list { list-style: none }", "square | outside | none")]
-    [InlineData("#list { list-style: none } #list { list-style-type: square }", "square | outside | none")]
-    [InlineData("#list { list-style-type: square !important; list-style: none inside }", "square | inside | none")]
-    [InlineData("#list { list-style: none !important; list-style-type: square }", "none | outside | none")]
-    [InlineData("@layer a { #list { list-style: circle inside } } #list { list-style-type: revert-layer }", "circle | inside | none")]
-    [InlineData("@layer a { #list { list-style-type: circle } } #list { list-style: square inside; list-style: revert-layer }", "circle | outside | none")]
-    [InlineData("#list { list-style: none } #item { list-style-type: square }", "square | outside | none")]
-    [InlineData("#list { list-style: square inside } #item { list-style: initial }", "disc | outside | none")]
-    [InlineData("#list { list-style: square inside } #item { list-style-position: initial }", "square | outside | none")]
-    public void The_Shorthand_Competes_With_Its_Longhands(string author, string expected)
+    private static string StyleOf(string[] properties, string css, string id = "i", string tag = "div", string browser = "")
     {
-        var (item, engine) = Build("ol", "", "", isInline: true, name: "li");
-        item.Id = "item";
-        ((DomElement)item.ParentNode!).Id = "list";
-        engine.AddStyleSheet(new CssParser().ParseStyleSheet("ol { list-style-type: decimal }"), CssOrigin.UserAgent);
-        engine.AddStyleSheet(new CssParser().ParseStyleSheet(author));
+        var (element, engine) = Build(css, id, tag, browser: browser);
+        var box = BoxOf(engine, element);
+        return Assert.Single(new Func<string, string>[]
+        {
+            property => engine.GetComputedStyle(element).GetPropertyValue(property),
+            property => ForHtmlBridge(engine, element, property) ?? CssComputedDefaults.InitialValues[property],
+            property => box[property],
+        }.Select(valueOf => string.Join(' ', properties.Select(valueOf))).Distinct());
+    }
 
-        expected += " | separate | 0px";
-        Assert.Equal(expected, Join(engine.GetComputedStyle(item).GetPropertyValue));
-        Assert.Equal(expected, Rendered(engine, item, Rendered(engine, (DomElement)item.ParentNode!, Initial)));
+    private static string ScriptStyleOf(string[] properties, string css, string id, string tag)
+    {
+        var (element, engine) = Build(css, id, tag);
+        return string.Join(' ', properties.Select(engine.GetComputedStyle(element).GetPropertyValue));
+    }
+
+    /// <summary>What HtmlBridge has, which resolves an <c>inherit</c> itself, or null where the property is absent.</summary>
+    private static string? ForHtmlBridge(CssStyleEngine engine, DomElement element, string property)
+    {
+        var value = engine.GetSparseComputedStyle(element, sparseInheritance: true).GetValueOrDefault(property);
+        if (value != "inherit")
+            return value;
+
+        return element.ParentElement is { } parent && ForHtmlBridge(engine, parent, property) is { } inherited
+            ? inherited
+            : CssComputedDefaults.InitialValues[property];
     }
 
     /// <summary>
-    /// The renderer takes a <c>list-style</c> apart itself, and goes by the last name that it comes to. So it gets the
-    /// shorthand if that says it all, or else the longhands, and never both. It gets those too for a function and a
-    /// string, which it does not always read right. What is inherited it is not told.
+    /// What the renderer has: all of the parent's, and over it what it is given, one after the other. It takes a
+    /// <c>list-style</c> apart when it comes to it.
     /// </summary>
-    [Theory]
-    [InlineData("list-style: square", "list-style: square")]
-    [InlineData("list-style: none inside", "list-style: none inside")]
-    [InlineData("list-style: square; list-style-type: square", "list-style: square")]
-    [InlineData("list-style-type: circle; list-style: square", "list-style: square")]
-    [InlineData("list-style: var(--none, square)", "list-style: square")]
-    [InlineData("list-style: square; list-style-type: circle", "list-style-type: circle; list-style-position: outside; list-style-image: none")]
-    [InlineData("list-style-type: circle !important; list-style: square", "list-style-type: circle; list-style-position: outside; list-style-image: none")]
-    [InlineData("list-style: square; list-style-position: inherit", "list-style-type: square; list-style-image: none")]
-    [InlineData("list-style: url(a.png)square", "list-style-type: square; list-style-position: outside; list-style-image: url(a.png)")]
-    [InlineData("list-style: \"- \" inside", "list-style-type: \"- \"; list-style-position: inside; list-style-image: none")]
-    [InlineData("list-style: initial", "list-style-type: disc; list-style-position: outside; list-style-image: none")]
-    [InlineData("list-style-type: circle", "list-style-type: circle")]
-    [InlineData("border-collapse: collapse; border-spacing: initial", "border-collapse: collapse; border-spacing: 0px")]
-    [InlineData("list-style: inherit; border-collapse: unset; border-spacing: revert", "")]
-    [InlineData("list-style: square; border-spacing: 5px; all: unset", "")]
-    [InlineData("list-style-type: inherit; list-style-position: revert-layer; list-style-image: unset", "")]
-    public void The_Renderer_Gets_The_Shorthand_Or_The_Longhands(string own, string expected)
+    private static Dictionary<string, string> BoxOf(CssStyleEngine engine, DomElement element)
     {
-        var (element, engine) = Build("div! p", Around, own, isInline: true);
+        var box = element.ParentElement is { } parent
+            ? BoxOf(engine, parent)
+            : new Dictionary<string, string>(CssComputedDefaults.InitialValues, StringComparer.OrdinalIgnoreCase);
+        foreach (var (name, value) in engine.GetCascadedStyle(element, includeInlineStyle: true))
+        {
+            var given = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { [name] = value };
+            CssStyleEngine.ExpandShorthands(given);
+            foreach (var (longhand, its) in given)
+                box[longhand] = its;
+        }
 
-        var told = engine.GetCascadedStyle(element, includeInlineStyle: true);
-        Assert.Equal(expected, string.Join("; ", new[] { "list-style" }.Concat(Properties).Where(told.ContainsKey).Select(name => $"{name}: {told[name]}")));
+        return box;
     }
 
     /// <summary>
-    /// The renderer has the spacing in a table from a <c>cellspacing</c> as well, and that is not in the cascade. The one
-    /// that the engine knows would be wrong for what is in such a table.
+    /// The element <paramref name="id"/> of a page with a <c>&lt;div id=p&gt;</c>, a <paramref name="tag"/> <c>#i</c> in it and a
+    /// <c>&lt;div id=c&gt;</c> in that.
     /// </summary>
-    [Theory]
-    [InlineData("border-spacing: inherit")]
-    [InlineData("border-spacing: unset")]
-    [InlineData("all: inherit")]
-    [InlineData("all: unset")]
-    public void The_Renderer_Is_Not_Told_What_May_Come_From_An_Attribute(string own)
-    {
-        var (cell, engine) = Build("table tr", "", "", isInline: true, name: "td");
-        ((DomElement)cell.ParentNode!.ParentNode!).SetAttribute("cellspacing", "5");
-        engine.AddStyleSheet(new CssParser().ParseStyleSheet("table { border-spacing: 2px }"), CssOrigin.UserAgent);
-
-        Assert.False(engine.GetCascadedStyle(Add(cell, "table", own), includeInlineStyle: true).ContainsKey("border-spacing"));
-
-        // Nor is the root, which has nothing to inherit.
-        var root = cell.OwnerDocument.DocumentElement!;
-        root.SetAttribute("style", own);
-        Assert.False(engine.GetCascadedStyle(root, includeInlineStyle: true).ContainsKey("border-spacing"));
-    }
-
-    /// <summary>
-    /// The renderer puts a <c>cellspacing</c> of the element itself over what that inherits. So it is told of a spacing
-    /// that the parent has by itself. A <c>revert-layer</c> goes back to the attribute.
-    /// </summary>
-    [Theory]
-    [InlineData("border-spacing: 7px", "border-spacing: inherit", "7px")]
-    [InlineData("border-spacing: 7px", "all: inherit", "7px")]
-    [InlineData("border-spacing: 0px", "border-spacing: inherit", "0px")]
-    [InlineData("border-spacing: 7px", "border-spacing: initial", "0px")]
-    [InlineData("border-spacing: 7px", "border-spacing: revert-layer", null)]
-    public void The_Renderer_Is_Told_What_Counts_Over_An_Attribute(string parents, string own, string? expected)
-    {
-        var (table, engine) = Build("div! p", Around, own, isInline: true, name: "table");
-        table.SetAttribute("cellspacing", "5");
-        ((DomElement)table.ParentNode!).SetAttribute("style", parents);
-
-        Assert.Equal(expected, engine.GetCascadedStyle(table, includeInlineStyle: true).GetValueOrDefault("border-spacing"));
-    }
-
-    private static string Join(Func<string, string?> valueOf) =>
-        string.Join(" | ", Properties.Select(property => valueOf(property) ?? "-"));
-
-    /// <summary>What HtmlBridge gets, with an <c>inherit</c> as it resolves that where everything is inherited.</summary>
-    private static string ForHtmlBridge(CssStyleEngine engine, DomElement element, string? pseudoElement = null)
-    {
-        var sparse = engine.GetSparseComputedStyle(element, pseudoElement, sparseInheritance: true);
-        var inherited = Inherited.Split(" | ");
-        return Join(property => sparse.GetValueOrDefault(property) is not "inherit" and var value
-            ? value
-            : inherited[Array.IndexOf(Properties, property)]);
-    }
-
-    /// <summary>
-    /// What the renderer has: what it is told, where it takes a <c>list-style</c> apart, and else what it inherits.
-    /// </summary>
-    private static string Rendered(CssStyleEngine engine, DomElement element, string inherited)
-    {
-        var told = new Dictionary<string, string>(engine.GetCascadedStyle(element, includeInlineStyle: true));
-        CssStyleEngine.ExpandShorthands(told);
-        var values = inherited.Split(" | ");
-        return Join(property => told.GetValueOrDefault(property, values[Array.IndexOf(Properties, property)]));
-    }
-
-    /// <summary>
-    /// An element in one of the <see cref="Places"/> that has the declarations <paramref name="own"/>, in its
-    /// <c>style</c> attribute or in a style sheet, and an engine with the sheets of all the trees.
-    /// </summary>
-    /// <param name="around">The style of what is marked with a <c>!</c>.</param>
     private static (DomElement Element, CssStyleEngine Engine) Build(
-        string place, string around, string own, bool isInline, string name = "b")
+        string css, string id = "i", string tag = "div", string? ns = null, string browser = "")
     {
         var document = new DomDocument();
-        var trees = new List<DomNode> { document };
-        DomNode parent = Add(document, "html");
-        foreach (var step in place.Split(' '))
-        {
-            if (step == "#")
-                trees.Add(parent = ((DomElement)parent).AttachShadow(DomShadowRootMode.Open));
-            else if (step == "<")
-                parent = Assert.IsType<DomShadowRoot>(parent.GetRootNode()).Host!;
-            else
-                parent = Add(parent, step.TrimEnd('!', '='), step[^1] switch
-                {
-                    '!' => around,
-                    '=' => "list-style: inherit; border-collapse: inherit; border-spacing: inherit",
-                    _ => "",
-                });
-        }
-
-        var element = Add(parent, name, isInline ? own : "");
+        var parent = Add(Add(document, "html"), "div", "p");
+        var element = Add(parent, tag, "i", ns: ns);
+        var child = Add(element, "div", "c");
         var engine = new CssStyleEngine();
-        foreach (var tree in trees)
-            engine.AddStyleSheet(new CssParser().ParseStyleSheet(isInline ? "" : $"{name} {{ {own} }}"), tree);
-
-        return (element, engine);
+        engine.AddStyleSheet(new CssParser().ParseStyleSheet(browser), CssOrigin.UserAgent);
+        engine.AddStyleSheet(new CssParser().ParseStyleSheet(css));
+        return (id switch { "p" => parent, "c" => child, _ => element }, engine);
     }
 
-    private static DomElement Add(DomNode parent, string name, string style = "")
+    /// <summary>An element in a tree in which it has the style <paramref name="around"/> to inherit, and the engine for it.</summary>
+    private static (DomElement Element, CssStyleEngine Engine) Place(string place, string around, string own)
     {
-        var element = (parent as DomDocument ?? parent.OwnerDocument!).CreateElement(name);
+        var document = new DomDocument();
+        var html = Add(document, "html");
+        var engine = new CssStyleEngine();
+        engine.AddStyleSheet(new CssParser().ParseStyleSheet(""), document);
+        if (place == "deep")
+            return (Add(Add(Add(html, "div", style: around), "p"), "b", style: own), engine);
+
+        var host = Add(html, "x-c", style: place == "shadow" ? around : "");
+        var tree = host.AttachShadow(DomShadowRootMode.Open);
+        engine.AddStyleSheet(new CssParser().ParseStyleSheet(""), tree);
+        if (place == "slot")
+            Add(Add(tree, "div", style: around), "slot");
+        return (Add(place == "slot" ? host : tree, "b", style: own), engine);
+    }
+
+    private static DomElement Add(DomNode parent, string name, string? id = null, string style = "", string? ns = null)
+    {
+        var document = parent as DomDocument ?? parent.OwnerDocument!;
+        var element = ns is null ? document.CreateElement(name) : document.CreateElementNS(ns, name);
+        if (id is not null)
+            element.Id = id;
         if (style.Length > 0)
             element.SetAttribute("style", style);
         parent.AppendChild(element);

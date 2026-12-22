@@ -19,12 +19,10 @@ public sealed partial class CssStyleEngine
     /// invalid for the given property, so an invalid declaration is dropped and a
     /// previously cascaded valid value wins (CSS Syntax §4 / CSS 2.1 §4.1.8). Only
     /// properties with a closed set of keyword values are validated, the sizes with
-    /// their limits, the radii of corners, the inherited ones of lists and tables, and
-    /// the flow-relative ones; everything else accepts nearly any non-empty value, and a
-    /// custom property an empty one too.
+    /// their limits, the radii of corners, and the flow-relative ones; everything else
+    /// accepts nearly any non-empty value, and a custom property an empty one too.
     /// Nothing is valid for <c>-ms-</c>, <c>-moz-</c> and <c>-o-writing-mode</c>, nor
-    /// for <c>all</c>, <c>pointer-events</c> and the ones of lists and tables with a
-    /// prefix, and a <c>{}</c> block
+    /// for <c>all</c> and <c>pointer-events</c> with a prefix, and a <c>{}</c> block
     /// (<see cref="CssParser.HasStrayBlock"/>) only for a custom property. A malformed
     /// <c>var()</c> or <c>env()</c> (<see cref="SubstitutionSyntax"/>) is valid for no
     /// property.
@@ -53,10 +51,6 @@ public sealed partial class CssStyleEngine
         {
             return false;
         }
-
-        // Chromium ignores these too. Here one would count for all that is in the list or the table.
-        if (property.StartsWith('-') && ListAndTableProperties.Contains(CssPropertyNames.StripVendorPrefix(property)))
-            return false;
 
         var v = value.Trim().ToLowerInvariant();
 
@@ -272,12 +266,8 @@ public sealed partial class CssStyleEngine
                     or "visiblestroke" or "visible" or "painted" or "fill"
                     or "stroke" or "all" or "bounding-box";
 
-            case "list-style-type":
-                return v is "disc" or "circle" or "square" or "decimal"
-                    or "decimal-leading-zero" or "lower-roman" or "upper-roman"
-                    or "lower-greek" or "lower-latin" or "upper-latin"
-                    or "armenian" or "georgian" or "lower-alpha" or "upper-alpha"
-                    or "none";
+            case ListStyle:
+                return SplitListStyle(v) is not null;
 
             case "list-style-position":
                 return v is "inside" or "outside";
@@ -285,14 +275,19 @@ public sealed partial class CssStyleEngine
             case "list-style-image":
                 return v == "none" || (SplitCssValues(SeparateParts(v)) is [var image] && IsImagePart(image));
 
-            case ListStyle:
-                return ReadListStyleShorthand(v) is not null;
-
             case "border-collapse":
                 return v is "collapse" or "separate";
 
             case "border-spacing":
-                return SplitCssValues(SeparateParts(v)) is { Length: 1 or 2 } spacing && spacing.All(IsLengthFromZero);
+                return SplitCssValues(SeparateParts(v)) is { Length: 1 or 2 } spacing &&
+                    spacing.All(static part => part is not ("thin" or "medium" or "thick") && IsLineWidth(part));
+
+            case "list-style-type":
+                return v is "disc" or "circle" or "square" or "decimal"
+                    or "decimal-leading-zero" or "lower-roman" or "upper-roman"
+                    or "lower-greek" or "lower-latin" or "upper-latin"
+                    or "armenian" or "georgian" or "lower-alpha" or "upper-alpha"
+                    or "none";
 
             case "border-style":
                 return IsBorderStyleList(v, 4);
