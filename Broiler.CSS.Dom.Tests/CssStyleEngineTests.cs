@@ -1398,6 +1398,26 @@ public sealed class CssStyleEngineTests
         Assert.Equal("green", engine.GetComputedStyle(link).GetPropertyValue("color"));
     }
 
+    // A block without a selector is invalid with all that is in it. The rules nested in it were for the whole page.
+    [Theory]
+    [InlineData("{ a { opacity: 0 } }")]
+    [InlineData("{ @media screen { a { opacity: 0 } } }")]
+    [InlineData("@media screen { { a { opacity: 0 } } }")]
+    [InlineData("p { , { a { opacity: 0 } } }")]
+    // Were b declared in there, the layer a would come after it and win.
+    [InlineData("{ @layer b; } @layer a { a { opacity: 0 } } @layer b { a { opacity: 1 } }")]
+    public void A_Block_Without_A_Selector_Styles_Nothing(string css)
+    {
+        var (_, _, body) = NewDocument();
+        var link = body.OwnerDocument.CreateElement("a");
+        body.AppendChild(link);
+
+        var engine = EngineWith(css + " a { color: green }");
+
+        Assert.NotEqual("0", engine.GetComputedStyle(link).GetPropertyValue("opacity"));
+        Assert.Equal("green", engine.GetComputedStyle(link).GetPropertyValue("color"));
+    }
+
     [Theory]
     [InlineData("print), screen", true)]
     [InlineData("print, not screen], screen", true)]

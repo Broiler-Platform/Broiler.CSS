@@ -100,8 +100,6 @@ public sealed class CssParser
                 continue;
             }
 
-            allowImports = false;
-
             var (Index, Character) = FindTopLevelDelimiter(text, position, '{', ';');
             if (Index < 0)
             {
@@ -150,6 +148,7 @@ public sealed class CssParser
             var prelude = text[position..Index];
             var selectorText = CssSyntax.TrimPreservingEscapes(CssSyntax.RemoveComments(prelude));
             var effectiveSelector = ResolveSelector(selectorText, nesting);
+            var selectors = CssSelectorParser.Parse(effectiveSelector);
 
             var close = FindClosingBrace(text, Index);
             var ruleEnd = close + 1;
@@ -164,6 +163,20 @@ public sealed class CssParser
                 close = ruleEnd = text.Length;
             }
 
+            // Without a selector the rule is invalid, and all that is in it goes with it. The selectors in there
+            // would be relative to nothing, and `{ a { … } }` would be for every a.
+            if (selectors.Selectors.Count == 0)
+            {
+                AddDiagnostic(
+                    "CSS1001",
+                    "Rule without a selector was ignored.",
+                    CssDiagnosticSeverity.Error,
+                    sourceOffset + ruleStart,
+                    ruleEnd - ruleStart);
+                position = ruleEnd;
+                continue;
+            }
+
             // The whole list of selectors is invalid. The matcher does not know that: it skips what it does not
             // model, and `a), b` would be for every a and every b. In the list of an :is() or a :where() only the
             // selector with the stray closer is invalid, which is not told apart here.
@@ -174,11 +187,14 @@ public sealed class CssParser
                 continue;
             }
 
+            // Only a rule that is not dropped ends the @import rules (CSS Cascade 5 §"at-import").
+            allowImports = false;
+
             var blockStart = Index + 1;
             var (declarations, nestedRules) = ParseStyleRuleBlock(
                 text[blockStart..close], sourceOffset + blockStart, nesting.InRule(effectiveSelector));
             rules.Add(new CssStyleRule(
-                CssSelectorParser.Parse(effectiveSelector),
+                selectors,
                 declarations,
                 new CssSourceRange(sourceOffset + ruleStart, ruleEnd - ruleStart)));
             // CSS Nesting §: nested rules desugar to independent flattened rules placed
@@ -514,10 +530,12 @@ public sealed class CssParser
                 close = ruleEnd = text.Length;
             }
 
-            if (prelude.Length == 0)
+            var nestedSelector = ResolveSelector(prelude, nesting);
+            var selectors = CssSelectorParser.Parse(nestedSelector);
+            if (selectors.Selectors.Count == 0)
             {
-                // Empty prelude (e.g. a stray `{ ... }`): skip the block rather than emit an
-                // all-matching rule.
+                // No selector in the prelude (e.g. a stray `{ ... }`, or a lone comma): skip the block
+                // rather than emit an all-matching rule.
                 position = ruleEnd;
                 continue;
             }
@@ -529,14 +547,13 @@ public sealed class CssParser
                 continue;
             }
 
-            var nestedSelector = ResolveSelector(prelude, nesting);
             var blockStart = delimiterIndex + 1;
             var (childDeclarations, childNested) = ParseStyleRuleBlock(
                 text[blockStart..close], sourceOffset + blockStart, nesting.InRule(nestedSelector));
 
             EndRun();
             nestedRules.Add(new CssStyleRule(
-                CssSelectorParser.Parse(nestedSelector),
+                selectors,
                 childDeclarations,
                 new CssSourceRange(sourceOffset + ruleStart, ruleEnd - ruleStart)));
             nestedRules.AddRange(childNested);
