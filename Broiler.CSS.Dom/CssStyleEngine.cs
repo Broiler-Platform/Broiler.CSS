@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
 using System.Threading;
+using Broiler.CSS.Cssom;
 using Broiler.Dom;
 
 namespace Broiler.CSS.Dom;
@@ -1540,17 +1541,26 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
 
     /// <summary>
     /// Whether what is in <paramref name="group"/> can apply to any element: not in an @media or @supports
-    /// group whose condition is false. An @container group applies to some elements and not to others, while
-    /// there is one order of the layers and one set of registered properties for all of them. What it holds
-    /// always counts for these, and so does what is in @scope and @starting-style.
+    /// group whose condition is false, not in a rule that browsers drop because its prelude is not valid, and
+    /// not in one that is no group, such as @keyframes. An @container group applies to some elements and not to
+    /// others, while there is one order of the layers and one set of registered properties for all of them.
+    /// What it holds always counts for these, and so does what is in @scope and @starting-style.
     /// </summary>
+    /// <param name="group">The at-rule.</param>
+    /// <param name="inScope">Whether an @scope is around it, which <c>@scope (> .a)</c> needs to be valid.</param>
+    /// <param name="mediaApplies">Decides the condition of an @media group.</param>
+    /// <param name="supportsApplies">Decides that of an @supports group.</param>
     internal static bool GroupMayApply(
-        CssAtRule group, Func<string, bool> mediaApplies, Func<string, bool> supportsApplies) =>
+        CssAtRule group, bool inScope, Func<string, bool> mediaApplies, Func<string, bool> supportsApplies) =>
         group.Name.ToLowerInvariant() switch
         {
             "media" => mediaApplies(group.Prelude),
             "supports" => supportsApplies(group.Prelude),
-            _ => true,
+            "container" => IsValidContainerPrelude(group.Prelude),
+            "scope" => CssCascadeScope.IsValidPrelude(group.Prelude, inScope),
+            "starting-style" => string.IsNullOrWhiteSpace(group.Prelude),
+            "layer" => CssLayerNameMetadata.IsAnonymous(group.Prelude) || CssLayerNameMetadata.IsValidLayerName(group.Prelude),
+            _ => false,
         };
 
     private void CollectFromRules(

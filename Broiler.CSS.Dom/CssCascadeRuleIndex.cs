@@ -289,7 +289,8 @@ internal sealed class CssCascadeRuleIndex
                                 ? order.GetLayerIndex(atRule)
                                 : layerIndex;
 
-                            // A block without an index has an invalid name, and nothing in it applies.
+                            // A block without an index applies to nothing. Its name is invalid, or the
+                            // prelude of a group around it.
                             if (nestedLayerIndex >= 0)
                                 Walk(atRule.Rules, origin, tree, containerConditions, nestedLayerIndex, scope);
                         }

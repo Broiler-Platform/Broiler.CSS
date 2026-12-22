@@ -623,6 +623,13 @@ public sealed partial class CssStyleEngine
     }
 
     /// <summary>
+    /// Whether an <c>@container</c> prelude is valid, which takes every member of its list to be in the grammar.
+    /// Without that the rule applies to no element.
+    /// </summary>
+    private static bool IsValidContainerPrelude(string prelude) =>
+        CssSyntax.SplitTopLevel(prelude, ',').All(IsInGrammar);
+
+    /// <summary>
     /// Whether one member of an <c>@container</c> prelude's list is in the grammar: a name, a condition, or
     /// both. A condition the engine cannot judge, such as <c>(foo: 1)</c>, is in it all the same.
     /// </summary>
