@@ -284,8 +284,7 @@ public sealed class CssCascadeAllTests
 
     /// <summary>
     /// An element inherits what its parent has, by the names of the sides that it is on. What <c>all</c> does not set
-    /// stays with the parent, and so does what that only has for want of a declaration: an <c>overflow-x</c> would undo
-    /// the <c>overflow</c>.
+    /// stays with the parent, and so does what that only has for want of a declaration.
     /// </summary>
     [Fact]
     public void It_Inherits_What_The_Parent_Declares()
@@ -300,9 +299,10 @@ public sealed class CssCascadeAllTests
                 Assert.Equal("9px", style["width"]);
                 Assert.Equal("9px", style["margin-left"]);
                 Assert.Equal("hidden", style["overflow"]);
+                Assert.Equal("hidden", style["overflow-x"]);
                 Assert.Equal("rtl", style["direction"]);
                 Assert.False(style.ContainsKey("margin-inline-start"));
-                Assert.False(style.ContainsKey("overflow-x"));
+                Assert.False(style.ContainsKey("overscroll-behavior-x"));
                 Assert.False(style.ContainsKey("unicode-bidi"));
             }
 

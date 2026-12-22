@@ -161,6 +161,25 @@ public sealed class CssDeclarationValidatorTests
     [InlineData("width", "min(50%, var(--x))", true)]      // substitution deferred
     [InlineData("opacity", "clamp(0, 0.5, 1)", true)]      // <number> property, allowed
     [InlineData("line-height", "min(1.5, 2)", true)]       // <number> property, allowed
+    // One keyword is for an axis, and up to two are for both of them. All of these are as in Chromium.
+    [InlineData("overflow", "Hidden  Scroll", true)]
+    [InlineData("overflow", "hidden\nclip", true)]
+    [InlineData("overflow", "hidden scroll auto", false)]
+    [InlineData("overflow", "hidden none", false)]
+    [InlineData("overflow-x", "clip", true)]
+    [InlineData("overflow-y", "hidden scroll", false)]
+    [InlineData("overflow-inline", "auto", true)]
+    [InlineData("overflow-block", "auto auto", false)]
+    [InlineData("overflow-inline", "none", false)]
+    [InlineData("overscroll-behavior", "contain none", true)]
+    [InlineData("overscroll-behavior", "chain", true)]
+    [InlineData("overscroll-behavior", "none none none", false)]
+    [InlineData("overscroll-behavior", "contain inherit", false)]
+    [InlineData("overscroll-behavior-x", "none", true)]
+    [InlineData("overscroll-behavior-y", "contain none", false)]
+    [InlineData("overscroll-behavior-block", "Contain", true)]
+    [InlineData("overscroll-behavior-inline", "hidden", false)]
+    [InlineData("overscroll-behavior-inline", "0", false)]
     // container is <'container-name'> [ / <'container-type'> ]?. All of these are as in Chromium.
     [InlineData("container", "main", true)]
     [InlineData("container", "Side main / Size", true)]

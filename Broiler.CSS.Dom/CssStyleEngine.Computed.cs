@@ -757,9 +757,19 @@ public sealed partial class CssStyleEngine
         .Except(CommonInheritedProperties)
         .ToFrozenDictionary(static property => property, static property => CssInitialValues[property], StringComparer.OrdinalIgnoreCase);
 
+    /// <summary>
+    /// The initial values that a computed style only finds when it is asked for them. Besides the
+    /// <see cref="RareInitialValues"/> these are the ones of the radii and of the overscroll behavior, which are not
+    /// inherited, and which few elements declare either.
+    /// </summary>
+    private static readonly FrozenDictionary<string, string> InitialValuesOnDemand = CssInitialValues
+        .Where(static entry => RareInitialValues.ContainsKey(entry.Key) || IsRadiusProperty(entry.Key) ||
+            entry.Key.StartsWith("overscroll-behavior", StringComparison.Ordinal))
+        .ToFrozenDictionary(StringComparer.OrdinalIgnoreCase);
+
     /// <summary>The initial values that every computed style has, unless it has others.</summary>
     private static readonly KeyValuePair<string, string>[] CommonInitialValues =
-        [.. CssInitialValues.Where(static entry => !RareInitialValues.ContainsKey(entry.Key))];
+        [.. CssInitialValues.Where(static entry => !InitialValuesOnDemand.ContainsKey(entry.Key))];
 
     [GeneratedRegex(@"attr\(\s*(?<name>[A-Za-z_][A-Za-z0-9_-]*)\s+type\(\s*<length>\s*\)\s*(?:,\s*(?<fallback>[^)]+?))?\s*\)", RegexOptions.IgnoreCase | RegexOptions.Compiled)]
     private static partial Regex LengthAttrRegex();

@@ -75,7 +75,7 @@ public sealed partial class CssStyleEngine
     {
         if (HasCorner(declared))
         {
-            // One that is not declared, or that a keyword has reset, is not in there.
+            // One that is not declared is not in there yet.
             foreach (var corner in Corners)
                 computed.TryAdd(corner, "0px");
             computed["border-radius"] = JoinRadius(Array.ConvertAll(Corners, corner => computed[corner]));
@@ -118,7 +118,8 @@ public sealed partial class CssStyleEngine
     /// <summary>The <c>border-radius</c> with these <paramref name="corners"/>, as short as it can be.</summary>
     private static string JoinRadius(string[] corners)
     {
-        var radii = Array.ConvertAll(corners, static corner => SplitCssValues(corner));
+        // An attr() without its attribute leaves nothing.
+        var radii = Array.ConvertAll(corners, static corner => SplitCssValues(corner) is { Length: > 0 } radii ? radii : ["0px"]);
         var horizontal = Join(Array.ConvertAll(radii, static radius => radius[0]));
         var vertical = Join(Array.ConvertAll(radii, static radius => radius[^1]));
         return horizontal == vertical ? horizontal : $"{horizontal} / {vertical}";
