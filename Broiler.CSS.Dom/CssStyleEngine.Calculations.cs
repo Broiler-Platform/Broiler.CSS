@@ -136,8 +136,8 @@ public sealed partial class CssStyleEngine
                     copied = end + 1;
 
                     // The function needed no white space around it, and the value does where it would be read as one
-                    // with what it touches. CSS takes `2` and `.5` for 2.5, and `+` and `2px` for a valid length. The
-                    // shorthands are split at white space alone, where `25%3px`, `2px#f00` and `url(a)2px` are one part.
+                    // with what it touches. CSS takes `2` and `.5` for 2.5, and `+` and `2px` for a valid length. Layout
+                    // splits what it gets at white space alone, where `25%3px`, `2px#f00` and `url(a)2px` are one part.
                     if (result.Length > 0 && result[^1] is '+' or '.' or '%' or ')')
                         result.Append(' ');
                     result.Append(calculated.ToCssString());

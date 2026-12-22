@@ -427,7 +427,8 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
     /// initial value (which <see cref="GetComputedStyle"/> would supply). A flow-relative
     /// longhand such as <c>margin-inline-start</c> is there by its own name and by that of the
     /// physical one it stands for on this element, both with the value that wins. Where <c>all</c> wins,
-    /// a property has the keyword of that, but one that nothing else declares is absent.
+    /// a property has the keyword of that, but one that nothing else declares is absent. A value has white
+    /// space between any two of its parts, also where the sheet leaves it out.
     /// </summary>
     public IReadOnlyDictionary<string, string> GetCascadedDeclaredValues(
         DomElement element,
@@ -1239,7 +1240,7 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
         // A {} block had a var() in it to wait for, and is invalid now, also with the text of one: `{ a: "var(--x)" }`.
         return value != CustomPropertyInvalidMarker && !value.StartsWith('{') &&
             IsAcceptableDeclarationValue(readAs, value)
-            ? Calculate(property, value)
+            ? Calculate(property, SeparateParts(value))
             : null;
     }
 
@@ -1273,8 +1274,9 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
     /// The cascade-winning declared values of an element or a pseudo-element.
     /// </summary>
     /// <param name="Values">
-    /// The values as they are declared. That of a <paramref name="Pending"/> longhand is only the part of
-    /// the shorthand's text that stands where the longhand's would, or empty.
+    /// The values as they are declared, with white space between their parts. That of a
+    /// <paramref name="Pending"/> longhand is only the part of the shorthand's text that stands where the
+    /// longhand's would, or empty.
     /// </param>
     /// <param name="Pending">
     /// The properties whose values wait for the <c>var()</c> of a shorthand, each with that shorthand. Null
@@ -1830,12 +1832,16 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
     }
 
     /// <summary>A declaration with what follows from it alone, whichever element it is for.</summary>
+    /// <param name="Value">
+    /// Its value with white space between any two parts, as layout splits it there. That of a custom property is as it
+    /// is written.
+    /// </param>
     /// <param name="IsValid">Whether its value is one for its property. If not, it does not count.</param>
     /// <param name="Others">
     /// What it sets besides its own property: the longhands of a shorthand, and the property by its other name, such
     /// as that without a vendor prefix.
     /// </param>
-    internal readonly record struct CheckedDeclaration(CssDeclaration Declaration, bool IsValid, Longhand[] Others);
+    internal readonly record struct CheckedDeclaration(CssDeclaration Declaration, string Value, bool IsValid, Longhand[] Others);
 
     /// <summary>The declarations of <paramref name="block"/>, checked for the current document mode.</summary>
     internal static CheckedDeclaration[] CheckDeclarations(CssDeclarationBlock block) =>
@@ -1846,7 +1852,10 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
         // CSS error recovery: an invalid declaration is dropped, so that a valid one before it wins.
         var (property, value) = (declaration.Name, declaration.Value.Text);
         if (!IsAcceptableDeclarationValue(property, value))
-            return new CheckedDeclaration(declaration, IsValid: false, []);
+            return new CheckedDeclaration(declaration, value, IsValid: false, []);
+
+        if (!IsCustomProperty(property))
+            value = SeparateParts(value);
 
         // A shorthand must also compete for the longhands it sets within the
         // cascade, so a higher-precedence shorthand overrides a lower-precedence
@@ -1862,7 +1871,7 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
         if (OtherNameOf(property) is { } otherName && IsAcceptableDeclarationValue(otherName, value))
             others = [.. others, new Longhand(otherName, value, null)];
 
-        return new CheckedDeclaration(declaration, IsValid: true, others);
+        return new CheckedDeclaration(declaration, value, IsValid: true, others);
     }
 
     /// <summary>
@@ -1880,7 +1889,7 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
     {
         foreach (ref readonly var item in declarations.AsSpan())
         {
-            var (property, value) = (item.Declaration.Name, item.Declaration.Value.Text);
+            var (property, value) = (item.Declaration.Name, item.Value);
             if (!IsPropertyAllowedForPseudoElement(pseudoElement, property))
                 continue;
 

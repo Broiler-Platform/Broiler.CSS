@@ -12,60 +12,31 @@ namespace Broiler.CSS.Dom;
 public sealed partial class CssStyleEngine
 {
     /// <summary>
-    /// <paramref name="value"/> with white space between any two of its parts, which is where the shorthands
-    /// are split. A style sheet can leave it out next to a function, a string or a hash, as in
-    /// <c>calc(1px + 1em)0</c>.
+    /// <paramref name="value"/> with white space between any two of its parts (<see cref="EndOfPart"/>). A style sheet
+    /// can leave it out in most places, as in <c>calc(1px + 1em)0</c>.
     /// </summary>
     private static string SeparateParts(string value)
     {
         StringBuilder? separated = null;
         var copied = 0;
-        var depth = 0;
-        for (var index = 0; index < value.Length; index++)
+        for (var start = 0; start < value.Length;)
         {
-            var character = value[index];
-            var isString = character is '"' or '\'';
-
-            // A part starts with one of these,
-            if (depth == 0 && (isString || character == '#'))
-                SeparateAt(index);
-
-            if (isString)
+            var end = EndOfPart(value, start);
+            if (end < value.Length && !char.IsWhiteSpace(value[end]))
             {
-                while (++index < value.Length && value[index] != character)
-                    index += value[index] == '\\' ? 1 : 0;
-            }
-            else if (character == '\\')
-            {
-                index++;
-            }
-            else if (character is '(' or ')')
-            {
-                depth += character == '(' ? 1 : -1;
+                (separated ??= new StringBuilder(value.Length + 8)).Append(value, copied, end - copied).Append(' ');
+                copied = end;
             }
 
-            // and ends with one of these.
-            if (depth == 0 && (isString || character == ')'))
-                SeparateAt(index + 1);
+            start = Math.Max(end, start + 1);
         }
 
         return separated is null ? value : separated.Append(value, copied, value.Length - copied).ToString();
-
-        void SeparateAt(int position)
-        {
-            if (position <= copied || position >= value.Length || IsBetweenParts(value[position - 1]) || IsBetweenParts(value[position]))
-                return;
-
-            (separated ??= new StringBuilder(value.Length + 8)).Append(value, copied, position - copied).Append(' ');
-            copied = position;
-        }
-
-        static bool IsBetweenParts(char character) => char.IsWhiteSpace(character) || character is ',' or '/';
     }
 
     /// <summary>
-    /// Whether <paramref name="value"/>, in which white space separates the parts, has as many of them as
-    /// <paramref name="shorthand"/> takes, and only such as it takes.
+    /// Whether <paramref name="value"/> has as many parts as <paramref name="shorthand"/> takes, and only such as it
+    /// takes.
     /// </summary>
     /// <remarks>
     /// What the engine does not know, a unit or a function, can be anything here, so that a valid value is not

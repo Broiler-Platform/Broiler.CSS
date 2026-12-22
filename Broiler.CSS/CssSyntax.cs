@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Text;
+using Broiler.CSS.Cssom;
 
 namespace Broiler.CSS;
 
@@ -287,6 +288,57 @@ public static class CssSyntax
                 return index;
         }
         return -1;
+    }
+
+    /// <summary>
+    /// CSS Syntax §5.4.7 "consume a component value": answers the index just past the one at
+    /// <paramref name="index"/>. That is a function or a block with all that is in it, a string, a name, a hash, a
+    /// number with its unit, or else a single character.
+    /// </summary>
+    /// <remarks>
+    /// Two of them need white space in between only if they would be read as one. <c>0-100vw</c>, <c>100%auto</c>,
+    /// <c>2px.5px</c>, <c>solid#f00</c> and <c>url(a.png)no-repeat</c> are two each, and <c>2px-3px</c> is one, with
+    /// the unit <c>px-3px</c>.
+    /// </remarks>
+    public static int ConsumeComponentValue(string text, int index)
+    {
+        var first = text[index];
+        if (first is '"' or '\'')
+        {
+            for (index++; index < text.Length && text[index] != first; index++)
+            {
+                if (text[index] == '\\')
+                    index++;
+            }
+
+            return Math.Min(index + 1, text.Length);
+        }
+
+        if (CssLengthParser.TryScanCssNumber(text.AsSpan(index), out var length))
+        {
+            index += length;
+            if (index < text.Length && text[index] == '%')
+                return index + 1;
+
+            CssLayerNameMetadata.TryConsumeIdent(text, ref index);
+            return index;
+        }
+
+        if (first == '#')
+            return CssSelectorParser.ConsumeName(text, index + 1);
+
+        if (CssLayerNameMetadata.TryConsumeIdent(text, ref index) && (index == text.Length || text[index] != '('))
+            return index;
+
+        // The arguments of a function, or a block. One that is left open goes on to the end of the text.
+        var end = text[index] switch
+        {
+            '(' => FindMatching(text, index, '(', ')'),
+            '[' => FindMatching(text, index, '[', ']'),
+            '{' => FindMatching(text, index, '{', '}'),
+            _ => index,
+        };
+        return end < 0 ? text.Length : end + 1;
     }
 
     /// <summary>

@@ -620,7 +620,7 @@ public sealed partial class CssStyleEngine
     private static (string Type, string Position, string Image)? SplitListStyle(string value)
     {
         string? type = null, position = null, image = null;
-        var parts = SplitCssValues(SeparateParts(value));
+        var parts = SplitCssValues(value);
         var nones = 0;
         foreach (var part in parts)
         {
@@ -739,51 +739,52 @@ public sealed partial class CssStyleEngine
     }
 
     /// <summary>
-    /// Splits <paramref name="value"/> at the white space outside parentheses and strings. With
-    /// <paramref name="slash"/>, a slash there is a part too, with white space around it or not:
-    /// <c>center/cover</c> is three.
+    /// Splits <paramref name="value"/> into its parts (<see cref="EndOfPart"/>). With <paramref name="slash"/>, a slash
+    /// is a part too, with white space around it or not: <c>center/cover</c> is three.
     /// </summary>
     private static string[] SplitCssValues(string value, bool slash = false)
     {
         var parts = new List<string>();
-        var sb = new StringBuilder();
-        int depth = 0;
-        char quote = '\0';
-        bool afterBackslash = false;
-        foreach (char c in value)
+        for (var start = 0; start < value.Length;)
         {
-            bool isEscaped = afterBackslash;
-            afterBackslash = c == '\\' && !isEscaped;
-            if (quote != '\0' || (c is '"' or '\'' && !isEscaped))
-            {
-                sb.Append(c);
-                if (quote == '\0')
-                    quote = c;
-                else if (c == quote && !isEscaped)
-                    quote = '\0';
-                continue;
-            }
+            var end = slash && value[start] == '/' ? start + 1 : EndOfPart(value, start, slash);
+            if (end > start)
+                parts.Add(value[start..end]);
 
-            if (c == '(') depth++;
-            else if (c == ')' && depth > 0) depth--;
-
-            if (slash && c == '/' && depth == 0)
-            {
-                if (sb.Length > 0) parts.Add(sb.ToString());
-                sb.Clear();
-                parts.Add("/");
-            }
-            else if (char.IsWhiteSpace(c) && depth == 0 && sb.Length > 0)
-            {
-                parts.Add(sb.ToString());
-                sb.Clear();
-            }
-            else if (!char.IsWhiteSpace(c) || depth > 0)
-            {
-                sb.Append(c);
-            }
+            start = Math.Max(end, start + 1);
         }
-        if (sb.Length > 0) parts.Add(sb.ToString());
+
         return [.. parts];
+    }
+
+    /// <summary>
+    /// The index behind the part of <paramref name="value"/> that starts at <paramref name="start"/>, or that index
+    /// itself if there is white space.
+    /// </summary>
+    /// <remarks>
+    /// A part is a name, a number with its unit, a hash, a string or a function. White space ends it, and so does the
+    /// next one where the two cannot be read as one, as in <c>url(a.png)no-repeat</c> and <c>0-100vw</c>. Anything else
+    /// holds together what is around it, such as a comma, or a slash without <paramref name="slash"/>:
+    /// <c>16px/1.5</c> is one part.
+    /// </remarks>
+    private static int EndOfPart(string value, int start, bool slash = false)
+    {
+        var end = start;
+        var isComplete = false;
+        while (end < value.Length && !char.IsWhiteSpace(value[end]) && !(slash && value[end] == '/'))
+        {
+            var next = CssSyntax.ConsumeComponentValue(value, end);
+
+            // A plus, a dot and a backslash are none if nothing goes with them.
+            var isPart = CssSyntax.IsNameCharacter(value[end]) || value[end] is '#' or '"' or '\'' ||
+                (value[end] is '+' or '.' or '\\' && next > end + 1);
+            if (isPart && isComplete)
+                break;
+
+            isComplete = isPart;
+            end = next;
+        }
+
+        return end;
     }
 }
