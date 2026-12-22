@@ -5,9 +5,9 @@ namespace Broiler.CSS.Dom.Tests;
 /// <summary>
 /// <c>@container</c> size-query evaluation in the cascade (css-conditional-5): a query container is
 /// resolved by walking ancestors to the nearest size container with every axis the query needs, sized
-/// from its declared width/height, and the size condition gates whether the rule's declarations
-/// apply. Unresolvable containers/sizes and unsupported features fall through to "not applied",
-/// matching the prior behaviour of ignoring the rule.
+/// from its declared width/height or inline-size/block-size, and the size condition gates whether the
+/// rule's declarations apply. Unresolvable containers/sizes and unsupported features fall through to
+/// "not applied", matching the prior behaviour of ignoring the rule.
 /// </summary>
 public sealed class CssStyleEngineContainerQueryTests
 {
@@ -810,6 +810,9 @@ public sealed class CssStyleEngineContainerQueryTests
     [InlineData("--w: 50px; width: calc(var(--w) * 2); height: calc(var(--w) * 2);", true)]
     [InlineData("--w: 50px; width: calc(var(--w) * 2); height: var(--w);", false)]
     [InlineData("--w: 50px; width: var(--w); height: calc(var(--w) * 2);", false)]
+    [InlineData("--w: 50px; inline-size: calc(var(--w) * 2); block-size: calc(var(--w) * 2);", true)]
+    [InlineData("--w: 50px; inline-size: calc(var(--w) * 2); block-size: var(--w);", false)]
+    [InlineData("--w: 50px; inline-size: var(--w); block-size: calc(var(--w) * 2);", false)]
     public void Container_Can_Have_Its_Size_From_A_Variable(string size, bool applies) =>
         Assert.Equal(applies, Applies("(width >= 100px) and (height >= 100px)", "container-type: size;" + size));
 
@@ -1327,7 +1330,15 @@ public sealed class CssStyleEngineContainerQueryTests
     [InlineData("((min-width: 500px) and (min-height: 200px) and (max-height: 400px))", 3)]
     public void No_More_Elements_Are_Searched_Than_The_Query_Needs(string query, int expected)
     {
-        var (_, target) = BuildStyleScoped("", "color: red;", SizeContainer, "color: red;", WidthContainer);
+        AssertSearched(expected, query, SizeContainer, WidthContainer);
+        AssertSearched(expected, query,
+            "container-type: size; inline-size: 800px; block-size: 300px;",
+            "container-type: inline-size; inline-size: 100px;");
+    }
+
+    private static void AssertSearched(int expected, string query, string outer, string inner)
+    {
+        var (_, target) = BuildStyleScoped("", "color: red;", outer, "color: red;", inner);
         target.SetAttribute("id", "target");
 
         // The search needs the cascade of each element on its way, once, and each asks about its :hover rule.
@@ -1705,6 +1716,203 @@ public sealed class CssStyleEngineContainerQueryTests
         Assert.Equal("1px", before.GetValueOrDefault("width"));
     }
 
+    // ──────── a size declared with a logical property ────────
+    // `inline-size` is another name for the width, or in a vertical writing mode for the height, and
+    // `block-size` for the other one. A size declared with them was taken for one that needs layout. The
+    // answers are Chromium's.
+
+    [Theory]
+    [InlineData("container-type: inline-size; inline-size: 300px;", "(min-width: 200px)", true)]
+    [InlineData("container-type: inline-size; inline-size: 300px;", "(max-width: 200px)", false)]
+    [InlineData("container-type: inline-size; inline-size: 300px;", "(min-height: 200px)", null)]
+    [InlineData("container-type: size; block-size: 300px; width: 10px;", "(min-height: 200px)", true)]
+    [InlineData("container-type: size; block-size: 300px; width: 10px;", "(min-width: 200px)", false)]
+    [InlineData("container-type: size; block-size: 300px;", "(width = 300px)", false)] // which needs layout
+    [InlineData("writing-mode: vertical-rl; container-type: inline-size; inline-size: 300px;", "(min-height: 200px)", true)]
+    [InlineData("writing-mode: vertical-rl; container-type: inline-size; inline-size: 300px;", "(max-height: 200px)", false)]
+    [InlineData("writing-mode: vertical-rl; container-type: inline-size; inline-size: 300px;", "(min-width: 200px)", null)]
+    [InlineData("writing-mode: vertical-rl; container-type: size; block-size: 300px; height: 10px;", "(min-width: 200px)", true)]
+    [InlineData("writing-mode: vertical-rl; container-type: size; block-size: 300px; height: 10px;", "(min-height: 200px)", false)]
+    [InlineData("writing-mode: vertical-rl; container-type: size; block-size: 300px;", "(height = 300px)", false)]
+    public void A_Size_Can_Be_Declared_With_A_Logical_Property(string container, string query, bool? answer) =>
+        AssertAnswer(query, answer, container);
+
+    // By the writing mode of the container, whether it declares that or inherits it.
+    [Theory]
+    [InlineData("horizontal-tb", 120, 110)]
+    [InlineData("vertical-rl", 110, 120)]
+    [InlineData("vertical-lr", 110, 120)]
+    [InlineData("sideways-rl", 110, 120)]
+    [InlineData("sideways-lr", 110, 120)]
+    public void Declared_Logical_Sizes_Follow_The_Writing_Mode_Of_The_Container(string writingMode, int width, int height)
+    {
+        const string container = "container-type: size; inline-size: 120px; block-size: 110px;";
+        foreach (var containers in new string[][]
+        {
+            ["", $"{container} writing-mode: {writingMode};"],
+            [$"writing-mode: {writingMode};", container],
+        })
+        {
+            AssertAnswerInNestedContainers($"((width = {width}px) and (height = {height}px))", true, containers);
+            AssertAnswerInNestedContainers("((inline-size = 120px) and (block-size = 110px))", true, containers);
+        }
+    }
+
+    // A physical and a logical name for the same size compete in the cascade as if they were one property.
+    // Here `physical` and `logical` stand for each pair of them. Null is a size that needs layout.
+    [Theory]
+    // By order.
+    [InlineData("", "physical: 300px; logical: 100px;", 100)]
+    [InlineData("", "logical: 100px; physical: 300px;", 300)]
+    [InlineData(".card { physical: 300px; } .card { logical: 100px; }", "", 100)]
+    [InlineData(".card { logical: 100px; } .card { physical: 300px; }", "", 300)]
+    // By specificity, whichever comes first, and by the inline style.
+    [InlineData("#card { physical: 300px; } .card { logical: 100px; }", "", 300)]
+    [InlineData("#card { logical: 100px; } .card { physical: 300px; }", "", 100)]
+    [InlineData("#card { physical: 300px; }", "logical: 100px;", 100)]
+    [InlineData("#card { logical: 100px; }", "physical: 300px;", 300)]
+    // By importance.
+    [InlineData("", "physical: 300px !important; logical: 100px;", 300)]
+    [InlineData("", "logical: 100px !important; physical: 300px;", 100)]
+    [InlineData(".card { physical: 300px !important; }", "logical: 100px;", 300)]
+    [InlineData(".card { logical: 100px !important; }", "physical: 300px;", 100)]
+    // By layer.
+    [InlineData("@layer { #card { logical: 100px; } } .card { physical: 300px; }", "", 300)]
+    [InlineData("@layer { #card { physical: 300px; } } .card { logical: 100px; }", "", 100)]
+    [InlineData("@layer { .card { physical: 300px !important; } } .card { logical: 100px !important; }", "", 300)]
+    [InlineData("@layer { .card { logical: 100px !important; } } .card { physical: 300px !important; }", "", 100)]
+    // By scope, where the nearer one wins.
+    [InlineData("@scope (#card) { :scope { physical: 300px; } } @scope (html) { .card { logical: 100px; } }", "", 300)]
+    [InlineData("@scope (#card) { :scope { logical: 100px; } } @scope (html) { .card { physical: 300px; } }", "", 100)]
+    // What needs layout wins like any other value, and what is invalid does not.
+    [InlineData("", "physical: 300px; logical: auto;", null)]
+    [InlineData("", "logical: auto; physical: 300px;", 300)]
+    [InlineData("", "logical: 100px; physical: auto;", null)]
+    [InlineData("", "physical: auto; logical: 100px;", 100)]
+    [InlineData("", "physical: 300px; logical: 50%;", null)]
+    [InlineData("", "physical: 300px; logical: initial;", null)]
+    [InlineData("", "logical: 100px; physical: unset;", null)]
+    [InlineData("", "physical: 300px; logical: 100;", 300)]
+    // A variable has won by the time that it turns out to be invalid.
+    [InlineData("", "--w: 100px; physical: 300px; logical: var(--w);", 100)]
+    [InlineData("", "--w: 100px; logical: var(--w); physical: 300px;", 300)]
+    [InlineData("", "--w: 300px; logical: 100px; physical: var(--w);", 300)]
+    [InlineData("", "physical: 300px; logical: var(--undefined);", null)]
+    [InlineData("", "--w: 100; physical: 300px; logical: var(--w);", null)]
+    [InlineData("@layer { .card { logical: var(--w); } } .card { physical: revert-layer; }", "--w: 100px;", 100)]
+    // A `revert-layer` takes back both, and rolls back to either.
+    [InlineData("@layer { .card { logical: 100px; } } .card { physical: revert-layer; }", "", 100)]
+    [InlineData("@layer { .card { physical: 300px; } } .card { logical: revert-layer; }", "", 300)]
+    [InlineData("@layer { .card { physical: 300px; } } .card { logical: 100px; } .card { physical: revert-layer; }", "", 300)]
+    [InlineData("@layer { .card { logical: 100px; } } .card { physical: 300px; } .card { logical: revert-layer; }", "", 100)]
+    [InlineData(".card { logical: 100px; }", "physical: revert-layer;", 100)]
+    [InlineData(".card { physical: 300px; }", "logical: revert-layer;", 300)]
+    [InlineData("", "physical: 300px; logical: revert-layer;", null)]
+    public void A_Physical_And_A_Logical_Size_Compete_As_One_Property(string sheet, string inline, int? size)
+    {
+        foreach (var (physical, logical, writingMode) in new[]
+        {
+            ("width", "inline-size", "horizontal-tb"),
+            ("height", "block-size", "horizontal-tb"),
+            ("height", "inline-size", "vertical-rl"),
+            ("width", "block-size", "vertical-rl"),
+        })
+        {
+            foreach (var length in new[] { 300, 100 })
+            {
+                Assert.Equal(length == size, AppliesInCard($"({physical} = {length}px)"));
+                Assert.Equal(length != size, AppliesInCard($"not ({physical} = {length}px)"));
+                Assert.Equal(length == size, AppliesInCard($"({logical} = {length}px)"));
+            }
+
+            bool AppliesInCard(string prelude)
+            {
+                var (engine, target) = BuildStyleScoped(
+                    $"{Named(sheet)} @container {prelude} {{ div {{ color: rgb(1, 2, 3); }} }}",
+                    $"container-type: size; writing-mode: {writingMode}; {Named(inline)}");
+                var card = target.ParentElement!;
+                card.Id = "card";
+                card.SetAttribute("class", "card");
+                return ColorOf(engine, target) == "rgb(1, 2, 3)";
+            }
+
+            string Named(string css) => css.Replace("physical", physical).Replace("logical", logical);
+        }
+    }
+
+    // In the other writing mode the same two are different sizes, and neither wins over the other.
+    [Theory]
+    [InlineData("width: 300px; inline-size: 100px;", "vertical-rl", 300, 100)]
+    [InlineData("inline-size: 100px; width: 300px;", "vertical-rl", 300, 100)]
+    [InlineData("height: 300px; block-size: 100px;", "vertical-rl", 100, 300)]
+    [InlineData("height: 300px; inline-size: 100px;", "horizontal-tb", 100, 300)]
+    [InlineData("block-size: 100px; width: 300px;", "horizontal-tb", 300, 100)]
+    public void A_Physical_And_A_Logical_Size_On_Two_Axes_Both_Count(
+        string sizes, string writingMode, int width, int height) =>
+        AssertAnswer($"((width = {width}px) and (height = {height}px))", true,
+            $"container-type: size; writing-mode: {writingMode}; {sizes}");
+
+    // The origin and the context of a declaration count as well. Browsers have logical sizes for a dialog in
+    // their own sheet, and a component can have one for its host. The page's width wins over both.
+    [Theory]
+    [InlineData("div { width: 300px; }", "div { inline-size: 100px; }", "", 300)]
+    [InlineData("div { width: 300px; }", "", ":host { inline-size: 100px; }", 300)]
+    [InlineData("div { width: 300px; }", "", ":host { inline-size: 100px !important; }", 100)]
+    [InlineData("div { width: revert-layer; }", "", ":host { inline-size: 100px; }", 100)]
+    [InlineData("div { width: revert-layer; }", "div { inline-size: 100px; }", "", 100)]
+    public void A_Width_Of_The_Page_Competes_With_Logical_Sizes_From_Elsewhere(
+        string page, string userAgent, string shadowTree, int width)
+    {
+        foreach (var length in new[] { 300, 100 })
+        {
+            var (engine, target) = BuildStyleScoped(
+                $"{page} @container (width = {length}px) {{ div {{ color: rgb(1, 2, 3); }} }}", "container-type: size;");
+            engine.AddStyleSheet(new CssParser().ParseStyleSheet(userAgent), CssOrigin.UserAgent);
+            engine.AddStyleSheet(
+                new CssParser().ParseStyleSheet(shadowTree), target.ParentElement!.AttachShadow(DomShadowRootMode.Open));
+
+            Assert.Equal(length == width, ColorOf(engine, target) == "rgb(1, 2, 3)");
+        }
+    }
+
+    // What the container has declared does not say yet which axis a logical size is on, and to find out can
+    // take a walk up to the root. A query whose answer is the same either way does without. The container has
+    // one ancestor here.
+    [Theory]
+    [InlineData("width: 300px; height: 200px;", "(width = 300px)", 0)]
+    [InlineData("width: 300px; height: 200px;", "((width = 300px) and (height = 200px))", 0)]
+    [InlineData("inline-size: 300px; block-size: 200px;", "((inline-size = 300px) and (block-size = 200px))", 0)]
+    [InlineData("inline-size: 100px; block-size: 200px; width: 300px;", "(width = 300px)", 0)]
+    [InlineData("inline-size: 300px;", "(width = 300px)", 1)]
+    [InlineData("width: 100px; inline-size: 300px;", "(width = 300px)", 1)]
+    [InlineData("width: 300px; block-size: 200px;", "(height = 200px)", 1)]
+    [InlineData("width: 300px; height: 200px;", "(inline-size = 300px)", 1)]
+    public void The_Writing_Mode_Is_Looked_For_Only_Where_A_Size_Is_Up_To_It(string sizes, string query, int expected)
+    {
+        var (engine, target) = BuildStyleScoped(
+            $"@container {query} {{ div {{ color: rgb(1, 2, 3); }} }}", "container-type: size; " + sizes);
+
+        Assert.Equal("rgb(1, 2, 3)", engine.GetCascadedDeclaredValues(target).GetValueOrDefault("color"));
+        Assert.Equal(expected, engine.WritingModeResolutionCount);
+    }
+
+    [Fact]
+    public void A_Declared_Logical_Size_Turns_With_An_Inherited_Writing_Mode()
+    {
+        var (engine, target) = BuildStyleScoped(
+            "@container (height = 300px) { div { color: rgb(1, 2, 3); } } " +
+            "@container (width = 300px) { div { color: rgb(4, 5, 6); } }",
+            "", "container-type: size; inline-size: 300px;");
+        var outer = target.ParentElement!.ParentElement!;
+        AssertTurned(engine, target, vertical: false);
+
+        outer.SetAttribute("style", "writing-mode: vertical-rl;");
+        AssertTurned(engine, target, vertical: true);
+
+        outer.SetAttribute("style", "writing-mode: horizontal-tb;");
+        AssertTurned(engine, target, vertical: false);
+    }
+
     // A name that only a style container has names no size container.
     [Theory]
     [InlineData("card (min-width: 50px)")]
@@ -1732,6 +1940,8 @@ public sealed class CssStyleEngineContainerQueryTests
     {
         AssertAnswer(query, answer, "container-type: inline-size; width: auto;");
         AssertAnswer(query, answer, "container-type: inline-size; width: 50%;");
+        AssertAnswer(query, answer, "container-type: inline-size; inline-size: auto;");
+        AssertAnswer(query, answer, "container-type: inline-size; inline-size: 50%;");
         AssertAnswer(query.Replace("width", "height"), answer, "container-type: size; width: 100px;");
     }
 

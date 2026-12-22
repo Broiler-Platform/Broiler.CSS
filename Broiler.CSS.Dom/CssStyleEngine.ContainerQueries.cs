@@ -29,10 +29,11 @@ namespace Broiler.CSS.Dom;
 /// <para>
 /// The engine resolves a query container's size from the container's own declared
 /// <c>width</c>/<c>height</c> (explicit lengths and viewport units) rather than from layout, because
-/// the cascade runs before layout. Explicitly-sized containers (the common modal / dialog /
-/// fixed-width cases) evaluate correctly. For a size that needs layout (<c>auto</c>, a percentage) a
-/// size feature is <em>false</em>, and its negation therefore true: a browser, which has the size by
-/// then, applies one of the two as well.
+/// the cascade runs before layout. An <c>inline-size</c> or a <c>block-size</c> is another name for one of
+/// them, again by the container's writing mode, and where both are declared the later one in the cascade
+/// counts. Explicitly-sized containers (the common modal / dialog / fixed-width cases) evaluate correctly.
+/// For a size that needs layout (<c>auto</c>, a percentage) a size feature is <em>false</em>, and its
+/// negation therefore true: a browser, which has the size by then, applies one of the two as well.
 /// </para>
 /// <para>
 /// What the engine cannot judge is not false but <em>unknown</em>, which is null in the
@@ -246,11 +247,22 @@ public sealed partial class CssStyleEngine
     }
 
     /// <summary>
-    /// An element that is a size container. A size is null if it needs layout. An <c>inline-size</c>
-    /// container has no block axis.
+    /// A size of a container as it is in a horizontal writing mode and as it is in a vertical one, each
+    /// null if it needs layout. The width and the height differ in the two only if the container declares a
+    /// logical size.
     /// </summary>
-    private sealed record ContainerBox(DomElement Element, double? Width, double? Height, bool HasBlockAxis)
+    private readonly record struct ContainerSize(double? Horizontal, double? Vertical);
+
+    /// <summary>
+    /// An element that is a size container. An <c>inline-size</c> container has no block axis.
+    /// </summary>
+    private sealed record ContainerBox(
+        DomElement Element, ContainerSize Width, ContainerSize Height, bool HasBlockAxis)
     {
+        public ContainerSize InlineSize => new(Width.Horizontal, Height.Vertical);
+
+        public ContainerSize BlockSize => new(Height.Horizontal, Width.Vertical);
+
         /// <summary>
         /// Which of the two sizes is on its inline axis, or <see cref="ContainerAxes.None"/> while that is up
         /// to an ancestor that no query has asked yet: see <see cref="InlineAxisOf"/>.
@@ -340,12 +352,22 @@ public sealed partial class CssStyleEngine
 
         return new ContainerBox(
             element,
-            ResolveContainerLength(SubstitutedValueOf(element, cascade, "width")),
-            ResolveContainerLength(SubstitutedValueOf(element, cascade, "height")),
+            SizeOf("width", horizontal: "inline-size", vertical: "block-size"),
+            SizeOf("height", horizontal: "block-size", vertical: "inline-size"),
             hasBlockAxis)
         {
             InlineAxis = DeclaredInlineAxis(element, cascade),
         };
+
+        // With the logical name that `physical` has in a horizontal writing mode, and that in a vertical one.
+        ContainerSize SizeOf(string physical, string horizontal, string vertical)
+        {
+            var size = Resolve(physical, horizontal);
+            return new ContainerSize(size, cascade.Slots is null ? size : Resolve(physical, vertical));
+        }
+
+        double? Resolve(string physical, string logical) => ResolveContainerLength(
+            cascade.ValueOf(physical, logical) is { } value ? Substitute(element, physical, value) : null);
     }
 
     /// <summary>
@@ -541,8 +563,8 @@ public sealed partial class CssStyleEngine
         return words;
     }
 
-    /// <summary>Resolves a container's declared <c>width</c>/<c>height</c> to a content-box pixel
-    /// length, or <c>null</c> when it needs layout (<c>auto</c>/percentage) or does not parse.</summary>
+    /// <summary>Resolves a size that a container declares to a content-box pixel length, or <c>null</c>
+    /// when it needs layout (<c>auto</c>/percentage) or does not parse.</summary>
     private double? ResolveContainerLength(string? value)
     {
         if (string.IsNullOrWhiteSpace(value))
@@ -960,26 +982,27 @@ public sealed partial class CssStyleEngine
     private bool TryGetAxisSize(string name, ref QueryContainers containers, out double? size)
     {
         size = null;
-        var container = containers.Size;
+        if (containers.Size is not { } container)
+            return false;
+
+        ContainerSize asked;
         switch (name)
         {
             case "width":
                 containers.Needed |= ContainerAxes.Width;
-                size = container?.Width;
-                return container is not null;
+                asked = container.Width;
+                break;
             case "height":
                 containers.Needed |= ContainerAxes.Height;
-                size = container?.Height;
-                return container is not null;
+                asked = container.Height;
+                break;
             case "inline-size":
-                if (container is not null)
-                    size = InlineAxisOf(container) == ContainerAxes.Width ? container.Width : container.Height;
-                return container is not null;
+                asked = container.InlineSize;
+                break;
             case "block-size":
                 containers.Needed |= ContainerAxes.Block;
-                if (container is not null)
-                    size = InlineAxisOf(container) == ContainerAxes.Width ? container.Height : container.Width;
-                return container is not null;
+                asked = container.BlockSize;
+                break;
             case "aspect-ratio" or "orientation":
                 // The engine does not evaluate these two. They take both axes though, which decides what
                 // container the rest of the query is asked of.
@@ -988,6 +1011,12 @@ public sealed partial class CssStyleEngine
             default:
                 return false;
         }
+
+        // The writing mode is looked for only where the answer is up to it.
+        size = asked.Horizontal == asked.Vertical || InlineAxisOf(container) == ContainerAxes.Width
+            ? asked.Horizontal
+            : asked.Vertical;
+        return true;
     }
 
     /// <summary>
