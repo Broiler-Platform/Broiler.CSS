@@ -7,16 +7,17 @@ namespace Broiler.CSS.Dom;
 public enum CssSelectorGapKind
 {
     /// <summary>
-    /// A pseudo-class the specs define and the matcher does not implement, or any vendor-prefixed
-    /// one (<c>:read-only</c>, <c>:-moz-focusring</c>, <c>:-webkit-autofill</c>): it matches EVERY
+    /// A pseudo-class the specs define and the matcher does not implement, or a vendor-prefixed one
+    /// (<c>:read-only</c>, <c>:-webkit-autofill</c>, <c>:-ms-input-placeholder</c>): it matches EVERY
     /// element, so its rule applies where a browser would apply it only to some.
     /// </summary>
     Guessed,
 
     /// <summary>
-    /// A pseudo-class no spec defines, or one browsers removed (<c>:bogus</c>, <c>:matches()</c>), or one
-    /// its argument makes invalid (<c>:host(::before)</c>): it matches nothing. A browser drops the whole
-    /// rule; the cascade here drops only the selector it is in, so the rest of a selector list still applies.
+    /// A pseudo-class no spec defines, one browsers removed, or one of Mozilla's own (<c>:bogus</c>,
+    /// <c>:matches()</c>, <c>:-moz-focusring</c>), or one its argument makes invalid
+    /// (<c>:host(::before)</c>): it matches nothing. A browser drops the whole rule; the cascade here
+    /// drops only the selector it is in, so the rest of a selector list still applies.
     /// </summary>
     Invalid,
 
@@ -176,7 +177,7 @@ public sealed partial class CssSelectorMatcher
         "hover" or "active" or "focus" or "focus-visible" or "focus-within" or "visited" or "target"
             or "autofill" or "user-valid" or "user-invalid" or "popover-open" or "modal" => CssSelectorGapKind.Interactive,
         "target-within" => CssSelectorGapKind.NotModeled,
-        _ when name.StartsWith('-') || RecognizedPseudoClasses.Contains(name) => CssSelectorGapKind.Guessed,
+        _ when IsGuessed(name) => CssSelectorGapKind.Guessed,
         _ => CssSelectorGapKind.Invalid,
     };
 

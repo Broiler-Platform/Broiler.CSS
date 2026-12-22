@@ -124,10 +124,10 @@ public class CascadeInvalidationSetTests
     [InlineData("li:first-child, li:nth-child(2n+1), p:empty, :root{color:red}")]
     [InlineData("p:is(h1, h2):not(h3):has(h4){color:red}")]
     [InlineData("p::before, p:after, ::selection, input::placeholder{color:red}")]
-    // ...and these the same for every element: the matcher guesses that the first three match and
-    // knows that the last does not. Nearly every real sheet has a vendor's pseudo-class in it, so
+    // ...and these the same for every element: the matcher guesses that the first two match and
+    // knows that the others do not. Nearly every real sheet has a vendor's pseudo-class in it, so
     // giving up the whole set over one would leave nothing to elide.
-    [InlineData("button:-moz-focusring, input:-webkit-autofill, input:read-only, p:bogus{color:red}")]
+    [InlineData("input:-webkit-autofill, input:read-only, button:-moz-focusring, p:bogus{color:red}")]
     public void A_pseudo_class_no_attribute_decides_files_nothing(string css)
     {
         var set = Set(css);

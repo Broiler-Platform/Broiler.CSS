@@ -7,7 +7,7 @@ namespace Broiler.CSS.Dom.Tests;
 /// guess.
 /// <para>
 /// <see cref="CssSelectorMatcher.Matches"/> is lenient on purpose: a pseudo-class the specs define
-/// but this matcher does not implement, and any vendor-prefixed name, match every element, because
+/// but this matcher does not implement, and a vendor-prefixed name, match every element, because
 /// for the cascade an over-applied declaration beats a dropped one. The pseudo is then removed from
 /// the compound, so a lone <c>:read-only</c> leaves no filter at all and matches the whole
 /// document. A caller collecting the <c>animation-*</c> declarations that apply to one element
@@ -44,7 +44,7 @@ public sealed class CssSelectorMatcherStrictTests
     [InlineData(":defined")]
     [InlineData(":host")]
     [InlineData(":-webkit-autofill")]
-    [InlineData("div:-moz-whatever")]
+    [InlineData("div:-webkit-whatever")]
     [InlineData(":not(:read-only)")]
     [InlineData(":is(span, :read-only)")]
     public void An_Unmodeled_Pseudo_Class_Has_No_Strict_Answer(string selector)
@@ -120,6 +120,39 @@ public sealed class CssSelectorMatcherStrictTests
 
         Assert.True(matcher.TryMatch(div, selector, out var matches));
         Assert.False(matches);
+    }
+
+    /// <summary>
+    /// Mozilla's pseudo-classes are invalid too, as Chromium knows none of them, and so is what has one in
+    /// its argument unless that takes a forgiving list. The answers are Chromium's.
+    /// </summary>
+    [Theory]
+    [InlineData(":-moz-focusring", false)]
+    [InlineData("div:-moz-focusring", false)]
+    [InlineData("div:-MOZ-FocusRing", false)]
+    [InlineData("div:-moz-placeholder", false)]
+    [InlineData("div:-moz-locale-dir(ltr)", false)]
+    [InlineData("div:-moz-any(div)", false)]
+    [InlineData("div:not(:-moz-focusring)", false)]
+    [InlineData("div:not(.missing, :-MOZ-FocusRing)", false)]
+    [InlineData("div:not(:not(:-moz-focusring))", false)]
+    [InlineData("div:has(:-moz-focusring)", false)]
+    [InlineData("div:not(:has(:-moz-focusring))", false)]
+    [InlineData("div:nth-child(1 of :-moz-focusring)", false)]
+    [InlineData("div:is(:-moz-focusring)", false)]
+    [InlineData("div:is(:-moz-focusring, .item)", true)]
+    [InlineData("div:not(:is(:-moz-focusring))", true)]
+    [InlineData("div:not(:where(:-moz-focusring, .missing))", true)]
+    // Chromium knows this one, and the matcher does not. A name that is only unknown may not cost a :not()
+    // its answer.
+    [InlineData("div:not(:target-current)", true)]
+    public void A_Pseudo_Class_Of_Mozillas_Is_Invalid(string selector, bool expected)
+    {
+        var (matcher, div, _) = CreateTree();
+
+        Assert.True(matcher.TryMatch(div, selector, out var matches));
+        Assert.Equal(expected, matches);
+        Assert.Equal(expected, matcher.Matches(div, selector));
     }
 
     /// <summary>
