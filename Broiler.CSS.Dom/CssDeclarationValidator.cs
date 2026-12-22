@@ -25,7 +25,9 @@ public static class CssDeclarationValidator
     /// non-empty value, and a custom property an empty one too. CSS-wide keywords
     /// (<c>inherit</c>/<c>initial</c>/<c>unset</c>/<c>revert</c>) and deferred
     /// substitutions (<c>var()</c>/<c>env()</c>) are always accepted and resolved
-    /// later. The exceptions are <c>-ms-</c>, <c>-moz-</c> and <c>-o-writing-mode</c>, and
+    /// later, unless one of the functions is malformed, as in <c>var(x)</c>. No property
+    /// takes that, a custom one included.
+    /// The other exceptions are <c>-ms-</c>, <c>-moz-</c> and <c>-o-writing-mode</c>, and
     /// <c>all</c> and <c>pointer-events</c> with a prefix, which Chromium ignores: no value
     /// is accepted for them, so that none is filed under the plain name
     /// (<see cref="CssPropertyNames.StripVendorPrefix"/>).
