@@ -26,9 +26,14 @@ public sealed partial class CssStyleEngine
         public bool IsUniversal { get; init; } = true;
     }
 
+    /// <summary>An <c>@property</c> that registers something, and by what it competes with others for that property.</summary>
+    private readonly record struct PropertyRule(
+        string Name, CustomPropertyRegistration Registration, CssOrigin Origin, int LayerIndex);
+
     // The @property registrations for _sheetGeneration, one set per render mode, like the rule indexes and for
-    // the same reason: one in an @media or @supports group counts only where the group applies. A change to a
-    // document leaves them alone. Guarded by _sync; a set does not change once it is built.
+    // the same reason: one in an @media or @supports group counts only where the group applies, and so does a layer
+    // that is named there. A change to a document leaves them alone. Guarded by _sync; a set does not change once
+    // it is built.
     private readonly Dictionary<RenderMode, Dictionary<string, CustomPropertyRegistration>> _registrations = [];
     private int _registrationsGeneration = -1;
 
@@ -54,20 +59,40 @@ public sealed partial class CssStyleEngine
             if (_registrations.TryGetValue(mode, out var current))
                 return current;
 
-            var registrations = new Dictionary<string, CustomPropertyRegistration>(StringComparer.OrdinalIgnoreCase);
+            var ruleIndex = GetOrBuildRuleIndex(mode);
+            var rules = new List<PropertyRule>();
             foreach (var entry in _sheets)
             {
                 // An @property in a shadow tree registers nothing, as in browsers.
-                if (entry.Tree is not DomShadowRoot)
-                    CollectPropertyRules(entry.Sheet.Rules, inScope: false, registrations);
+                if (entry.Tree is DomShadowRoot)
+                    continue;
+
+                var layerOrder = ruleIndex.GetLayerOrder(entry.Origin, entry.Tree);
+                CollectPropertyRules(entry.Sheet.Rules, entry.Origin, layerOrder, CssCascadeLayerOrder.UnlayeredIndex, inScope: false, rules);
             }
+
+            // Of several for one property the one counts that would win as a style rule (CSS Cascade 5 §6.4): its
+            // origin decides, then its layer, and then which is the last. The sort leaves equal ones in their order.
+            var registrations = new Dictionary<string, CustomPropertyRegistration>(StringComparer.OrdinalIgnoreCase);
+            foreach (var rule in rules.OrderBy(static rule => rule.Origin).ThenBy(static rule => rule.LayerIndex))
+                registrations[rule.Name] = rule.Registration;
 
             _registrations[mode] = registrations;
             return registrations;
         }
     }
 
-    private void CollectPropertyRules(IReadOnlyList<CssRule> rules, bool inScope, Dictionary<string, CustomPropertyRegistration> registrations)
+    /// <summary>
+    /// Adds the <c>@property</c> rules in <paramref name="rules"/> to <paramref name="found"/>, without those that
+    /// register nothing. The rules are in the layer with <paramref name="layerIndex"/>, or in none.
+    /// </summary>
+    private void CollectPropertyRules(
+        IReadOnlyList<CssRule> rules,
+        CssOrigin origin,
+        CssCascadeLayerOrder layerOrder,
+        int layerIndex,
+        bool inScope,
+        List<PropertyRule> found)
     {
         foreach (var rule in rules)
         {
@@ -79,11 +104,18 @@ public sealed partial class CssStyleEngine
             {
                 var name = atRule.Prelude.Trim();
                 if (name.StartsWith("--", StringComparison.Ordinal) && ReadRegistration(declarations) is { } registration)
-                    registrations[name] = registration;
+                    found.Add(new PropertyRule(name, registration, origin, layerIndex));
             }
 
-            if (atRule.Rules.Count > 0 && GroupMayApply(atRule, inScope, MediaApplies, SupportsApplies))
-                CollectPropertyRules(atRule.Rules, inScope || atRule.Name.Equals("scope", StringComparison.OrdinalIgnoreCase), registrations);
+            if (atRule.Rules.Count == 0 || !GroupMayApply(atRule, inScope, MediaApplies, SupportsApplies))
+                continue;
+
+            // A layer without an index applies to nothing, here as for the style rules in it.
+            var innerLayerIndex = atRule.Name.Equals("layer", StringComparison.OrdinalIgnoreCase)
+                ? layerOrder.GetLayerIndex(atRule)
+                : layerIndex;
+            if (innerLayerIndex >= 0)
+                CollectPropertyRules(atRule.Rules, origin, layerOrder, innerLayerIndex, inScope || atRule.Name.Equals("scope", StringComparison.OrdinalIgnoreCase), found);
         }
     }
 

@@ -136,9 +136,12 @@ internal sealed class CssCascadeRuleIndex
     /// </summary>
     internal bool DeclaresFlow => _declaresFlow.Value;
 
-    /// <summary>The layer order registry for the given origin, of the sheets that belong to no shadow tree.</summary>
-    internal CssCascadeLayerOrder GetLayerOrder(CssOrigin origin = CssOrigin.Author) =>
-        _layerOrders.TryGetValue((origin, null), out var order) ? order : EmptyLayerOrder;
+    /// <summary>
+    /// The layer order registry for the given origin, of the sheets that belong to <paramref name="tree"/>, or of
+    /// those that came without a tree.
+    /// </summary>
+    internal CssCascadeLayerOrder GetLayerOrder(CssOrigin origin = CssOrigin.Author, DomNode? tree = null) =>
+        _layerOrders.TryGetValue((origin, tree), out var order) ? order : EmptyLayerOrder;
 
     /// <summary>
     /// Builds an index over the sheets in cascade order. <paramref name="mediaApplies"/> and
