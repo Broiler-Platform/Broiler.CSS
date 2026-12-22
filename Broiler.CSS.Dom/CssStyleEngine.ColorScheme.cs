@@ -1,29 +1,49 @@
 using System;
 using System.Collections.Generic;
 using System.Text;
+using System.Text.RegularExpressions;
 using Broiler.Dom;
 
 namespace Broiler.CSS.Dom;
 
-// The color scheme of an element (CSS Color Adjust 1 §2), and light-dark(), which has a color for a light one and one
-// for a dark one (CSS Color 5). The two can be images as well. Who reads a color does not know which element it is
-// for, so a style has only the one that counts there.
+// The color scheme of an element (CSS Color Adjust 1 §2) and the colors that go by it: light-dark(), which has a color
+// for a light one and one for a dark one, or two images (CSS Color 5), the system colors, and the one that a text has if
+// nobody says another. Who reads a color does not know which element it is for, so a style has what counts there.
 public sealed partial class CssStyleEngine
 {
     /// <summary>
-    /// Puts what counts in the color scheme of the element in the place of each <c>light-dark()</c> in
-    /// <paramref name="style"/>, which has what the element, or its pseudo-element, declares. Its custom properties are
-    /// not in there, and keep the function: one of them goes by the scheme of the element that uses it.
+    /// Gives the colors in <paramref name="style"/>, which has what the element, or its pseudo-element, declares, the
+    /// values that they have in its color scheme. Its custom properties are not in there, and stay as they are: one of
+    /// them goes by the scheme of the element that uses it.
     /// </summary>
-    private void ResolveLightDark(Dictionary<string, string> style, DomElement element, string? pseudoElement)
+    /// <param name="hasInitials">
+    /// Whether the style has initial values too, which here means the color of the text at the root.
+    /// </param>
+    private void ResolveColorScheme(
+        Dictionary<string, string> style, DomElement element, string? pseudoElement, bool hasInitials)
     {
-        bool? isDark = null;
+        var parent = InheritanceParent(element, pseudoElement);
+        var isDark = IsDark(style.GetValueOrDefault("color-scheme") ?? style.GetValueOrDefault(All)) ?? IsDark(parent);
         foreach (var (property, value) in SnapshotWhere(style, static (_, value) => FindLightDark(value, 0) is not null))
+            style[property] = ResolveLightDark(value, isDark);
+
+        // For the color itself, the keyword stands for the inherited one.
+        if (style.TryGetValue("color", out var color) && IsKeyword(color, "currentcolor"))
+            style["color"] = "inherit";
+
+        // Who reads a style knows what the system colors are in a light scheme, and that a text is black there.
+        if (!isDark)
+            return;
+
+        foreach (var (property, value) in SnapshotWhere(style, static (property, value) =>
+            CssSystemColors.MayBeIn(value) && TakesColors(property)))
         {
-            isDark ??= IsDark(style.GetValueOrDefault("color-scheme") ?? style.GetValueOrDefault(All)) ??
-                IsDark(InheritanceParent(element, pseudoElement));
-            style[property] = ResolveLightDark(value, isDark.Value);
+            style[property] = ColorNames().Replace(value, static name => DarkColor(name.Value) ?? name.Value);
         }
+
+        color = style.GetValueOrDefault("color") ?? style.GetValueOrDefault(All);
+        if (IsKeyword(color, "initial") || (parent is null && (color is null ? hasInitials : IsCssWideKeyword(color))))
+            style["color"] = DarkColor("canvastext")!;
     }
 
     /// <summary>
@@ -85,6 +105,38 @@ public sealed partial class CssStyleEngine
         return schemes.Length > 0 && Array.TrueForAll(schemes, static name =>
             name == "none" || (IsCustomIdentifier(name) && name is not ("normal" or "only")));
     }
+
+    // ---- System colors -----------------------------------------------------
+
+    /// <summary>The system color called <paramref name="name"/> in a dark scheme, or null if there is none.</summary>
+    private static string? DarkColor(string name) =>
+        CssSystemColors.TryResolve(name, CssColorScheme.Dark, out var color) ? color.ToCssString() : null;
+
+    /// <summary>
+    /// Whether a name in the value of <paramref name="property"/> can be that of a system color. Elsewhere it is one that
+    /// the page has chosen, as in <c>grid-area: menu</c>, or that of a property, as in <c>transition: background 1s</c>.
+    /// </summary>
+    private static bool TakesColors(string property)
+    {
+        property = CssPropertyNames.StripVendorPrefix(property);
+        return property.EndsWith("color", StringComparison.OrdinalIgnoreCase) || PropertiesWithColors.Contains(property);
+    }
+
+    /// <summary>Those whose names do not say it.</summary>
+    private static readonly HashSet<string> PropertiesWithColors = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "backdrop-filter", "background", "background-image", "border", "border-block", "border-block-end",
+        "border-block-start", "border-bottom", "border-image", "border-image-source", "border-inline",
+        "border-inline-end", "border-inline-start", "border-left", "border-right", "border-top", "box-shadow",
+        "column-rule", "fill", "filter", "list-style-image", "mask", "mask-image", "outline", "stroke",
+        "text-decoration", "text-emphasis", "text-shadow", "text-stroke",
+    };
+
+    // A word by itself, which can be the name of a color. A string and the address of a url come first, so that no word
+    // is found in them.
+    [GeneratedRegex(@"""(?:[^""\\]|\\.)*""|'(?:[^'\\]|\\.)*'|url\((?!\s*[""'])[^)]*\)|(?<![\w\\#-])[a-z]+(?![\w\\(-])",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Singleline)]
+    private static partial Regex ColorNames();
 
     // ---- light-dark() ------------------------------------------------------
 
