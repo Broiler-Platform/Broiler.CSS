@@ -46,7 +46,7 @@ public sealed class CssComputedStyle(IReadOnlyDictionary<string, string> propert
 {
     /// <summary>
     /// The flow of the element, by which the style finds its flow-relative longhands. They are not in the map: there
-    /// are 40 of them, every element of a page gets a style, and hardly any is asked for one. Null for a style that
+    /// are 44 of them, every element of a page gets a style, and hardly any is asked for one. Null for a style that
     /// has only those in its map, such as the sparse projection.
     /// </summary>
     internal CssFlow? Flow { get; init; }

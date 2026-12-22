@@ -19,8 +19,8 @@ public sealed partial class CssStyleEngine
     /// invalid for the given property, so an invalid declaration is dropped and a
     /// previously cascaded valid value wins (CSS Syntax §4 / CSS 2.1 §4.1.8). Only
     /// properties with a closed set of keyword values are validated, the sizes with
-    /// their limits, and the flow-relative ones; everything else accepts nearly any
-    /// non-empty value, and a custom property an empty one too.
+    /// their limits, the radii of corners, and the flow-relative ones; everything else
+    /// accepts nearly any non-empty value, and a custom property an empty one too.
     /// Nothing is valid for <c>-ms-</c>, <c>-moz-</c> and <c>-o-writing-mode</c>, nor
     /// for <c>all</c> and <c>pointer-events</c> with a prefix, and a <c>{}</c> block
     /// (<see cref="CssParser.HasStrayBlock"/>) only for a custom property. A malformed
@@ -79,6 +79,11 @@ public sealed partial class CssStyleEngine
         // It takes nothing but these keywords.
         if (IsKeyword(property, All))
             return false;
+
+        // A radius is checked in full by all of its names, as they compete for the corners: an invalid `border-radius`
+        // would take the place of a valid corner.
+        if (IsRadiusProperty(property))
+            return IsRadius(property, v);
 
         // A flow-relative property is checked in full. It wins over a physical one that it comes after, and an invalid
         // `padding-inline-start` would take the place of a valid `padding-left`, which itself still takes nearly any

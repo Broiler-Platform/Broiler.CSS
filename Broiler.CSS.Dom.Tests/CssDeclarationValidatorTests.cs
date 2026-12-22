@@ -407,6 +407,57 @@ public sealed class CssDeclarationValidatorTests
     public void A_Flow_Relative_Property_Is_Checked_In_Full(string property, string value, bool acceptable) =>
         Assert.Equal(acceptable, CssDeclarationValidator.IsAcceptableDeclarationValue(property, value));
 
+    // The names of a radius compete for the corners, so that an invalid `border-radius: none` would take the place of a
+    // valid corner. In quirks mode, too, a radius has a unit.
+    [Theory]
+    [InlineData("border-start-start-radius", "5px", true)]
+    [InlineData("border-start-start-radius", "5px 10%", true)]
+    [InlineData("border-start-start-radius", "calc(1px)calc(2px)", true)]
+    [InlineData("border-start-start-radius", "calc(-1px)", true)]
+    [InlineData("border-start-start-radius", "-0px", true)]
+    [InlineData("border-start-start-radius", "0", true)]
+    [InlineData("border-start-start-radius", "5", false)]
+    [InlineData("border-start-start-radius", "-5px", false)]
+    [InlineData("border-start-start-radius", "5px -5px", false)]
+    [InlineData("border-start-start-radius", "5px 5px 5px", false)]
+    [InlineData("border-start-start-radius", "5px / 5px", false)]
+    [InlineData("border-start-start-radius", "5px/5px", false)]
+    [InlineData("border-start-start-radius", "none", false)]
+    [InlineData("border-start-start-radius", "calc(1)", false)]
+    [InlineData("border-top-left-radius", "5px 10cqw", true)]
+    [InlineData("border-top-left-radius", "5px 5", false)]
+    [InlineData("border-top-left-radius", "auto", false)]
+    [InlineData("border-radius", "1px 2px 3px 4px / 5%", true)]
+    [InlineData("border-radius", "calc(1px / 2)/calc(4px / 2)", true)]
+    [InlineData("Border-Radius", "1PX 2Px", true)]
+    [InlineData("border-radius", "inherit", true)]
+    [InlineData("border-radius", "var(--r) / 1px", true)]
+    [InlineData("border-radius", "1px 2px 3px 4px 5px", false)]
+    [InlineData("border-radius", "1px / 1px 2px 3px 4px 5px", false)]
+    [InlineData("border-radius", "1px / 2px / 3px", false)]
+    [InlineData("border-radius", "1px /", false)]
+    [InlineData("border-radius", "/ 1px", false)]
+    [InlineData("border-radius", "1px, 2px", false)]
+    [InlineData("border-radius", "5", false)]
+    [InlineData("BORDER-Radius", "None", false)]
+    [InlineData("--border-radius", "none", true)]
+    public void A_Radius_Is_Checked_In_Full(string property, string value, bool acceptable)
+    {
+        var before = CssDocumentMode.QuirksMode;
+        try
+        {
+            foreach (var quirksMode in new[] { false, true })
+            {
+                CssDocumentMode.QuirksMode = quirksMode;
+                Assert.Equal(acceptable, CssDeclarationValidator.IsAcceptableDeclarationValue(property, value));
+            }
+        }
+        finally
+        {
+            CssDocumentMode.QuirksMode = before;
+        }
+    }
+
     // As in Chromium, a unit can be missing in quirks mode, but not by the names that quirks mode is older than.
     [Theory]
     [InlineData("width", "10", true)]
