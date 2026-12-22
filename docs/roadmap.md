@@ -61,6 +61,23 @@ Exit gate:
 - `currentcolor` inside a `color-mix()` or a relative colour still needs the caller's colour,
   and a colour nested past the limit is still declined rather than overflowing the stack.
 
+### The root of an `@scope` without a `<scope-start>`
+
+The scoping root of `@scope { … }` and `@scope to (…) { … }` is the parent element of the `<style>` or
+`<link>` that the sheet comes from (CSS Cascade 6, Identifying Scoping Roots and Limits).
+`CssStyleEngine.AddStyleSheet` is not told that element, so `Broiler.CSS.Dom/CssCascadeScope.cs` lets the
+rules of such an `@scope` in a page apply to nothing, and takes the host for the root in every sheet of a
+shadow tree. Take the element with the sheet, in `CssStyleScopeBuilder.StyleSource` as well, and have
+Broiler.HTML pass it.
+
+Exit gate:
+
+- `<div><style>@scope { p { color: red } }</style><p>…</p></div>` styles the paragraphs in that `div` and no
+  others, and `:scope` in the rule is the `div`.
+- A `<style>` in an element of a shadow tree does so for that element. One at the top of the tree still has the
+  host for its root.
+- An `@scope` without a `<scope-start>` in another one still has its root in a scope of that one.
+
 ### Preview review
 
 The human-review record applies to a specific revision. Before a new preview claim,

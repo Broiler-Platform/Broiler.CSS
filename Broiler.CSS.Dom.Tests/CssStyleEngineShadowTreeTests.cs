@@ -248,6 +248,73 @@ public sealed class CssStyleEngineShadowTreeTests
         Assert.Equal(reached, Reached(selector + " { outline-color: green }"));
 
     /// <summary>
+    /// An <c>@scope</c> in a component's sheet sees the tree as other rules do. The host can be its root, and then
+    /// <c>:scope</c> matches that as <c>:host</c> does (CSS Cascade 6 §"scope-effects"). A <c>$</c> stands for
+    /// the declaration.
+    /// </summary>
+    [Theory]
+    [InlineData("@scope (:host) { outline-color: green }", "host")]
+    [InlineData("@scope (:host(.wide)) { :scope, > b, .bar > b $ }", "host inner")]
+    [InlineData("@scope (:host(.narrow)) { :scope, * $ }", "")]
+    [InlineData("@scope (:host-context(.dark)) { * $ }", "slot bar fallback inner")]
+    [InlineData("@scope (:host) { :scope > *, :is(:scope, b) $ }", "host slot bar inner")]
+    [InlineData("@scope (:host) { :scope.wide, :host, p, * > :scope, :scope + * $ }", "")]
+    [InlineData("@scope (:host) { :host:scope:not(.bar, :host(.narrow)):has(.bar) $ }", "host")]
+    [InlineData("@scope (:host) { :scope { .bar & b, & > .bar $ } }", "bar")]
+    [InlineData("@scope (:host) { :nth-child(1 of :scope b), :nth-child(1 of :scope > div) $ }", "bar inner")]
+    [InlineData("@scope (:host) to (.bar) { :scope, * $ }", "host slot")]
+    [InlineData("@scope (:host) to (:scope) { :scope, * $ }", "")]
+    [InlineData("@scope (:host > .bar) { :scope, :scope > b $ }", "bar inner")]
+    [InlineData("@scope (.bar) { :host b $ :not(:scope) > :scope $ }", "bar")]
+    [InlineData("@scope (.bar) { :host:has(:scope) b $ }", "inner")]
+    [InlineData("@scope (*) { :scope $ }", "slot bar fallback inner")]
+    [InlineData("@scope (x-tabs, .dark, body, :root, :scope) { :scope, * $ }", "")]
+    [InlineData(":host { @scope (> .bar) { b $ } }", "inner")]
+    [InlineData("@scope (:host) { @scope (.bar) { b $ } @scope (:scope) { > slot $ } }", "slot inner")]
+    // Without a <scope-start> the host is the root.
+    [InlineData("@scope { :scope, b $ }", "host inner")]
+    [InlineData("@scope to (.bar) { * $ }", "slot")]
+    [InlineData("@scope (:host) { @scope { :scope $ } }", "host")]
+    [InlineData("@scope (.bar) { @scope { :scope, * $ } }", "")]
+    // The nearer root wins, and any over none.
+    [InlineData("@scope (.bar) { b $ } @scope (:host) { b { outline-color: red } }", "inner")]
+    [InlineData("@scope (:host) { :scope, b $ } :host, b { outline-color: red }", "host inner")]
+    // What is in a slot is below the host, and below nothing in the tree.
+    [InlineData("@scope { ::slotted(p) $ } ::slotted(p) { outline-color: red }", "note tab")]
+    [InlineData("@scope { @scope (:scope) { .bar > ::slotted(p) $ } }", "tab")]
+    [InlineData("@scope { > ::slotted(p) $ }", "note")]
+    [InlineData("@scope to (p) { ::slotted(p) $ }", "")]
+    [InlineData("@scope (.bar) { ::slotted(p) $ } @scope (p) { ::slotted(p), :scope::slotted(p) $ }", "")]
+    // Outside of an @scope there is no root, not even the host.
+    [InlineData(":scope $ :scope b $ .bar:has(:scope > b) $", "")]
+    [InlineData(":not(:scope) > .bar $ :host:not(:scope) $", "host bar")]
+    public void A_Scope_In_A_Component_Can_Have_The_Host_For_Its_Root(string css, string reached) =>
+        Assert.Equal(reached, Reached(css.Replace("$", "{ outline-color: green }")));
+
+    [Theory]
+    [InlineData("@scope (:host) { ::before $ }", "slot bar fallback inner")]
+    [InlineData("@scope (:host) { :scope::before $ }", "host")]
+    [InlineData("@scope { ::slotted(p)::before $ }", "note tab")]
+    public void A_Scope_In_A_Component_Reaches_Pseudo_Elements(string css, string reached)
+    {
+        css = css.Replace("$", "{ outline-color: green }");
+
+        Assert.Equal(reached, Reached(css, "::before"));
+        Assert.Equal("", Reached(css));
+    }
+
+    /// <summary>
+    /// Here the engine follows the specification, and Chromium 159 does not. In an <c>@scope</c> <c>&amp;</c> is
+    /// <c>:where(:scope)</c>, which matches a host there where <c>&amp;</c> does not. And what is in a slot is only
+    /// found below a host that is not given as <c>:host</c>.
+    /// </summary>
+    [Theory]
+    [InlineData("@scope (:host) { & $ }", "host")]
+    [InlineData("@scope (:host) { ::slotted(p) $ }", "note tab")]
+    public void A_Scope_Finds_The_Host_However_It_Is_Named(string css, string reached) =>
+        Assert.Equal(reached, Reached(css.Replace("$", "{ outline-color: green }")));
+
+    /// <summary>
     /// A slot of one component can sit in the slot of another. What is in the first is then in both, and the
     /// outer component wins, or with <c>!important</c> the inner one.
     /// </summary>
