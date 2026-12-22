@@ -290,13 +290,14 @@ public sealed class CssParser
         var name = trimmed[..colon].Trim();
         var isCustom = name.StartsWith("--", StringComparison.Ordinal);
         // The end of the source closes what is open there, and an `!important` in that is no priority.
-        // A custom property keeps its text as it is written, as in Chromium. What it leaves open is
-        // closed where a var() puts it.
+        // A custom property keeps its text as it is written, as in Chromium, and so does the initial value
+        // that an @property gives it. What it leaves open is closed where a var() puts it.
+        var keepsText = isCustom || name.Equals("initial-value", StringComparison.OrdinalIgnoreCase);
         var closed = segmentOffset + raw.Length == _sourceEnd
             ? CssSyntax.RemoveComments(CssSyntax.CloseOpenConstructs(raw))
             : text;
         var isOpen = closed != text;
-        var valueText = (isOpen && !isCustom ? closed.TrimStart() : trimmed)[(colon + 1)..].Trim();
+        var valueText = (isOpen && !keepsText ? closed.TrimStart() : trimmed)[(colon + 1)..].Trim();
         var important = !isOpen && TryRemoveImportant(ref valueText);
         // CSS2.1 §4.1.9: `!` may only introduce `important` in a declaration. Anything else
         // (`border: 5em solid red ! error`, one of Acid2's parser tests) makes the whole

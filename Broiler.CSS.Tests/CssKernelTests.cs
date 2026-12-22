@@ -416,6 +416,15 @@ public sealed class CssKernelTests
         Assert.False(declaration.Important);
     }
 
+    [Fact]
+    public void So_Does_Its_Initial_Value()
+    {
+        var sheet = new CssParser().ParseStyleSheet("@property --p { syntax: \"*\"; inherits: false; Initial-Value: f(1");
+
+        var property = Assert.IsType<CssAtRule>(Assert.Single(sheet.Rules));
+        Assert.Equal("f(1", property.Declarations!.GetPropertyValue("initial-value"));
+    }
+
     // What is closed at the end takes no room in the source.
     [Theory]
     [InlineData("a { width: calc(1px", "CSS1002")]
