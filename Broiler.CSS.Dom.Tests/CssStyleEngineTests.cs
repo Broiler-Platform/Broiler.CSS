@@ -2198,6 +2198,17 @@ public sealed class CssStyleEngineTests
         Assert.False(EngineWith(selector + " { color: red; }")
             .GetCascadedDeclaredValues(LinkTitledWithTwoColons(), pseudoElement).ContainsKey("color"));
 
+    // A browser drops the rule of a selector with a pseudo-class it does not know, also where that is inside
+    // :not(). The matcher's "no" for it came out of the :not() as a match of every element.
+    [Theory]
+    [InlineData("a:not(:bogus)", false)]
+    [InlineData("a:not(b, b:bogus)", false)]
+    [InlineData("a:not(:is(:bogus))", true)]
+    [InlineData("a:not(:target-current)", true)]
+    public void An_Unknown_Pseudo_Class_Costs_The_Rule_Inside_Not_Too(string selector, bool applies) =>
+        Assert.Equal(applies, EngineWith(selector + " { color: red; }")
+            .GetCascadedDeclaredValues(LinkTitledWithTwoColons()).ContainsKey("color"));
+
     // What a ::before query takes: a selector that ends in the first pseudo-element it names. One in an
     // argument or a value does not count. A second one makes the rule one for something else, which is not
     // styled here: `::part(label)::before` is for the ::before of an element in a shadow tree, and gave

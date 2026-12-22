@@ -108,18 +108,47 @@ public sealed class CssSelectorMatcherStrictTests
 
     /// <summary>
     /// An unknown pseudo-class is knowable, not unmodelled: it makes the selector invalid, and the
-    /// specs say an invalid selector matches nothing.
+    /// specs say an invalid selector matches nothing. Inside <c>:not()</c> it does so too, where the
+    /// "no" for it used to come out as a match of every element.
     /// </summary>
     [Theory]
     [InlineData(":bogus")]
     [InlineData("div:unknownpseudo")]
     [InlineData(":matches(div)")]
+    [InlineData("div:read-only:bogus")]
+    [InlineData("div:not(:bogus)")]
+    [InlineData("div:not(p, p:bogus)")]
+    [InlineData("div:not(:matches(p))")]
+    [InlineData("div:not(:has(:bogus))")]
+    [InlineData("div:not(:nth-child(1 of :bogus))")]
+    [InlineData("div:has(span, :bogus)")]
+    [InlineData("div:host(:bogus)")]
+    [InlineData("div:nth-child(1 of div, :bogus)")]
     public void An_Invalid_Pseudo_Class_Is_A_Strict_No_Match(string selector)
     {
         var (matcher, div, _) = CreateTree();
 
         Assert.True(matcher.TryMatch(div, selector, out var matches));
         Assert.False(matches);
+    }
+
+    /// <summary>
+    /// <c>:is()</c> drops a selector that is invalid and leaves the one around it valid. So is one with a
+    /// pseudo-class browsers know, even where nothing in a document here can match it.
+    /// </summary>
+    [Theory]
+    [InlineData("div:is(:bogus, div)")]
+    [InlineData("div:not(:is(:bogus))")]
+    [InlineData("div:not(:active-view-transition)")]
+    [InlineData("div:not(:active-view-transition-type(slide))")]
+    [InlineData("div:not(:target-current)")]
+    [InlineData("div:not(:window-inactive)")]
+    public void A_Selector_That_Stays_Valid_Is_A_Strict_Match(string selector)
+    {
+        var (matcher, div, _) = CreateTree();
+
+        Assert.True(matcher.TryMatch(div, selector, out var matches));
+        Assert.True(matches);
     }
 
     /// <summary>
