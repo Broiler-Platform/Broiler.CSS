@@ -55,7 +55,7 @@ public sealed class CssSelectorMatcherPseudoElementTests
     [InlineData("a:nth-child(1 of a, :before)")]
     [InlineData("a:nth-of-type(n::before)")]
     [InlineData(":host(::before)")]
-    [InlineData("a:-moz-whatever(b::before)")]
+    [InlineData("a:-webkit-whatever(b::before)")]
     [InlineData("a:not(:host(::before))")]
     [InlineData(@"a:n\ot(::before)")]
     public void A_Pseudo_Element_In_An_Argument_Matches_Nothing(string selector)
