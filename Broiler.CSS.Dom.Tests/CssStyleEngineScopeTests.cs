@@ -238,6 +238,21 @@ public sealed class CssStyleEngineScopeTests
     public void Outside_Of_A_Scope_The_Scoping_Root_Is_The_Root_Element(string css, string styled) =>
         Assert.Equal(styled, Styled(css));
 
+    // So is `&` where there is no style rule either. Every element used to match it.
+    [Theory]
+    [InlineData("& { color: red }", "html")]
+    [InlineData("& > body, .x:not(&), .y & { color: red }", "body x out")]
+    [InlineData("@media all { & { color: red } } @layer l { @supports (color: red) { & > body { color: red } } }", "html body")]
+    [InlineData("& { > body { color: red } &:not(.x) { color: red } .wrap & { color: red } }", "html body")]
+    [InlineData("&:has(> #wrap), :is(&, #wrap) > .x { color: red }", "x")]
+    [InlineData("&html, &-x, &* { color: red }", "")]
+    // It has no weight.
+    [InlineData(":where(html) { color: blue } & { color: red }", "html")]
+    [InlineData("& { color: red } :where(html) { color: blue }", "")]
+    [InlineData("html { color: blue } & { color: red }", "")]
+    public void Outside_Of_A_Style_Rule_The_Nesting_Selector_Is_The_Root_Element(string css, string styled) =>
+        Assert.Equal(styled, Styled(css));
+
     // Conditional groups and layers work in an @scope, and it in them.
     [Theory]
     [InlineData("@scope (.x) { @media print { .y { color: red } } @media all { .z { color: red } } }", "z")]

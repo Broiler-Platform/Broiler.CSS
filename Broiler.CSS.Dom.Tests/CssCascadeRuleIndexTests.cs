@@ -209,6 +209,7 @@ public sealed class CssCascadeRuleIndexTests
     [InlineData("@scope (#x) { .c { color: red; @scope (> span) { color: green } } @media all { & { margin: 1px } } }")]
     [InlineData("@scope (:not(.c)) { :scope { color: red } } @scope () { :scope { color: blue } } @scope { * { color: blue } }")]
     [InlineData("@scope (body) { @scope (:scope > div) { :scope:not(p) { color: red } } @layer l { :where(:scope) .c { margin: 1px } } }")]
+    [InlineData("& { color: red } & > body > .c { color: green } p:not(&), &:not(.c) { margin: 1px }")]
     public void Rules_In_Scopes_Apply_As_They_Did(string css)
     {
         AssertCascadesAgree(css, body =>

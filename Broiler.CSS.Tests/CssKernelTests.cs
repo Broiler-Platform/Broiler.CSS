@@ -1022,6 +1022,26 @@ public sealed class CssKernelTests
         Assert.Equal($"({expected})", Assert.IsType<CssAtRule>(Assert.IsType<CssAtRule>(Assert.Single(sheet.Rules)).Rules[^1]).Prelude);
     }
 
+    /// <summary>
+    /// Outside of style rules a <c>&amp;</c> has no parent to stand for. It stays in the selector, which has the
+    /// text of a browser's <c>selectorText</c> then, and has no weight. What is nested refers to it as to any parent.
+    /// </summary>
+    [Theory]
+    [InlineData("& { width: 1px }", "& { width: 1px; }", 0)]
+    [InlineData("@media all { .x & > .y { width: 1px } }", "@media all { .x & > .y { width: 1px; } }", 2)]
+    [InlineData("& { .x { width: 1px } }", "& { } & .x { width: 1px; }", 1)]
+    [InlineData("& { > .x { width: 1px } .y & { width: 2px } }", "& { } & > .x { width: 1px; } .y & { width: 2px; }", 1)]
+    [InlineData("& { @media all { width: 1px } }", "& { } @media all { & { width: 1px; } }", 0)]
+    public void A_Nesting_Selector_Outside_Of_A_Style_Rule_Stays(string css, string expected, int classes)
+    {
+        var sheet = new CssParser().ParseStyleSheet(css);
+
+        Assert.Empty(sheet.Diagnostics);
+        Assert.Equal(expected, OneLine(sheet));
+        var last = sheet.Rules[^1] is CssAtRule group ? group.Rules[^1] : sheet.Rules[^1];
+        Assert.Equal(new CssSpecificity(0, classes, 0), Assert.Single(Assert.IsType<CssStyleRule>(last).Selectors.Selectors).Specificity);
+    }
+
     [Theory]
     [InlineData(".a", true)]
     [InlineData("> :scope", true)]

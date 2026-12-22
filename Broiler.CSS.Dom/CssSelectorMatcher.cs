@@ -53,7 +53,8 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
     /// </para>
     /// <para>
     /// <paramref name="scope"/> is the scoping root, which <c>:scope</c> stands for wherever it is in the
-    /// selector. Without one that is the root element (Selectors 4 §"the-scope-pseudo").
+    /// selector. Without one that is the root element (Selectors 4 §"the-scope-pseudo"). A <c>&amp;</c> stands
+    /// for the same, as the parser leaves it only where there is no style rule around it.
     /// </para>
     /// </remarks>
     public bool TryMatch(DomElement element, string selector, out bool matches, DomElement? scope = null)
@@ -198,7 +199,10 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
     }
 
     /// <summary>A compound selector read into what an element is tested against.</summary>
-    /// <param name="IsInvalid">Whether one of its pseudo-classes makes it invalid (<see cref="MakesSelectorInvalid"/>).</param>
+    /// <param name="IsInvalid">
+    /// Whether one of its pseudo-classes makes it invalid (<see cref="MakesSelectorInvalid"/>), or a type selector
+    /// behind a <c>&amp;</c>.
+    /// </param>
     /// <param name="StripsPseudoElement">Whether a <c>::</c> pseudo-element was cut off the end.</param>
     /// <param name="PseudoClasses">Its pseudo-classes in order, each name in lower case and its argument trimmed.</param>
     /// <param name="Type">The type selector, unescaped, or null for none or <c>*</c>.</param>
@@ -306,6 +310,8 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
         var ids = new List<string>();
         var classes = new List<string>();
         var scannedLeniently = false;
+        var isInvalid = pseudos.Exists(pseudo => MakesSelectorInvalid(pseudo, depth: 0));
+        var hasNestingSelector = false;
         for (var index = 0; index < compound.Length;)
         {
             switch (compound[index])
@@ -316,12 +322,21 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
                 case '.':
                     classes.Add(Unescape(ReadName(compound, ref index)));
                     break;
+                // The parser leaves one only where there is no style rule around it. There it is another :scope
+                // (CSS Nesting 1 §"nest-selector"). No type selector may come behind it: `&-primary` makes a class
+                // name in Sass, and is invalid in CSS.
+                case '&':
+                    hasNestingSelector = true;
+                    index++;
+                    break;
                 case '*':
+                    isInvalid |= hasNestingSelector;
                     index++;
                     break;
                 default:
                     if (IsNameStart(compound[index]) || CssSyntax.IsValidEscape(compound, index))
                     {
+                        isInvalid |= hasNestingSelector;
                         var start = index;
                         index = ConsumeName(compound, index);
                         var candidate = compound[start..index];
@@ -343,9 +358,9 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
         }
 
         return new ParsedCompound(
-            pseudos.Exists(pseudo => MakesSelectorInvalid(pseudo, depth: 0)),
+            isInvalid,
             stripsPseudoElement,
-            pseudoClasses,
+            hasNestingSelector ? [.. pseudoClasses, new PseudoClass("scope", null, null)] : pseudoClasses,
             type is not null && type != "*" ? Unescape(type) : null,
             [.. ids],
             [.. classes],

@@ -288,6 +288,7 @@ public sealed class CssStyleEngineShadowTreeTests
     // Outside of an @scope there is no root, not even the host.
     [InlineData(":scope $ :scope b $ .bar:has(:scope > b) $", "")]
     [InlineData(":not(:scope) > .bar $ :host:not(:scope) $", "host bar")]
+    [InlineData("& $ & > .bar $ :host > .bar > b:not(&) $", "inner")]
     public void A_Scope_In_A_Component_Can_Have_The_Host_For_Its_Root(string css, string reached) =>
         Assert.Equal(reached, Reached(css.Replace("$", "{ outline-color: green }")));
 
