@@ -669,7 +669,7 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
                 // is any element that IS a hyperlink. It used to fall through to the lenient
                 // default below and match every element, not just links, and so did its older
                 // spelling.
-                "any-link" or "-webkit-any-link" => IsNamed(element, "a", "area") && element.HasAttribute("href"),
+                "any-link" or "-webkit-any-link" => IsLink(element),
                 // The user-action pseudo-classes (Selectors 4 §9) match what the state
                 // provider says the user is doing to the element: a page someone is using
                 // has an element under the pointer, one pressed, one focused. Without a
@@ -767,8 +767,7 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
             "value", "checked", "selected", CssElementStateMarkup.AttributeName,
         ],
         "placeholder-shown" => ["placeholder", "type", "value"],
-        "link" or "visited" => ["href", "xlink:href"],
-        "any-link" or "-webkit-any-link" => ["href"],
+        "link" or "visited" or "any-link" or "-webkit-any-link" => ["href", "xlink:href"],
         "lang" => ["lang", "xml:lang"],
         // A text field with dir="auto" takes its direction from its value.
         "dir" => ["dir", "value"],
