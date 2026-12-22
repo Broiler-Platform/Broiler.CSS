@@ -520,6 +520,87 @@ public sealed class CssStyleEngineInheritanceTests
             engine.GetCascadedStyle(element).GetValueOrDefault("-webkit-text-fill-color")));
     }
 
+    /// <summary>
+    /// A font size in a function of several units is worked out by the renderer, and so is one that is relative to it. What
+    /// inherits it inherits what it comes to. It got the size as the parent has it in its style, and the renderer took that
+    /// for a declaration of its own: with <c>calc(1em + 4px)</c> in 16px text, <c>inherit</c> was 24px and not 20px.
+    /// </summary>
+    [Theory]
+    [InlineData("#p { font-size: calc(1em + 4px) }")]
+    [InlineData("#p { font-size: max(1rem, 2vw) }")]
+    [InlineData("#p { font: calc(1rem + 1vw)/2 serif }")]
+    [InlineData("html { font-size: calc(1rem + 1vw) }")]
+    [InlineData("html { font-size: calc(1rem + 1vw) } #p { font-size: 2em }")]
+    [InlineData("html { font-size: calc(1rem + 1vw) } #p { font-size: 150% }")]
+    [InlineData("html { font-size: calc(1rem + 1vw) } #p { font-size: 2rem }")]
+    [InlineData("html { font-size: calc(1rem + 1vw) } #p { font-size: larger }")]
+    [InlineData("html { font-size: calc(1rem + 1vw) } #p { font-size: inherit }")]
+    [InlineData("#p { font-size: 3ex }")] // It takes the font to know it.
+    public void The_Renderer_Inherits_A_Font_Size_That_Is_Not_Known_In_Px(string parents)
+    {
+        foreach (var own in new[]
+        {
+            "font-size: inherit", "font-size: INHERIT", "font-size: unset", "font-size: revert", "font-size: revert-layer",
+            "font-size: var(--none)", "font: inherit", "font: unset", "font-size: 9px; all: unset", "font-size: 9px; all: inherit",
+        })
+        {
+            var (element, engines) = Build($"{parents} #i, #i::before {{ content: ''; {own} }}");
+
+            Assert.All(engines, engine =>
+            {
+                Assert.Equal("inherit", engine.GetCascadedStyle(element)["font-size"]);
+
+                // The renderer puts the text of the parent in the place of the keyword for these, which have inherited by then.
+                Assert.False(engine.GetCascadedStyle(element, "::before").ContainsKey("font-size"));
+
+                // Scripts read what the parent has in its style, and so does HtmlBridge, which resolves `inherit` itself.
+                var parent = (DomElement)element.ParentNode!;
+                Assert.Equal(engine.GetComputedStyle(parent).GetPropertyValue("font-size"),
+                    engine.GetComputedStyle(element).GetPropertyValue("font-size"));
+                Assert.Equal(own.Contains("inherit", StringComparison.OrdinalIgnoreCase)
+                        ? "inherit"
+                        : engine.GetSparseComputedStyle(parent, sparseInheritance: true)["font-size"],
+                    engine.GetSparseComputedStyle(element, sparseInheritance: true)["font-size"], ignoreCase: true);
+            });
+        }
+    }
+
+    /// <summary>A size that is known is given in its place, and one that is declared as it is written.</summary>
+    [Theory]
+    [InlineData("#p { font-size: 20px }", "font-size: inherit", "20px")]
+    [InlineData("#p { font-size: 2em }", "font-size: unset", "32px")]
+    [InlineData("#p { font-size: calc(10px * 2) }", "font: inherit", "20px")]
+    [InlineData("html { font-size: calc(1rem + 1vw) } #p { font-size: 15pt }", "font-size: revert", "20px")]
+    [InlineData("html { font-size: calc(1rem + 1vw) } #p { font-size: large }", "font-size: inherit", "large")]
+    [InlineData("", "font-size: inherit", "16px")]
+    [InlineData("#p { font-size: calc(1em + 4px) }", "font-size: initial", "16px")]
+    [InlineData("#p { font-size: calc(1em + 4px) }", "font-size: calc(1em + 4px)", "calc(1em + 4px)")]
+    [InlineData("#p { font-size: calc(1em + 4px) }", "font-size: 2em", "2em")]
+    [InlineData("#p { font-size: calc(1em + 4px) }", "color: red", null)]
+    [InlineData("#p { font-size: calc(1em + 4px) }", "all: unset", null)]
+    public void The_Renderer_Gets_Any_Other_Font_Size_As_It_Is(string parents, string own, string? expected)
+    {
+        var (element, engines) = Build($"{parents} #i, #i::before {{ content: ''; {own} }}");
+
+        Assert.All(engines, engine =>
+        {
+            Assert.Equal(expected, engine.GetCascadedStyle(element).GetValueOrDefault("font-size"));
+            Assert.Equal(expected, engine.GetCascadedStyle(element, "::before").GetValueOrDefault("font-size"));
+        });
+    }
+
+    /// <summary>The root has nothing to inherit, and the size that a function has there is its own.</summary>
+    [Fact]
+    public void The_Font_Size_Of_The_Root()
+    {
+        foreach (var (own, expected) in new[] { ("inherit", null), ("unset", "16px"), ("calc(1rem + 1vw)", "calc(1rem + 1vw)") })
+        {
+            var (element, engines) = Build($"html {{ font-size: {own} }}");
+            Assert.All(engines, engine =>
+                Assert.Equal(expected, engine.GetCascadedStyle(element.OwnerDocument!.DocumentElement!).GetValueOrDefault("font-size")));
+        }
+    }
+
     [Fact]
     public void All_Of_A_Style_Has_The_Initial_Values_Too()
     {

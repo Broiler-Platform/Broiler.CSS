@@ -465,7 +465,9 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
     /// explicitly-cascaded longhands, so the renderer keeps its own per-box defaults and
     /// its own inheritance pass for everything not declared here. The <c>inherit</c>
     /// keyword is folded to the parent element's computed value (its used meaning), since
-    /// the renderer projects concrete values rather than CSS-wide keywords. Inline
+    /// the renderer projects concrete values rather than CSS-wide keywords. Only a font size
+    /// that is not known in px here, as <c>calc(1rem + 4px)</c>, is left to its inheritance:
+    /// an element has the keyword for it, and a pseudo-element no declaration. Inline
     /// <c>style=</c> participates in the same cascade when <paramref name="includeInlineStyle"/>
     /// is set; the default remains stylesheet-only for declared-style consumers.
     /// <para>
@@ -666,6 +668,11 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
         FoldInheritKeyword(computed, parentProps, forRenderer: true);
         GiveListStyleOnce(computed);
 
+        // For the keyword of a pseudo-element the renderer takes the text that the parent has. Without it, what the
+        // box has inherited before it gets this style stays.
+        if (pseudoElement is not null && IsKeyword(computed.GetValueOrDefault("font-size"), "inherit"))
+            computed.Remove("font-size");
+
         // 7. Last, as what a size inherits is that of the same physical name.
         var cascade = GetCascadedDeclarationMap(element, pseudoElement, includeInlineStyle);
         NameForRenderer(computed, cascade);
@@ -742,11 +749,26 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
             // type of a list. The renderer knows that, and inherits these properties by itself.
             if (parentProps.Value is { } parent && parent.TryGetValue(key, out var inherited) && !string.IsNullOrWhiteSpace(inherited) &&
                 !(forRenderer && RareInitialValues.GetValueOrDefault(key) == inherited))
-                computed[key] = inherited;
+                computed[key] = forRenderer ? InheritedByRenderer(key, inherited) : inherited;
             else
                 computed.Remove(key);
         }
     }
+
+    /// <summary>
+    /// What the renderer gets for a <paramref name="property"/> that an element inherits, where the style of its parent has
+    /// <paramref name="value"/>. That is the value, or the keyword for a font size that is not known in px here.
+    /// </summary>
+    /// <remarks>
+    /// Such a size is still as it was declared further up, as <c>calc(1em + 4px)</c> is, or <c>2em</c> below it. The renderer
+    /// would take it for a declaration of this element, and apply it again to what it has come to.
+    /// </remarks>
+    private static string InheritedByRenderer(string property, string value) =>
+        property.Equals("font-size", StringComparison.OrdinalIgnoreCase) &&
+        !AbsoluteSizeKeywordPx.ContainsKey(value.Trim()) &&
+        !(CssValueParser.TryParseNumeric(value.Trim(), out var size) && size.Unit == CssUnit.Px)
+            ? "inherit"
+            : value;
 
     // ---- Computed font size ------------------------------------------------
     //
