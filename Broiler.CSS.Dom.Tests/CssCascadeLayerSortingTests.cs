@@ -568,7 +568,58 @@ public sealed class CssCascadeLayerSortingTests
         }
     }
 
-    // ---- 10. Answers of Chromium 159 ---------------------------------------
+    // ---- 10. Layer Names ---------------------------------------------------
+
+    /// <summary>
+    /// CSS compares the names of layers without their escapes and with case. The expected values are those of
+    /// Chromium 159.
+    /// </summary>
+    [Theory]
+    // `\62 ase` is `base`, wherever it is written.
+    [InlineData(@"@layer base, z; @layer z { #i { order: 2 } } @layer \62 ase { #i { order: 1 } }", "2")]
+    [InlineData(@"@layer \62 ase, z; @layer z { #i { order: 2 } } @layer base { @layer x { #i { order: 1 } } }", "2")]
+    [InlineData(@"@layer p.base, z; @layer z { #i { order: 2 } } @layer p { @layer \62 ase { #i { order: 1 } } }", "2")]
+    [InlineData(@"@import url(""data:text/css,"") layer(\62 ase); @layer z { #i { order: 2 } } @layer base { #i { order: 1 } }", "2")]
+    // `A` is not `a`, not as an escape either.
+    [InlineData("@layer a { #i { order: 1 } } @layer z { #i { order: 2 } } @layer A { #i { order: 3 } }", "3")]
+    [InlineData("@layer a, z, A; @layer a { #i { order: 1 } } @layer z { #i { order: 2 } }", "2")]
+    [InlineData("@layer P.a, z, p.a; @layer z { #i { order: 2 } } @layer p.a { #i { order: 1 } }", "1")]
+    [InlineData(@"@layer a, z; @layer z { #i { order: 2 } } @layer \41  { #i { order: 1 } }", "1")]
+    // `a\.b` is not the `b` in `a`, and what is in it is not in that.
+    [InlineData(@"@layer a\.b { #i { order: 1 } } @layer z { #i { order: 2 } } @layer a { @layer b { #i { order: 3 } } }", "3")]
+    [InlineData(@"@layer a.b, z, a\.b; @layer z { #i { order: 2 } } @layer a\.b { #i { order: 1 } }", "1")]
+    [InlineData(@"@layer a\.b, z, a.b; @layer z { #i { order: 2 } } @layer a\2e b { #i { order: 1 } }", "2")]
+    [InlineData(@"@layer a\.b, z, a.b; @layer z { #i { order: 2 } } @layer a\.b { @layer c { #i { order: 1 } } }", "2")]
+    [InlineData(@"@layer a.b, z, a\.b; @layer z { #i { order: 2 } } @layer a\.b { @layer c { #i { order: 1 } } }", "1")]
+    // An identifier may need its escape, and a backslash in it is not one more escape.
+    [InlineData(@"@layer \31 st, z; @layer z { #i { order: 2 } } @layer \31 st { @layer x { #i { order: 1 } } }", "2")]
+    [InlineData(@"@layer a\\62, z, ab; @layer z { #i { order: 2 } } @layer a\\62  { @layer x { #i { order: 1 } } }", "2")]
+    // `\$anon_1` is a name, and not the anonymous layer that the registry calls `$anon_1`.
+    [InlineData(@"@layer { #i { order: 1 } } @layer z { #i { order: 2 } } @layer \$anon_1 { #i { order: 3 } }", "3")]
+    [InlineData(@"@layer \$anon_1, z; @layer z { #i { order: 2 } } @layer { #i { order: 3 } } @layer \$anon_1 { #i { order: 1 } }", "3")]
+    [InlineData(@"@layer { #i { order: 1 } } @layer z { #i { order: 2 } } @layer \$anon_1 { @layer x { #i { order: 3 } } }", "3")]
+    // What is in an anonymous layer stays in it.
+    [InlineData("@layer x, z; @layer { @layer x { #i { order: 3 } } } @layer z { #i { order: 2 } }", "3")]
+    [InlineData("@layer { @layer x { #i { order: 1 } } #i { order: 2 } }", "2")]
+    public void Layer_Names_Are_Compared_Without_Escapes_And_With_Case(string css, string expected)
+    {
+        var (_, _, body) = NewDocument();
+        var div = body.OwnerDocument.CreateElement("div");
+        div.Id = "i";
+        body.AppendChild(div);
+
+        string OrderOf(bool useRuleIndex)
+        {
+            var engine = new CssStyleEngine { UseRuleIndex = useRuleIndex };
+            engine.AddStyleSheet(new CssParser().ParseStyleSheet(css), CssOrigin.Author);
+            return engine.GetCascadedStyle(div)["order"];
+        }
+
+        Assert.Equal(expected, OrderOf(useRuleIndex: true));
+        Assert.Equal(expected, OrderOf(useRuleIndex: false));
+    }
+
+    // ---- 11. Sublayers and Conditional Groups, as in Chromium 159 -----------
 
     // A layer's own rules sort after those of its sublayers, also when it has no name.
     [Theory]
@@ -579,8 +630,6 @@ public sealed class CssCascadeLayerSortingTests
     [InlineData("@layer { @layer b { #i { order: 4 !important } } #i { order: 5 !important } }", "4")]
     // The names in it are its own.
     [InlineData("@layer { @layer x, y; } @layer y { #i { order: 1 } } @layer x { #i { order: 2 } }", "2")]
-    // A name with an escape is one that has to be found, too.
-    [InlineData(@"@layer \62 ase { @layer b { #i { order: 4 } } #i { order: 5 } }", "5")]
     public void Rules_Of_A_Layer_Beat_Those_Of_Its_Sublayers(string css, string expected) =>
         AssertOrder(expected, css);
 

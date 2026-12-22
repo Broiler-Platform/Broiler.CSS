@@ -22,6 +22,10 @@ namespace Broiler.CSS.Dom;
 /// Important declarations: layer precedence is reversed.
 /// </para>
 /// <para>
+/// Names are compared as identifiers, without their escapes and with case. A layer's canonical name is
+/// the text that <see cref="CssLayerNameMetadata.NormalizeLayerName"/> gives for every spelling of it.
+/// </para>
+/// <para>
 /// A layer has its place from a conditional group only if the group applies. The style engine knows which
 /// ones do; without it, as in <see cref="Build(IReadOnlyList{CssRule})"/>, every group counts.
 /// </para>
@@ -35,7 +39,10 @@ public sealed class CssCascadeLayerOrder
     public const int UnlayeredIndex = int.MaxValue;
 
     private readonly LayerNode _root = new(string.Empty, string.Empty, null);
-    private readonly Dictionary<string, LayerNode> _nodesByFullName = new(StringComparer.OrdinalIgnoreCase);
+
+    // By canonical name, in which a dot or a `$` that belongs to an identifier has a backslash. So `a\.b` is
+    // not the `b` in `a`, and a layer that is named `\$anon_1` is not the anonymous `$anon_1`.
+    private readonly Dictionary<string, LayerNode> _nodesByFullName = new(StringComparer.Ordinal);
     private readonly Dictionary<CssAtRule, LayerNode> _ruleToNode = [];
     private readonly List<string> _orderedLayerNames = [];
 
@@ -132,7 +139,8 @@ public sealed class CssCascadeLayerOrder
             return UnlayeredIndex;
 
         EnsureFrozen();
-        return FindNode(name!)?.DirectRulesIndex ?? -1;
+        var normalized = CssLayerNameMetadata.NormalizeLayerName(name);
+        return _nodesByFullName.TryGetValue(normalized, out var node) ? node.DirectRulesIndex : -1;
     }
 
     /// <summary>
@@ -294,18 +302,14 @@ public sealed class CssCascadeLayerOrder
         if (string.IsNullOrEmpty(parentLayer))
             return _root;
 
-        return FindNode(parentLayer) ?? _root;
-    }
+        // Scan passes a canonical name, which is a key as it is. That of an anonymous layer is not a
+        // <layer-name>, so nothing would be left of it if it was normalized.
+        if (_nodesByFullName.TryGetValue(parentLayer, out var node))
+            return node;
 
-    /// <summary>
-    /// The layer that is called <paramref name="name"/> here, as <see cref="DeclareLayer"/> and
-    /// <see cref="DeclareAnonymousLayer"/> return it, or else in a style sheet. The names used here are
-    /// looked up as they are: <c>$anon_1.base</c> is no layer name in CSS, and normalizing leaves nothing
-    /// of it.
-    /// </summary>
-    private LayerNode? FindNode(string name) =>
-        _nodesByFullName.GetValueOrDefault(name) ??
-        _nodesByFullName.GetValueOrDefault(CssLayerNameMetadata.NormalizeLayerName(name));
+        var normalized = CssLayerNameMetadata.NormalizeLayerName(parentLayer);
+        return _nodesByFullName.TryGetValue(normalized, out node) ? node : _root;
+    }
 
     private LayerNode GetOrCreateNamedNode(CssAtRule atRule, string? parentLayer, string? explicitName = null)
     {
@@ -344,7 +348,7 @@ public sealed class CssCascadeLayerOrder
         public string FullName { get; } = fullName;
         public LayerNode? Parent { get; } = parent;
         public List<LayerNode> Children { get; } = [];
-        public Dictionary<string, LayerNode> ChildrenByName { get; } = new(StringComparer.OrdinalIgnoreCase);
+        public Dictionary<string, LayerNode> ChildrenByName { get; } = new(StringComparer.Ordinal);
         public int DirectRulesIndex { get; set; } = -1;
     }
 }
