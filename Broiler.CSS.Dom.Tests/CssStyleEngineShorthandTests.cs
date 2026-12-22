@@ -1,0 +1,96 @@
+namespace Broiler.CSS.Dom.Tests;
+
+/// <summary>
+/// What <see cref="CssStyleEngine.ExpandShorthands"/> adds to a map of declarations.
+/// </summary>
+public sealed class CssStyleEngineShorthandTests
+{
+    [Theory]
+    // One to four values stand for the four sides, clockwise from the top.
+    [InlineData("inset: 1px", "top: 1px; right: 1px; bottom: 1px; left: 1px")]
+    [InlineData("inset: 1px 2px", "top: 1px; right: 2px; bottom: 1px; left: 2px")]
+    [InlineData("inset: 1px 2px 3px", "top: 1px; right: 2px; bottom: 3px; left: 2px")]
+    [InlineData("inset: 1px 2px 3px 4px", "top: 1px; right: 2px; bottom: 3px; left: 4px")]
+    [InlineData("inset: calc(1px + 2px) auto", "top: calc(1px + 2px); right: auto; bottom: calc(1px + 2px); left: auto")]
+    [InlineData("margin: 1px 2px 3px", "margin-top: 1px; margin-right: 2px; margin-bottom: 3px; margin-left: 2px")]
+    // One or two values stand for the two sides of an axis.
+    [InlineData("margin-block: 1px", "margin-top: 1px; margin-bottom: 1px")]
+    [InlineData("margin-block: 1px 2px", "margin-top: 1px; margin-bottom: 2px")]
+    [InlineData("margin-inline: auto", "margin-left: auto; margin-right: auto")]
+    [InlineData("margin-inline: 1px 2px", "margin-left: 1px; margin-right: 2px")]
+    [InlineData("padding-block: 1px", "padding-top: 1px; padding-bottom: 1px")]
+    [InlineData("padding-block: 1px 2px", "padding-top: 1px; padding-bottom: 2px")]
+    [InlineData("padding-inline: 1px", "padding-left: 1px; padding-right: 1px")]
+    [InlineData("padding-inline: 1px 2px", "padding-left: 1px; padding-right: 2px")]
+    // The whole value goes to each side of the axis, which then takes it apart.
+    [InlineData("border-inline: 1px solid red",
+        "border-left: 1px solid red; border-right: 1px solid red; " +
+        "border-left-width: 1px; border-left-style: solid; border-left-color: red; " +
+        "border-right-width: 1px; border-right-style: solid; border-right-color: red")]
+    [InlineData("border-block: 1px solid red",
+        "border-top: 1px solid red; border-bottom: 1px solid red; " +
+        "border-top-width: 1px; border-top-style: solid; border-top-color: red; " +
+        "border-bottom-width: 1px; border-bottom-style: solid; border-bottom-color: red")]
+    // Border sets all its longhands: what the value omits is initial, and a border not drawn has no width.
+    [InlineData("border-left: solid", "border-left-width: medium; border-left-style: solid; border-left-color: rgb(0, 0, 0)")]
+    [InlineData("border-left: 2px", "border-left-width: 2px; border-left-style: none; border-left-color: rgb(0, 0, 0)")]
+    [InlineData("border-left: red", "border-left-width: 0px; border-left-style: none; border-left-color: red")]
+    [InlineData("border-left: ", "border-left-width: 0px; border-left-style: none; border-left-color: rgb(0, 0, 0)")]
+    // Outline leaves out what the value does.
+    [InlineData("outline: solid", "outline-style: solid")]
+    [InlineData("outline: red 1px auto", "outline-width: 1px; outline-style: auto; outline-color: red")]
+    // An empty value stands for nothing.
+    [InlineData("inset: ", "")]
+    [InlineData("margin-block: ", "")]
+    public void Shorthand_Fills_In_Its_Longhands(string declarations, string added) =>
+        Assert.Equal(added, Expand(declarations));
+
+    // CSS Cascade §7.3. The keywords are matched without regard to case, and written in lower case.
+    [Theory]
+    [InlineData("font: inherit",
+        "font-style: inherit; font-variant: inherit; font-weight: inherit; font-size: inherit; line-height: inherit; font-family: inherit")]
+    [InlineData("margin: initial", "margin-top: initial; margin-right: initial; margin-bottom: initial; margin-left: initial")]
+    [InlineData("border: Unset",
+        "border-width: unset; border-style: unset; border-color: unset; " +
+        "border-top-width: unset; border-right-width: unset; border-bottom-width: unset; border-left-width: unset; " +
+        "border-top-style: unset; border-right-style: unset; border-bottom-style: unset; border-left-style: unset; " +
+        "border-top-color: unset; border-right-color: unset; border-bottom-color: unset; border-left-color: unset")]
+    [InlineData("border-left: revert", "border-left-width: revert; border-left-style: revert; border-left-color: revert")]
+    [InlineData("outline: REVERT-LAYER", "outline-width: revert-layer; outline-style: revert-layer; outline-color: revert-layer")]
+    [InlineData("background: inherit; background-clip: content-box",
+        "background-color: inherit; background-image: inherit; background-repeat: inherit; background-attachment: inherit; " +
+        "background-position: inherit; background-size: inherit; background-origin: inherit")]
+    public void Css_Wide_Keyword_Goes_To_Each_Longhand(string declarations, string added) =>
+        Assert.Equal(added, Expand(declarations));
+
+    [Theory]
+    [InlineData("inset: 1px 2px; left: 9px", "top: 1px; right: 2px; bottom: 1px")]
+    [InlineData("INSET: 1px; Top: 9px", "right: 1px; bottom: 1px; left: 1px")]
+    [InlineData("margin-inline: 1px; margin-left: 9px", "margin-right: 1px")]
+    [InlineData("padding-block: 1px 2px; padding-bottom: 9px", "padding-top: 1px")]
+    [InlineData("border-left: 1px solid red; border-left-style: dotted", "border-left-width: 1px; border-left-color: red")]
+    [InlineData("border-inline: 1px solid red; border-left: 2px dotted blue",
+        "border-left-width: 2px; border-left-style: dotted; border-left-color: blue; border-right: 1px solid red; " +
+        "border-right-width: 1px; border-right-style: solid; border-right-color: red")]
+    [InlineData("outline: 1px solid; outline-width: 9px", "outline-style: solid")]
+    [InlineData("font: italic 12px/2 serif; font-size: 9px; font-family: Ahem",
+        "font-style: italic; font-variant: normal; font-weight: normal; line-height: 2")]
+    [InlineData("background: url(a.png) no-repeat, red; background-image: none; background-clip: content-box",
+        "background-color: red; background-repeat: no-repeat, repeat; background-attachment: scroll, scroll; " +
+        "background-position: 0% 0%, 0% 0%; background-size: auto, auto; background-origin: padding-box, padding-box")]
+    public void Longhand_That_Is_Already_There_Is_Kept(string declarations, string added) =>
+        Assert.Equal(added, Expand(declarations));
+
+    /// <summary>Expands <paramref name="declarations"/> and returns what that added, in order.</summary>
+    private static string Expand(string declarations)
+    {
+        var before = declarations.Split(';').Select(static declaration => declaration.Split(':', 2))
+            .ToDictionary(static parts => parts[0].Trim(), static parts => parts[1].Trim(), StringComparer.OrdinalIgnoreCase);
+        var expanded = new Dictionary<string, string>(before, StringComparer.OrdinalIgnoreCase);
+
+        CssStyleEngine.ExpandShorthands(expanded);
+
+        Assert.All(before, entry => Assert.Equal(entry.Value, expanded[entry.Key]));
+        return string.Join("; ", expanded.Where(entry => !before.ContainsKey(entry.Key)).Select(static entry => $"{entry.Key}: {entry.Value}"));
+    }
+}

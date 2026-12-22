@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.Linq;
 using Broiler.CSS.Cssom;
 
 namespace Broiler.CSS.Dom;
@@ -141,89 +140,71 @@ public static class CssImportResolver
         HashSet<string> chain,
         List<CssRule> result)
     {
-        var meta = CssomRuleMetadata.GetImport(atRule);
-        if (string.IsNullOrWhiteSpace(meta.Href))
+        var import = CssomRuleMetadata.GetImport(atRule);
+        var layerName = import.Layer switch
         {
-            if (meta.Layer == CssImportLayer.Named && meta.LayerName is not null)
-                result.Add(CreateLayerStatement(meta.LayerName));
+            CssImportLayer.Named => import.LayerName,
+            CssImportLayer.Anonymous => string.Empty,
+            _ => null,
+        };
+
+        IReadOnlyList<CssRule>? rules = LoadImport(import, loader, referrerUrl, depth, maxDepth, chain);
+        if (rules is null)
+        {
+            // Without its sheet, a named layer still takes its place in the layer order.
+            if (!string.IsNullOrEmpty(layerName))
+                result.Add(CreateLayerStatement(layerName));
             return;
         }
+
+        // The media query goes around the layer: @media … { @layer … { … } }.
+        if (layerName is not null)
+            rules = [new CssAtRule("layer", layerName, blockText: string.Empty, declarations: null, rules, default)];
+        if (!string.IsNullOrWhiteSpace(import.Media))
+            rules = [new CssAtRule("media", import.Media.Trim(), blockText: string.Empty, declarations: null, rules, default)];
+        result.AddRange(rules);
+    }
+
+    /// <summary>
+    /// The rules of the sheet that <paramref name="import"/> asks for, with its own imports expanded,
+    /// or <see langword="null"/> when it is not to be fetched or cannot be had.
+    /// </summary>
+    private static List<CssRule>? LoadImport(
+        CssImportMetadata import,
+        ICssStyleSheetLoader loader,
+        string? referrerUrl,
+        int depth,
+        int maxDepth,
+        HashSet<string> chain)
+    {
+        if (string.IsNullOrWhiteSpace(import.Href))
+            return null;
 
         // CSS Cascade 5 §2: supports() condition must be evaluated before fetching.
         // If false, the stylesheet must not be fetched.
-        if (meta.Supports is not null && !EvaluatesSupports(meta.Supports))
-        {
-            if (meta.Layer == CssImportLayer.Named && meta.LayerName is not null)
-                result.Add(CreateLayerStatement(meta.LayerName));
-            return;
-        }
+        if (import.Supports is not null && !EvaluatesSupports(import.Supports))
+            return null;
 
         if (depth >= maxDepth)
-        {
-            if (meta.Layer == CssImportLayer.Named && meta.LayerName is not null)
-                result.Add(CreateLayerStatement(meta.LayerName));
-            return;
-        }
+            return null;
 
-        var targetUrl = ResolveUrl(meta.Href, referrerUrl);
+        var targetUrl = ResolveUrl(import.Href, referrerUrl);
         if (!chain.Add(targetUrl))
-        {
-            // Cycle detected.
-            if (meta.Layer == CssImportLayer.Named && meta.LayerName is not null)
-                result.Add(CreateLayerStatement(meta.LayerName));
-            return;
-        }
+            return null; // Cycle detected.
 
         try
         {
-            var cssText = loader.LoadStyleSheet(meta.Href, referrerUrl);
+            var cssText = loader.LoadStyleSheet(import.Href, referrerUrl);
             if (cssText is null)
-            {
-                // Unavailable, blocked by CSP, etc.
-                if (meta.Layer == CssImportLayer.Named && meta.LayerName is not null)
-                    result.Add(CreateLayerStatement(meta.LayerName));
-                return;
-            }
+                return null; // Unavailable, blocked by CSP, etc.
 
             var importedSheet = new CssParser().ParseStyleSheet(cssText);
-            var resolvedChildren = ResolveImportsCore(
-                importedSheet.Rules,
-                loader,
-                targetUrl,
-                depth + 1,
-                maxDepth,
-                chain);
+            var rules = ResolveImportsCore(importedSheet.Rules, loader, targetUrl, depth + 1, maxDepth, chain);
 
             // Filter out any top-level @charset from imported sheets.
-            var cleanedChildren = resolvedChildren.Where(static r =>
-                !(r is CssAtRule at && at.Name.Equals("charset", StringComparison.OrdinalIgnoreCase)))
-                .ToList();
-
-            IReadOnlyList<CssRule> rulesToWrap;
-            if (meta.Layer == CssImportLayer.Named && meta.LayerName is not null)
-            {
-                var layerRule = new CssAtRule("layer", meta.LayerName, blockText: string.Empty, declarations: null, rules: cleanedChildren, default);
-                rulesToWrap = [layerRule];
-            }
-            else if (meta.Layer == CssImportLayer.Anonymous)
-            {
-                var layerRule = new CssAtRule("layer", string.Empty, blockText: string.Empty, declarations: null, rules: cleanedChildren, default);
-                rulesToWrap = [layerRule];
-            }
-            else
-            {
-                rulesToWrap = cleanedChildren;
-            }
-
-            if (!string.IsNullOrWhiteSpace(meta.Media))
-            {
-                var mediaRule = new CssAtRule("media", meta.Media.Trim(), blockText: string.Empty, declarations: null, rules: rulesToWrap, default);
-                result.Add(mediaRule);
-            }
-            else
-            {
-                result.AddRange(rulesToWrap);
-            }
+            rules.RemoveAll(static rule =>
+                rule is CssAtRule at && at.Name.Equals("charset", StringComparison.OrdinalIgnoreCase));
+            return rules;
         }
         finally
         {
