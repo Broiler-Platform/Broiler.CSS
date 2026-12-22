@@ -177,7 +177,7 @@ public sealed partial class CssStyleEngine
     /// there is only a name.</summary>
     private static (string? Name, string Condition) SplitContainerName(string member)
     {
-        var text = CssSyntax.TrimPreservingEscapes(RestoreEscapedSpace(member));
+        var text = CssSyntax.TrimPreservingEscapes(member);
         if (text.Length == 0 || text[0] == '(')
             return (null, text);
 
@@ -196,8 +196,8 @@ public sealed partial class CssStyleEngine
         return (first, text[i..].TrimStart());
     }
 
-    /// <summary>The parser trims preludes and values without regard to an escape at their end, and leaves
-    /// <c>main\</c> of <c>main\ </c>. This puts the space back that the escape needs.</summary>
+    /// <summary>The parser trims a value without regard to an escape at its end, and leaves <c>main\</c> of
+    /// <c>main\ </c>. This puts the space back that the escape needs.</summary>
     private static string RestoreEscapedSpace(string text) => text.EndsWith('\\') ? text + " " : text;
 
     /// <summary>The index behind the word at <paramref name="start"/>, which ends before white space or a
@@ -219,8 +219,7 @@ public sealed partial class CssStyleEngine
     /// Whether a word is a <c>&lt;container-name&gt;</c>, in a query or in a declaration: an identifier
     /// other than <c>none</c>, <c>and</c>, <c>or</c>, <c>not</c>, <c>default</c> and the CSS-wide keywords,
     /// also if one of them is written with an escape. The segments of a layer's name are identifiers that
-    /// exclude the last two as well, but for <c>revert-rule</c>, a CSS-wide keyword that the engine does not
-    /// support.
+    /// exclude the CSS-wide keywords as well, but for <c>revert-rule</c>, which the engine does not support.
     /// </summary>
     private static bool IsContainerName(string word)
     {
@@ -229,6 +228,7 @@ public sealed partial class CssStyleEngine
 
         var name = RendererStyleQueries.UnescapeIdentifier(word);
         return !name.Equals("none", StringComparison.OrdinalIgnoreCase) &&
+            !name.Equals("default", StringComparison.OrdinalIgnoreCase) &&
             !name.Equals("revert-rule", StringComparison.OrdinalIgnoreCase);
     }
 

@@ -51,6 +51,10 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
     /// rule's prelude — <c>CssSelectorParser.Parse</c> or <c>CssSyntax.SplitTopLevel</c> does it —
     /// and ask about each selector in turn.
     /// </para>
+    /// <para>
+    /// <paramref name="scope"/> is the scoping root, which <c>:scope</c> stands for wherever it is in the
+    /// selector. Without one that is the root element (Selectors 4 §"the-scope-pseudo").
+    /// </para>
     /// </remarks>
     public bool TryMatch(DomElement element, string selector, out bool matches, DomElement? scope = null)
     {
@@ -70,13 +74,20 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
     }
 
     /// <summary>What a selector is matched against, apart from the element.</summary>
-    /// <param name="Scope">The element <c>:scope</c> matches, or null.</param>
+    /// <param name="Scope">The scoping root, or null.</param>
     /// <param name="Tree">
     /// The shadow tree whose style sheet the selector is in, or null when it is in none, or in one nobody
     /// told the engine about.
     /// </param>
-    private readonly record struct Context(DomElement? Scope, DomShadowRoot? Tree = null)
+    internal readonly record struct Context(DomElement? Scope, DomShadowRoot? Tree = null)
     {
+        /// <summary>
+        /// Whether <c>:scope</c> stands for <paramref name="element"/>. Without a scoping root it stands for the
+        /// root element, which is nothing that a sheet of a shadow tree can see. Chromium has it so too.
+        /// </summary>
+        public bool IsScope(DomElement element) =>
+            Scope is null ? IsRoot(element) : ReferenceEquals(element, Scope);
+
         /// <summary>Whether <paramref name="element"/> is the host of <see cref="Tree"/>, which that tree sees in its own way.</summary>
         public bool IsHost(DomElement element) => Tree is not null && ReferenceEquals(element, Tree.Host);
 
@@ -385,14 +396,14 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
     private const int MaxFollowedDepth = 32;
 
     /// <summary>
-    /// Whether <paramref name="selector"/> is valid in the argument of a pseudo-class: it names no
-    /// pseudo-element, in either spelling, and nothing in it is invalid.
+    /// Whether <paramref name="selector"/> is valid in the argument of a pseudo-class, or in the prelude of an
+    /// <c>@scope</c>: it names no pseudo-element, in either spelling, and nothing in it is invalid.
     /// </summary>
     /// <remarks>
     /// As in <see cref="DescribeGaps(string?)"/>, a page's selectors do not nest deeply and a hostile one is
     /// cut off: followed all the way down, it would overflow the stack.
     /// </remarks>
-    private static bool IsValidArgument(string selector, int depth) =>
+    internal static bool IsValidArgument(string selector, int depth) =>
         PseudoElementStart(selector) < 0 &&
         (depth >= MaxFollowedDepth || !SplitParts(selector).Any(part =>
             ExtractPseudos(part.Compound).Exists(pseudo => MakesSelectorInvalid(pseudo, depth + 1))));
@@ -492,7 +503,8 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
     /// <remarks>
     /// From in there the host is featureless (CSS Scoping 1 §3.2.1): it has no name, class or attribute, and
     /// only <c>:host</c> and its kind say anything about it. So <c>:host(.wide)</c> matches it, and neither
-    /// <c>.wide</c> nor <c>:host.wide</c> nor <c>*</c> does.
+    /// <c>.wide</c> nor <c>:host.wide</c> nor <c>*</c> does. In an <c>@scope</c> whose root it is,
+    /// <c>:scope</c> does as well (CSS Cascade 6 §"scope-effects").
     /// </remarks>
     private bool MatchesHost(DomElement host, SelectorPart part, Context context) =>
         RelevanceToHost(part, depth: 0) == HostRelevance.About &&
@@ -501,7 +513,8 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
             // The argument is about the host as the tree around it sees it.
             "host" => pseudo.Argument is null || MatchesText(host, pseudo.Argument, default),
             "host-context" => pseudo.Argument is not null && MatchesAround(host, pseudo.Argument),
-            "has" => MatchesHas(host, pseudo.Argument!, context.Tree),
+            "scope" => context.IsScope(host),
+            "has" => MatchesHas(host, pseudo.Argument!, context),
             "not" => !MatchesAny(host, pseudo.Argument!, context),
             _ => MatchesAny(host, pseudo.Argument!, context),
         });
@@ -518,7 +531,10 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
         /// </summary>
         Beside,
 
-        /// <summary>It is about the host: <c>:host(.wide)</c>, <c>:not(:host(.wide))</c> or <c>:host:has(p)</c>.</summary>
+        /// <summary>
+        /// It is about the host: <c>:host(.wide)</c>, <c>:not(:host(.wide))</c> or <c>:host:has(p)</c>. So is
+        /// <c>:scope</c>, whatever that stands for: <c>:not(:scope)</c> matches a host that is not the scoping root.
+        /// </summary>
         About,
     }
 
@@ -542,7 +558,7 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
         {
             var relevance = pseudo switch
             {
-                { Name: "host" or "host-context" } => HostRelevance.About,
+                { Name: "host" or "host-context" or "scope" } => HostRelevance.About,
                 { Name: "has", Argument: not null } => HostRelevance.Beside,
                 { Name: "is" or "where" or "not" or "-webkit-any", Argument: { } list } when depth < MaxFollowedDepth =>
                     SplitList(list).Select(OfSelector).DefaultIfEmpty(HostRelevance.None).Max(),
@@ -593,13 +609,13 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
                 "first-of-type" => IsFirstOfType(element, fromEnd: false),
                 "last-of-type" => IsFirstOfType(element, fromEnd: true),
                 "only-of-type" => IsFirstOfType(element, fromEnd: false) && IsFirstOfType(element, fromEnd: true),
-                "nth-child" => MatchesNth(element, pseudo.Nth, fromEnd: false, ofType: false),
-                "nth-last-child" => MatchesNth(element, pseudo.Nth, fromEnd: true, ofType: false),
-                "nth-of-type" => MatchesNth(element, pseudo.Nth, fromEnd: false, ofType: true),
-                "nth-last-of-type" => MatchesNth(element, pseudo.Nth, fromEnd: true, ofType: true),
+                "nth-child" => MatchesNth(element, pseudo.Nth, fromEnd: false, ofType: false, context),
+                "nth-last-child" => MatchesNth(element, pseudo.Nth, fromEnd: true, ofType: false, context),
+                "nth-of-type" => MatchesNth(element, pseudo.Nth, fromEnd: false, ofType: true, context),
+                "nth-last-of-type" => MatchesNth(element, pseudo.Nth, fromEnd: true, ofType: true, context),
                 "empty" => IsEmpty(element),
                 "root" => IsRoot(element),
-                "scope" => context.Scope is not null && ReferenceEquals(element, context.Scope),
+                "scope" => context.IsScope(element),
                 "not" => argument is null || !MatchesAny(element, argument, context),
                 "is" or "where" => argument is not null && MatchesAny(element, argument, context),
                 // The historical spellings of :is(). Only the -webkit- one is still accepted by a
@@ -611,7 +627,7 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
                 // querySelector one. Measured against a browser.
                 "-webkit-any" => argument is not null && MatchesAny(element, argument, context),
                 "matches" or "any" or "-moz-any" => false,
-                "has" => argument is not null && MatchesHas(element, argument, context.Tree),
+                "has" => argument is not null && MatchesHas(element, argument, context),
                 // For the host itself MatchesHost answers. Without the tree it stays the guess below.
                 "host" or "host-context" when context.Tree is not null => false,
                 "lang" => argument is not null && MatchesLanguage(element, argument),
@@ -669,7 +685,7 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
                 // is any element that IS a hyperlink. It used to fall through to the lenient
                 // default below and match every element, not just links, and so did its older
                 // spelling.
-                "any-link" or "-webkit-any-link" => IsNamed(element, "a", "area") && element.HasAttribute("href"),
+                "any-link" or "-webkit-any-link" => IsLink(element),
                 // The user-action pseudo-classes (Selectors 4 §9) match what the state
                 // provider says the user is doing to the element: a page someone is using
                 // has an element under the pointer, one pressed, one focused. Without a
@@ -767,8 +783,7 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
             "value", "checked", "selected", CssElementStateMarkup.AttributeName,
         ],
         "placeholder-shown" => ["placeholder", "type", "value"],
-        "link" or "visited" => ["href", "xlink:href"],
-        "any-link" or "-webkit-any-link" => ["href"],
+        "link" or "visited" or "any-link" or "-webkit-any-link" => ["href", "xlink:href"],
         "lang" => ["lang", "xml:lang"],
         // A text field with dir="auto" takes its direction from its value.
         "dir" => ["dir", "value"],
@@ -839,9 +854,9 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
         return false;
     }
 
-    private bool MatchesHas(DomElement element, string selectorList, DomShadowRoot? tree)
+    // The selectors are relative to the element, but :scope in one is the scoping root and not the element.
+    private bool MatchesHas(DomElement element, string selectorList, Context context)
     {
-        var context = new Context(element, tree);
         foreach (var selector in SplitList(selectorList))
         {
             var parts = SplitParts(selector);
@@ -892,7 +907,7 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
         return candidates.Where(candidate => MatchesCompound(candidate, part, context));
     }
 
-    private bool MatchesNth(DomElement element, NthArgument? nth, bool fromEnd, bool ofType)
+    private bool MatchesNth(DomElement element, NthArgument? nth, bool fromEnd, bool ofType, Context context)
     {
         // `:nth-child(An+B of S)` only matches elements that themselves match S.
         if (nth is null || SiblingParent(element) is null || !IsCounted(element))
@@ -907,7 +922,7 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
 
         return nth.Includes(position);
 
-        bool IsCounted(DomElement candidate) => nth.Of is null || MatchesAny(candidate, nth.Of, default);
+        bool IsCounted(DomElement candidate) => nth.Of is null || MatchesAny(candidate, nth.Of, context);
     }
 
     private static bool MatchesAttribute(DomElement element, AttributeFilter filter)
@@ -1788,9 +1803,8 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
     {
         private SelectorPart[]? _parts;
 
-        /// <param name="tree">The shadow tree whose style sheet the selector is in, if any.</param>
-        internal bool Matches(CssSelectorMatcher matcher, DomElement element, DomShadowRoot? tree) => matcher.MatchesParts(
-            element, _parts ??= SplitParts(CssSyntax.TrimPreservingEscapes(selector)), new Context(Scope: null, tree));
+        internal bool Matches(CssSelectorMatcher matcher, DomElement element, Context context) => matcher.MatchesParts(
+            element, _parts ??= SplitParts(CssSyntax.TrimPreservingEscapes(selector)), context);
     }
 
     /// <param name="CaseInsensitive">The selector's <c>i</c> (true) or <c>s</c> (false) flag

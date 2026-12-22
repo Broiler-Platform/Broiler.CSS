@@ -35,6 +35,50 @@ public sealed class CssomRuleMetadataTests
     }
 
     [Theory]
+    [InlineData("(.a)", ".a", null)]
+    [InlineData("(.a:hover, #b, div)", ".a:hover, #b, div", null)]
+    [InlineData("(.a) to (.b)", ".a", ".b")]
+    [InlineData("(.a)to (.b)", ".a", ".b")]
+    [InlineData("( .a ) TO\n( > .b, & .c )", ".a", "> .b, & .c")]
+    [InlineData("to (.a)", null, ".a")]
+    [InlineData("", null, null)]
+    [InlineData(" ", null, null)]
+    [InlineData("(:is(.a, .b) [title=\") to (\"])", ":is(.a, .b) [title=\") to (\"]", null)]
+    [InlineData("/* x */ (/* . */.a) /* ) */ to/**/(.b)", ".a", ".b")]
+    [InlineData(@"(.a\))", @".a\)", null)]
+    [InlineData(@"(.a\ )", @".a\ ", null)]
+    // That its selectors are not valid, or not in this place, is not for the grammar to say.
+    [InlineData("(.a::before) to (:bogus)", ".a::before", ":bogus")]
+    public void The_Prelude_Of_A_Scope_Has_Two_Parts(string prelude, string? start, string? end)
+    {
+        Assert.True(CssomRuleMetadata.TryParseScopePrelude(prelude, out var scope));
+        Assert.Equal(new CssScopeMetadata(start, end), scope);
+    }
+
+    [Theory]
+    [InlineData("()")]
+    [InlineData("( )")]
+    [InlineData("to ()")]
+    [InlineData("(.a) to ()")]
+    [InlineData("(.a, )")]
+    [InlineData("(.a,, .b)")]
+    [InlineData(".a")]
+    [InlineData("(.a) .b")]
+    [InlineData("(.a) (.b)")]
+    [InlineData("(.a) to")]
+    [InlineData("(.a) to .b")]
+    [InlineData("(.a) to(.b)")]
+    [InlineData("(.a) to (.b) (.c)")]
+    [InlineData("(.a) from (.b)")]
+    [InlineData("to-x (.a)")]
+    [InlineData("(.a")]
+    public void Anything_Else_Is_No_Prelude_Of_A_Scope(string prelude)
+    {
+        Assert.False(CssomRuleMetadata.TryParseScopePrelude(prelude, out var scope));
+        Assert.Equal(default, scope);
+    }
+
+    [Theory]
     [InlineData("@keyframes spin { from { top: 0 } }", "spin")]
     [InlineData("@keyframes \"quoted\" { from { top: 0 } }", "quoted")]
     public void GetKeyframesName_Unquotes(string css, string expected)
@@ -145,6 +189,9 @@ public sealed class CssomRuleMetadataTests
     [InlineData("--theme", true)]
     [InlineData("_private", true)]
     [InlineData("\\31 st", true)]
+    // The name of a layer is made of <ident>s. Only a <custom-ident> excludes `default`.
+    [InlineData("default", true)]
+    [InlineData("default.reset", true)]
     [InlineData("", false)]
     [InlineData("   ", false)]
     [InlineData(null, false)]
@@ -160,9 +207,7 @@ public sealed class CssomRuleMetadataTests
     [InlineData("unset", false)]
     [InlineData("revert", false)]
     [InlineData("revert-layer", false)]
-    [InlineData("default", false)]
     [InlineData("base.initial", false)]
-    [InlineData("default.reset", false)]
     public void CssLayerNameMetadata_Validates_Layer_Names(string? name, bool expectedValid)
     {
         Assert.Equal(expectedValid, CssLayerNameMetadata.IsValidLayerName(name));
@@ -174,9 +219,9 @@ public sealed class CssomRuleMetadataTests
     [InlineData("--theme", true)]
     [InlineData("_foo", true)]
     [InlineData("\\31 st", true)]
+    [InlineData("default", true)]
     [InlineData("base.reset", false)]
     [InlineData("initial", false)]
-    [InlineData("default", false)]
     [InlineData("1bad", false)]
     [InlineData("", false)]
     [InlineData(null, false)]
@@ -246,6 +291,8 @@ public sealed class CssomRuleMetadataTests
         var withComment = CssLayerNameMetadata.ParseStatementLayerNames("reset, /* comment */ base, theme;");
         Assert.Equal(["reset", "base", "theme"], withComment);
 
+        Assert.Equal(["reset", "default", "theme"], CssLayerNameMetadata.ParseStatementLayerNames("reset, default, theme;"));
+
         // An escaped quote is part of a name and does not keep the comment after it.
         Assert.Equal(["a\\\"", "b"], CssLayerNameMetadata.ParseStatementLayerNames("a\\\"/* c */, b"));
 
@@ -273,7 +320,7 @@ public sealed class CssomRuleMetadataTests
 
     // A reserved name is well-formed, and Chromium 159 takes it for a layer. Only the name itself is left out.
     [Theory]
-    [InlineData("reset, default, theme;", "reset", "theme")]
+    [InlineData("reset, initial, theme;", "reset", "theme")]
     [InlineData("reset, base.REVERT-LAYER, theme;", "reset", "theme")]
     [InlineData(@"\69nitial, theme;", "theme")]
     [InlineData("unset;")]

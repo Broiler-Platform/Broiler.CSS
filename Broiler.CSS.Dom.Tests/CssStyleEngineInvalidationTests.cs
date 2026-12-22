@@ -73,6 +73,12 @@ public sealed class CssStyleEngineInvalidationTests
     // An element, which can change what a selector matches anywhere.
     [InlineData("div:has(i) { color: red; }", "div", "", "+i")]
     [InlineData("html:has(i) body { color: red; }", "div", "", "+i")]
+    // The root of an @scope and its limit, which no rule in it names.
+    [InlineData("@scope (.a) { color: red; }", "div", "", "class=a")]
+    [InlineData("@scope (.a) { :scope { color: red; } }", "div", "class=a", "class=b")]
+    [InlineData("@scope (body) to ([data-a]) { div { color: red; } }", "div", "", "data-a=")]
+    [InlineData("@scope (body) to (> .a) { div { color: red; } }", "div", "class=a", "class=")]
+    [InlineData("div { @scope (&:empty) { color: red; } }", "div", "", "text:a")]
     public void A_Change_A_Style_Depends_On_Is_Followed(string css, string name, string before, string change)
     {
         var element = NewElement(name);

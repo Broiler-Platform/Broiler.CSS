@@ -25,10 +25,7 @@ public sealed partial class CssStyleEngine
         ExpandCssShorthands(declarations);
 
     /// <summary>Adds the longhands of the shorthands in <paramref name="computed"/> to it.</summary>
-    /// <param name="cascaded">
-    /// Whether the map comes from the cascade, which has expanded every shorthand it could already.
-    /// </param>
-    private static void ExpandCssShorthands(IDictionary<string, string> computed, bool cascaded = false)
+    private static void ExpandCssShorthands(IDictionary<string, string> computed)
     {
         if (computed.TryGetValue("font", out var fontVal))
             ExpandFontShorthand(computed, fontVal);
@@ -97,9 +94,7 @@ public sealed partial class CssStyleEngine
         if (computed.TryGetValue("background", out var bgVal))
             ExpandBackgroundShorthand(computed, bgVal);
 
-        // The cascade has set both longhands of a container already. If one is missing here, a CSS-wide
-        // keyword has reset it, and it must not come back.
-        if (!cascaded && computed.TryGetValue("container", out var containerVal))
+        if (computed.TryGetValue("container", out var containerVal))
             ExpandContainerShorthand(computed, containerVal);
     }
 

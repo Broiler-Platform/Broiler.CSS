@@ -746,6 +746,17 @@ public sealed class CssCascadeLayerSortingTests
     // An identifier may need its escape, and a backslash in it is not one more escape.
     [InlineData(@"@layer \31 st, z; @layer z { #i { order: 2 } } @layer \31 st { @layer x { #i { order: 1 } } }", "2")]
     [InlineData(@"@layer a\\62, z, ab; @layer z { #i { order: 2 } } @layer a\\62  { @layer x { #i { order: 1 } } }", "2")]
+    // An escaped space at the end belongs to the name: `a\ ` is `a\20 `, and not `a`.
+    [InlineData(@"@layer a\ { } #i { order: 1 }", "1")]
+    [InlineData(@"@layer a\ { #i { order: 1 } }", "1")]
+    [InlineData(@"@layer a\20 , z; @layer z { #i { order: 2 } } @layer a\ { #i { order: 1 } }", "2")]
+    [InlineData(@"@layer a, z; @layer z { #i { order: 2 } } @layer a\ { #i { order: 1 } }", "1")]
+    // `default` is a name like any other, unlike for a container.
+    [InlineData("@layer default { #i { order: 1 } }", "1")]
+    [InlineData("@layer z, default; @layer default { #i { order: 1 } } @layer z { #i { order: 2 } }", "1")]
+    [InlineData(@"@layer z, d\65 fault.x; @layer default { @layer x { #i { order: 1 } } } @layer z { #i { order: 2 } }", "1")]
+    [InlineData("@layer default, z, DEFAULT; @layer z { #i { order: 2 } } @layer DEFAULT { #i { order: 1 } }", "1")]
+    [InlineData(@"@import url(""data:text/css,"") layer(default); @layer z { #i { order: 2 } } @layer default { #i { order: 1 } }", "2")]
     // `\$anon_1` is a name, and not the anonymous layer that the registry calls `$anon_1`.
     [InlineData(@"@layer { #i { order: 1 } } @layer z { #i { order: 2 } } @layer \$anon_1 { #i { order: 3 } }", "3")]
     [InlineData(@"@layer \$anon_1, z; @layer z { #i { order: 2 } } @layer { #i { order: 3 } } @layer \$anon_1 { #i { order: 1 } }", "3")]
@@ -779,6 +790,11 @@ public sealed class CssCascadeLayerSortingTests
     [InlineData("\"x\"")]
     [InlineData("a..b")]
     [InlineData(",")]
+    // A backslash in front of a line break is no escape.
+    [InlineData("a\\\n")]
+    // The CSS-wide keywords are reserved. Chromium 159 takes them for names, and applies the block.
+    [InlineData("initial")]
+    [InlineData("a.INHERIT")]
     public void Block_With_An_Invalid_Name_Does_Not_Apply(string name)
     {
         const string Red = "a { color: red !important }";
@@ -961,12 +977,12 @@ public sealed class CssCascadeLayerSortingTests
     // 1 wins if the statement puts b before a, and 2 if it is dropped.
     [Theory]
     [InlineData("b, a", "1")]
+    [InlineData("b, default, a", "1")]
     [InlineData("b, , a", "2")]
     [InlineData("b, a,", "2")]
     [InlineData("b a", "2")]
     [InlineData("b, a .x", "2")]
     // Chromium takes a reserved name for one. Its block is dropped here, but the others keep their places.
-    [InlineData("b, default, a", "1")]
     [InlineData("b, initial, a", "1")]
     [InlineData("b, x.revert-layer, a", "1")]
     // The space is part of this name.
