@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Text;
+using Broiler.CSS.Cssom;
 using Broiler.Dom;
 
 namespace Broiler.CSS.Dom;
@@ -29,24 +31,52 @@ namespace Broiler.CSS.Dom;
 /// <c>or</c> true is true. Chromium is stricter: there a query with anything unknown in it never
 /// applies, whatever the rest of it says.
 /// </para>
+/// <para>
+/// A list of conditions has to tell two kinds of unknown apart. A condition the engine cannot judge
+/// leaves the rule to the others. For one outside the grammar CSS drops the rule, so the grammar of all of
+/// them is checked before any is evaluated.
+/// </para>
 /// </remarks>
 public sealed partial class CssStyleEngine
 {
     /// <summary>
     /// Evaluates an <c>@container</c> prelude for (<paramref name="element"/>,
-    /// <paramref name="pseudoElement"/>): resolves the query container and tests the size condition
-    /// against it. Returns <c>false</c> (rule dropped) when no container matches or the condition is
-    /// unknown.
+    /// <paramref name="pseudoElement"/>): a list of conditions, one of which has to be true. Returns
+    /// <c>false</c> (rule dropped) when none is, and also when one is outside the grammar, whatever the
+    /// others say.
     /// </summary>
     private bool EvaluateContainerQuery(string prelude, DomElement element, string? pseudoElement)
     {
-        var text = prelude.Trim();
-        if (text.Length == 0)
+        // Nearly every prelude is a single condition, and this runs for each element its rules could match.
+        if (!prelude.Contains(','))
+            return EvaluateSingleContainerQuery(prelude, element, pseudoElement);
+
+        // On its own, a condition outside the grammar is unknown, and the rule does not apply either.
+        var members = CssSyntax.SplitTopLevel(prelude, ',').ToList();
+        if (members.Count > 1 && !members.TrueForAll(IsInGrammar))
             return false;
 
-        var (name, condition) = SplitContainerName(text);
+        foreach (var member in members)
+        {
+            if (EvaluateSingleContainerQuery(member, element, pseudoElement))
+                return true;
+        }
+
+        return false;
+    }
+
+    /// <summary>
+    /// Evaluates one member of an <c>@container</c> prelude's list: resolves the query container and tests
+    /// the condition against it. Returns <c>false</c> when no container matches or the condition is unknown.
+    /// </summary>
+    private bool EvaluateSingleContainerQuery(string member, DomElement element, string? pseudoElement)
+    {
+        var (name, condition) = SplitContainerName(member.Trim());
+
+        // A name alone asks nothing of its container, so any element with the name will do, whatever its
+        // container-type.
         if (condition.Length == 0)
-            return false;
+            return IsContainerName(name) && FindStyleQueryContainer(element, pseudoElement, name) is not null;
 
         // A size container needs container-type: size/inline-size; a STYLE container does not —
         // css-contain-3 makes every element a style query container. So the two are resolved
@@ -86,10 +116,11 @@ public sealed partial class CssStyleEngine
 
     /// <summary>Splits an optional leading <c>&lt;container-name&gt;</c> off a container condition. A
     /// leading identifier that is not <c>not</c>/<c>and</c>/<c>or</c> and not the start of a
-    /// parenthesised query is the name; the remainder is the condition.</summary>
+    /// parenthesised query is the name; the remainder is the condition, which is empty if there is only a
+    /// name.</summary>
     private static (string? Name, string Condition) SplitContainerName(string text)
     {
-        if (text[0] == '(')
+        if (text.Length == 0 || text[0] == '(')
             return (null, text);
 
         var i = 0;
@@ -110,6 +141,14 @@ public sealed partial class CssStyleEngine
 
         return (first, text[i..].TrimStart());
     }
+
+    /// <summary>
+    /// Whether what <see cref="SplitContainerName"/> took for a name is a <c>&lt;container-name&gt;</c>: an
+    /// identifier other than <c>none</c>, <c>default</c> and the CSS-wide keywords. The segments of a
+    /// layer's name are identifiers that exclude the last two as well.
+    /// </summary>
+    private static bool IsContainerName(string? name) =>
+        CssLayerNameMetadata.IsValidSegment(name) && !IsKeyword(name, "none");
 
     /// <summary>
     /// The size container found for a query, by <paramref name="QueriedName"/> if the query has one.
@@ -184,10 +223,9 @@ public sealed partial class CssStyleEngine
     private const int MaxContainerConditionDepth = 32;
 
     /// <summary>
-    /// Evaluates a condition, which is <c>not &lt;query-in-parens&gt;</c>, or
-    /// <c>&lt;query-in-parens&gt;</c> joined by only <c>and</c> or only <c>or</c>. Any other sequence is
-    /// unknown as a whole, whatever the queries in it say: CSS drops a rule with such a condition, and
-    /// reads one in parentheses as <c>&lt;general-enclosed&gt;</c>.
+    /// Evaluates a condition. One outside the grammar is unknown as a whole, whatever the queries in it
+    /// say: CSS drops a rule with such a condition, and reads one in parentheses as
+    /// <c>&lt;general-enclosed&gt;</c>.
     /// </summary>
     private bool? EvaluateContainerCondition(
         string condition, ContainerBox? sizeContainer, DomElement? styleContainer, int depth = 0)
@@ -196,29 +234,55 @@ public sealed partial class CssStyleEngine
             return null;
 
         var tokens = TokenizeContainerCondition(condition);
+        if (!IsInGrammar(tokens))
+            return null;
 
-        // Where a word follows `not` instead of a query, the answer is unknown already.
-        if (tokens.Count == 2 && IsKeyword(tokens[0], "not"))
+        if (tokens.Count == 2)
             return !Evaluate(tokens[1]);
+
+        var answer = Evaluate(tokens[0]);
+        for (var i = 2; i < tokens.Count; i += 2)
+            answer = IsKeyword(tokens[i - 1], "or") ? answer | Evaluate(tokens[i]) : answer & Evaluate(tokens[i]);
+        return answer;
+
+        bool? Evaluate(string query) => EvaluateContainerGroup(query, sizeContainer, styleContainer, depth);
+    }
+
+    /// <summary>
+    /// Whether one member of an <c>@container</c> prelude's list is in the grammar: a name, a condition, or
+    /// both. A condition the engine cannot judge, such as <c>(foo: 1)</c>, is in it all the same.
+    /// </summary>
+    private static bool IsInGrammar(string member)
+    {
+        var (name, condition) = SplitContainerName(member.Trim());
+        if (name is not null && !IsContainerName(name))
+            return false;
+
+        return (name is not null && condition.Length == 0) || IsInGrammar(TokenizeContainerCondition(condition));
+    }
+
+    /// <summary>
+    /// Whether the tokens of a condition are in the grammar, which is <c>not &lt;query-in-parens&gt;</c>, or
+    /// <c>&lt;query-in-parens&gt;</c> joined by only <c>and</c> or only <c>or</c>.
+    /// </summary>
+    private static bool IsInGrammar(List<string> tokens)
+    {
+        if (tokens.Count == 2)
+            return IsKeyword(tokens[0], "not") && IsQueryInParens(tokens[1]);
 
         // The queries have the even places, the last one included, and one and the same operator has
         // the places between them.
         if (tokens.Count % 2 == 0)
-            return null;
+            return false;
 
         var op = tokens.Count > 1 && IsKeyword(tokens[1], "or") ? "or" : "and";
         for (var i = 0; i < tokens.Count; i++)
         {
             if (i % 2 == 0 ? !IsQueryInParens(tokens[i]) : !IsKeyword(tokens[i], op))
-                return null;
+                return false;
         }
 
-        var answer = Evaluate(tokens[0]);
-        for (var i = 2; i < tokens.Count; i += 2)
-            answer = op == "or" ? answer | Evaluate(tokens[i]) : answer & Evaluate(tokens[i]);
-        return answer;
-
-        bool? Evaluate(string query) => EvaluateContainerGroup(query, sizeContainer, styleContainer, depth);
+        return true;
     }
 
     /// <summary>
