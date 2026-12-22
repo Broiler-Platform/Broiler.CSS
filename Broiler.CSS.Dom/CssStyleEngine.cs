@@ -95,6 +95,10 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
     // own cascade, finalized. Every descendant's map starts from it, so without the memo each element's
     // styles rebuilt the maps of all its ancestors. Same lifecycle and generation guard as the others.
     private readonly ConcurrentDictionary<(DomElement Element, RenderMode Mode), IReadOnlyDictionary<string, string>> _customPropertyCache = new();
+    // The color of the text of the elements that one inside them has asked for (DeclaredTextColor). Without
+    // the memo each would look for it up to the nearest ancestor that declares one. Same lifecycle and
+    // generation guard as the others.
+    private readonly ConcurrentDictionary<(DomElement Element, RenderMode Mode), string?> _textColorCache = new();
     // The flow that elements pass down to their children (FlowOf), by render mode. Most documents declare
     // none, and without the memo each element with a flow-relative property and each size container would
     // mean a walk up to the root. Same lifecycle and generation guard as the others, but not sharded, and
@@ -457,8 +461,9 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
     /// its flow-relative name alone keeps that, by which the renderer knows the axis.
     /// </para>
     /// <para>
-    /// The color of a border that is declared without one is <c>currentcolor</c>, for the renderer to resolve: the
-    /// color of the text can come from an attribute, which is not in the cascade.
+    /// A border that is declared without a color is <c>currentcolor</c>, and so can a background be. The renderer
+    /// does not know that keyword in these two, so they have the color of the text here. Where no declaration has
+    /// one the keyword stays: the color can come from an attribute, which is not in the cascade.
     /// </para>
     /// </remarks>
     public IReadOnlyDictionary<string, string> GetCascadedStyle(
@@ -637,6 +642,7 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
 
         // 7. Last, as what a size inherits is that of the same physical name.
         NameForRenderer(computed, GetCascadedDeclarationMap(element, pseudoElement, includeInlineStyle).Logical);
+        ResolveCurrentColorForRenderer(computed, element, pseudoElement);
 
         return computed;
     }
