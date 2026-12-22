@@ -1035,6 +1035,13 @@ public sealed class CssStyleEngineContainerQueryTests
     [InlineData("container-name: main var(--n); container-type: inline-size", false, false, true)]
     [InlineData("--t: foo; container-name: main; container-type: inline-size; container-type: var(--t)", true, false, false)]
     [InlineData("--t: size; container-name: main; container-type: inline-size var(--t)", true, false, false)]
+    // The shorthand is taken apart once a var() in it has its value, and sets neither if it is invalid then.
+    [InlineData("--c: main / inline-size; container: var(--c)", true, true, true)]
+    [InlineData("container: main var(--c, / inline-size)", true, true, true)]
+    [InlineData("--c: main / size; container: var(--c); container-type: normal", true, false, false)]
+    [InlineData("container-type: size; container: var(--c, main)", true, false, false)]
+    [InlineData("--n: 5; container: var(--n) / inline-size", false, false, false)]
+    [InlineData("container-name: main; container-type: size; container: main / var(--t)", false, false, false)]
     public void Container_Is_Found_By_What_Its_Name_And_Type_Come_To(
         string container, bool byName, bool byNameAndSize, bool bySize) =>
         AssertFound(container, byName, byNameAndSize, bySize);
@@ -1046,6 +1053,7 @@ public sealed class CssStyleEngineContainerQueryTests
     [InlineData("container-name: var(--unset, inherit); container-type: inline-size;", true)]
     [InlineData("container-name: main; container-type: Inherit;", true)]
     [InlineData("container: inherit;", true)]
+    [InlineData("container: var(--unset, inherit);", true)]
     [InlineData("--n: other; container-name: inherit; container-type: inline-size;", true)] // the parent's `--n` counts
     // Neither is inherited by itself.
     [InlineData("container-type: inline-size;", false)]

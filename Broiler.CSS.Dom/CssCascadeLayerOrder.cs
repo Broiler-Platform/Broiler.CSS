@@ -25,6 +25,10 @@ namespace Broiler.CSS.Dom;
 /// Names are compared as identifiers, without their escapes and with case. A layer's canonical name is
 /// the text that <see cref="CssLayerNameMetadata.NormalizeLayerName"/> gives for every spelling of it.
 /// </para>
+/// <para>
+/// A layer has its place from a conditional group only if the group applies. The style engine knows which
+/// ones do; without it, as in <see cref="Build(IReadOnlyList{CssRule})"/>, every group counts.
+/// </para>
 /// </remarks>
 public sealed class CssCascadeLayerOrder
 {
@@ -164,15 +168,29 @@ public sealed class CssCascadeLayerOrder
     /// <summary>
     /// Scans a sequence of rules, registering all @layer statement rules, @layer blocks,
     /// and @import layers in their source declaration order. An @layer block with an invalid name is
-    /// left out, and so are the layers declared in it.
+    /// left out, and so are the layers declared in it. The layers in a conditional group count whether or
+    /// not it applies.
     /// </summary>
     public void Scan(IEnumerable<CssRule> rules, string? parentLayer = null)
     {
         ArgumentNullException.ThrowIfNull(rules);
-        Scan(rules, ResolveParentNode(parentLayer));
+        Scan(rules, ResolveParentNode(parentLayer), static _ => true, static _ => true);
     }
 
-    private void Scan(IEnumerable<CssRule> rules, LayerNode parent)
+    /// <summary>
+    /// Scans as <see cref="Scan(IEnumerable{CssRule}, string)"/> does, but only what applies: not the
+    /// layers in an @media or @supports group whose condition is false, nor that of an @import with such a
+    /// condition. <paramref name="mediaApplies"/> and <paramref name="supportsApplies"/> have to be the
+    /// ones by which the cascade selects its rules.
+    /// </summary>
+    internal void Scan(IEnumerable<CssRule> rules, Func<string, bool> mediaApplies, Func<string, bool> supportsApplies) =>
+        Scan(rules, _root, mediaApplies, supportsApplies);
+
+    private void Scan(
+        IEnumerable<CssRule> rules,
+        LayerNode parent,
+        Func<string, bool> mediaApplies,
+        Func<string, bool> supportsApplies)
     {
         _isFrozen = false;
 
@@ -193,7 +211,7 @@ public sealed class CssCascadeLayerOrder
 
                     _ruleToNode[atRule] = layerNode;
                     if (atRule.Rules.Count > 0)
-                        Scan(atRule.Rules, layerNode);
+                        Scan(atRule.Rules, layerNode, mediaApplies, supportsApplies);
                 }
                 else
                 {
@@ -203,6 +221,9 @@ public sealed class CssCascadeLayerOrder
             else if (atRule.Name.Equals("import", StringComparison.OrdinalIgnoreCase))
             {
                 var meta = CssomRuleMetadata.GetImport(atRule);
+                if (!ImportApplies(meta))
+                    continue;
+
                 if (meta.Layer == CssImportLayer.Anonymous)
                 {
                     _ruleToNode[atRule] = GetOrCreateAnonymousNode(atRule, parent);
@@ -213,13 +234,27 @@ public sealed class CssCascadeLayerOrder
                     _ruleToNode[atRule] = layerNode;
                 }
             }
-            else if (atRule.HasBlock && atRule.Rules.Count > 0)
+            else if (atRule.HasBlock && atRule.Rules.Count > 0 && GroupApplies(atRule))
             {
                 // Conditional group rules (@media, @supports, @container) do not form layers,
                 // but any @layer rules declared inside them participate in the global layer order.
-                Scan(atRule.Rules, parent);
+                Scan(atRule.Rules, parent, mediaApplies, supportsApplies);
             }
         }
+
+        // An @container group applies to some elements and not to others, while the order is the same for
+        // all. Its layers always count, and so do those in @scope and @starting-style.
+        bool GroupApplies(CssAtRule group) => group.Name.ToLowerInvariant() switch
+        {
+            "media" => mediaApplies(group.Prelude),
+            "supports" => supportsApplies(group.Prelude),
+            _ => true,
+        };
+
+        // supports() holds a condition or a bare declaration. In parentheses, either is a condition.
+        bool ImportApplies(CssImportMetadata import) =>
+            mediaApplies(import.Media) &&
+            (import.Supports is null || supportsApplies($"({import.Supports})"));
     }
 
     /// <summary>

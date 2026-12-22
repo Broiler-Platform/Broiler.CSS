@@ -141,6 +141,12 @@ public static class CssImportResolver
         List<CssRule> result)
     {
         var import = CssomRuleMetadata.GetImport(atRule);
+
+        // CSS Cascade 5 §2: supports() condition must be evaluated before fetching.
+        // If false, the stylesheet must not be fetched. Nor does the import declare its layer.
+        if (import.Supports is not null && !EvaluatesSupports(import.Supports))
+            return;
+
         var layerName = import.Layer switch
         {
             CssImportLayer.Named => import.LayerName,
@@ -152,14 +158,16 @@ public static class CssImportResolver
         if (rules is null)
         {
             // Without its sheet, a named layer still takes its place in the layer order.
-            if (!string.IsNullOrEmpty(layerName))
-                result.Add(CreateLayerStatement(layerName));
-            return;
+            if (string.IsNullOrEmpty(layerName))
+                return;
+            rules = [CreateLayerStatement(layerName)];
+        }
+        else if (layerName is not null)
+        {
+            rules = [new CssAtRule("layer", layerName, blockText: string.Empty, declarations: null, rules, default)];
         }
 
-        // The media query goes around the layer: @media … { @layer … { … } }.
-        if (layerName is not null)
-            rules = [new CssAtRule("layer", layerName, blockText: string.Empty, declarations: null, rules, default)];
+        // The media query goes around the layer: @media … { @layer … { … } }, or @media … { @layer …; }.
         if (!string.IsNullOrWhiteSpace(import.Media))
             rules = [new CssAtRule("media", import.Media.Trim(), blockText: string.Empty, declarations: null, rules, default)];
         result.AddRange(rules);
@@ -167,7 +175,7 @@ public static class CssImportResolver
 
     /// <summary>
     /// The rules of the sheet that <paramref name="import"/> asks for, with its own imports expanded,
-    /// or <see langword="null"/> when it is not to be fetched or cannot be had.
+    /// or <see langword="null"/> when it cannot be had.
     /// </summary>
     private static List<CssRule>? LoadImport(
         CssImportMetadata import,
@@ -178,11 +186,6 @@ public static class CssImportResolver
         HashSet<string> chain)
     {
         if (string.IsNullOrWhiteSpace(import.Href))
-            return null;
-
-        // CSS Cascade 5 §2: supports() condition must be evaluated before fetching.
-        // If false, the stylesheet must not be fetched.
-        if (import.Supports is not null && !EvaluatesSupports(import.Supports))
             return null;
 
         if (depth >= maxDepth)

@@ -319,7 +319,7 @@ public sealed partial class CssStyleEngine
         {
             int bareTokens = 0;
 
-            foreach (var token in SplitCssValues(layers[layerIndex]))
+            foreach (var token in SplitCssValues(layers[layerIndex], slash: true))
             {
                 var lower = token.ToLowerInvariant();
                 if (lower.Contains('(', StringComparison.Ordinal)

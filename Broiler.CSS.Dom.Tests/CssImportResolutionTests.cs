@@ -180,7 +180,7 @@ public sealed class CssImportResolutionTests
     }
 
     [Fact]
-    public void Import_With_Supports_Condition_False_Preserves_Named_Layer()
+    public void Import_With_Supports_Condition_False_Declares_No_Layer()
     {
         var loader = new MockLoader();
         var parser = new CssParser();
@@ -190,16 +190,9 @@ public sealed class CssImportResolutionTests
 
         var resolved = CssImportResolver.ResolveImports(sheet, loader);
 
+        // The layer is subject to the conditions, as in @supports (hologram: enabled) { @layer … }.
         Assert.Empty(loader.Requests);
-        // Cascade 5 §2: layer name is declared at import's position even if not fetched
-        Assert.Single(resolved.Rules);
-        var atRule = Assert.IsType<CssAtRule>(resolved.Rules[0]);
-        Assert.Equal("layer", atRule.Name);
-        Assert.Equal("future-feature", atRule.Prelude);
-        Assert.False(atRule.HasBlock);
-
-        var layerOrder = CssCascadeLayerOrder.Build(resolved.Rules);
-        Assert.True(layerOrder.GetLayerIndex("future-feature") >= 0);
+        Assert.Empty(resolved.Rules);
     }
 
     [Fact]
@@ -297,20 +290,24 @@ public sealed class CssImportResolutionTests
         Assert.IsType<CssStyleRule>(resolved.Rules[0]);
     }
 
-    // CSS Cascade 5 §2: a named layer takes its place in the layer order whether its sheet loads or not.
+    // CSS Cascade 5 §2: a named layer takes its place in the layer order whether its sheet loads or not,
+    // where the media query applies.
     [Theory]
-    [InlineData("\"\"", "", CssImportResolver.DefaultMaxDepth)]                                // no URL
-    [InlineData("\"sheet.css\"", "supports(hologram: on)", CssImportResolver.DefaultMaxDepth)] // not to be fetched
-    [InlineData("\"sheet.css\"", "", 0)]                                                      // too deep
-    [InlineData("\"page.css\"", "", CssImportResolver.DefaultMaxDepth)]                        // imports itself
-    [InlineData("\"missing.css\"", "", CssImportResolver.DefaultMaxDepth)]                     // not available
-    public void Import_Without_Its_Sheet_Declares_A_Named_Layer_And_Nothing_Else(string url, string supports, int maxDepth)
+    [InlineData("\"\"", CssImportResolver.DefaultMaxDepth)]            // no URL
+    [InlineData("\"sheet.css\"", 0)]                                   // too deep
+    [InlineData("\"page.css\"", CssImportResolver.DefaultMaxDepth)]    // imports itself
+    [InlineData("\"missing.css\"", CssImportResolver.DefaultMaxDepth)] // not available
+    public void Import_Without_Its_Sheet_Declares_A_Named_Layer_And_Nothing_Else(string url, int maxDepth)
     {
         var loader = new MockLoader()
             .Add("sheet.css", "div { color: red; }")
             .Add("page.css", "div { color: red; }");
 
-        var statement = Assert.IsType<CssAtRule>(Assert.Single(Resolve("layer(theme)")));
+        // @media screen { @layer theme; }
+        var media = Assert.IsType<CssAtRule>(Assert.Single(Resolve("layer(theme)")));
+        Assert.Equal("media", media.Name);
+        Assert.Equal("screen", media.Prelude);
+        var statement = Assert.IsType<CssAtRule>(Assert.Single(media.Rules));
         Assert.Equal("layer", statement.Name);
         Assert.Equal("theme", statement.Prelude);
         Assert.False(statement.HasBlock);
@@ -319,7 +316,7 @@ public sealed class CssImportResolutionTests
         Assert.Empty(Resolve(""));
 
         IReadOnlyList<CssRule> Resolve(string layer) => CssImportResolver.ResolveImports(
-            new CssParser().ParseStyleSheet($"@import {url} {layer} {supports} screen;"), loader, "page.css", maxDepth).Rules;
+            new CssParser().ParseStyleSheet($"@import {url} {layer} screen;"), loader, "page.css", maxDepth).Rules;
     }
 
     [Fact]

@@ -270,8 +270,8 @@ public sealed partial class CssStyleEngine
                 continue;
             }
 
-            var inlineSize = ResolveContainerLength(declared.GetValueOrDefault("width"));
-            var blockSize = hasBlockAxis ? ResolveContainerLength(declared.GetValueOrDefault("height")) : null;
+            var inlineSize = ResolveContainerLength(declared.Values.GetValueOrDefault("width"));
+            var blockSize = hasBlockAxis ? ResolveContainerLength(declared.Values.GetValueOrDefault("height")) : null;
             return new ContainerBox(ancestor, inlineSize, blockSize, hasBlockAxis);
         }
 
@@ -286,7 +286,7 @@ public sealed partial class CssStyleEngine
     /// </summary>
     [MethodImpl(MethodImplOptions.NoInlining)]
     private bool IsSizeContainer(
-        DomElement element, IReadOnlyDictionary<string, string> declared, string? name, bool needsBlockAxis,
+        DomElement element, CascadedDeclarations declared, string? name, bool needsBlockAxis,
         out bool hasBlockAxis, out DomElement source)
     {
         var type = ResolveContainerProperty(element, declared, "container-type", out source);
@@ -314,21 +314,23 @@ public sealed partial class CssStyleEngine
     /// have the same: to follow <c>inherit</c> from each of them would make a deep tree slow.
     /// </param>
     private string? ResolveContainerProperty(
-        DomElement element, IReadOnlyDictionary<string, string> declared, string property, out DomElement source)
+        DomElement element, CascadedDeclarations declared, string property, out DomElement source)
     {
         source = element;
         while (true)
         {
-            if (declared.GetValueOrDefault(property) is not { } value)
+            var value = declared.Values.GetValueOrDefault(property);
+            if (value is null)
                 return null;
 
-            if (ContainsSubstitutionFunction(value))
+            // With a var() in the shorthand it is pending, and gets its part once that is substituted.
+            var shorthand = declared.Pending?.GetValueOrDefault(property);
+            if (shorthand is not null || ContainsSubstitutionFunction(value))
             {
                 var customProperties = GetResolvedCustomProperties(source, CollectCustomPropertyRegistrations());
-                value = ResolveKnownCustomProperties(
-                    value, name => customProperties.GetValueOrDefault(name, CustomPropertyInvalidMarker));
-                if (value == CustomPropertyInvalidMarker || !IsAcceptableDeclarationValue(property, value))
-                    return null;
+                value = SubstituteDeclaration(shorthand?.Property ?? property, shorthand?.Value ?? value, customProperties);
+                if (shorthand is not null && value is not null)
+                    value = LonghandValue(ShorthandLonghands(shorthand.Property, value), property);
             }
 
             if (!IsKeyword(value, "inherit") || source.ParentElement is not { } parent)
