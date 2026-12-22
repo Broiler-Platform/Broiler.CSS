@@ -358,7 +358,10 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
     /// from the parent's <em>sparse</em> projection (a nowhere-declared inherited property stays
     /// absent) rather than the parent's full computed style. This is the "specified + sparse
     /// inheritance" view the HtmlBridge's layout/anchor consumers depend on; the default
-    /// (<c>false</c>) keeps the full-inheritance behaviour.</param>
+    /// (<c>false</c>) keeps the full-inheritance behaviour. Where <c>pointer-events</c> is absent, the
+    /// hit test of HtmlBridge looks for the inherited value by itself, so it is there only where that is
+    /// certain: not for an <c>inherit</c> or an <c>unset</c> with nothing declared further up, and not
+    /// on an SVG element that does not declare it, where an attribute can set it.</param>
     /// </remarks>
     public IReadOnlyDictionary<string, string> GetSparseComputedStyle(
         DomElement element,
@@ -913,6 +916,8 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
 
         // 5. CSS-wide keywords (initial / unset / revert; inherit preserved), and attr() length
         // substitution.
+        if (sparseInheritance)
+            ResolveInheritedPointerEvents(computed, parentProps);
         ResolveCssWideKeywordProperties(computed, parentStyle, forRenderer: false);
         ResolveLengthAttrFunctions(computed, element, _attributesReadByAttr);
 
@@ -934,11 +939,17 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
             ResolveComputedFontSize(computed, parentElement, parentProps, ancestorsInProgress);
         }
 
-        // 7. Inheritance backfill for inherited properties not otherwise set.
+        // 7. Inheritance backfill for inherited properties not otherwise set. In SVG an attribute can
+        // set pointer-events too, which the engine does not read. HtmlBridge does where the property is
+        // absent, and goes on at the parent if there is no such attribute.
         if (parentProps != null)
         {
+            var leavesPointerEvents = sparseInheritance && element.NamespaceUri == DomNamespaces.Svg;
             foreach (var property in CssInheritedProperties)
             {
+                if (leavesPointerEvents && property == PointerEvents)
+                    continue;
+
                 if (parentProps.TryGetValue(property, out var inherited) && !string.IsNullOrWhiteSpace(inherited))
                     computed.TryAdd(property, inherited);
             }
