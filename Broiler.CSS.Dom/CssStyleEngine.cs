@@ -398,7 +398,8 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
     /// where an undeclared property must be reported as absent rather than as its
     /// initial value (which <see cref="GetComputedStyle"/> would supply). A flow-relative
     /// longhand such as <c>margin-inline-start</c> is there by its own name and by that of the
-    /// physical one it stands for on this element, both with the value that wins.
+    /// physical one it stands for on this element, both with the value that wins. Where <c>all</c> wins,
+    /// a property has the keyword of that, but one that nothing else declares is absent.
     /// </summary>
     public IReadOnlyDictionary<string, string> GetCascadedDeclaredValues(
         DomElement element,
@@ -600,12 +601,13 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
 
         // 3. Shorthand expansion, for a shorthand with a vendor prefix. The cascade has set the longhands of
         // the others. It fills in every longhand that is missing, so it comes before step 4, which removes
-        // those that a keyword resets to nothing.
+        // those that a keyword resets to nothing. Then `all`, for the properties that nothing else sets.
         ExpandPhysicalShorthands(computed);
+        ExpandAll(computed, pseudoElement, parentProps, forRenderer: true);
 
         // 4. CSS-wide keywords (initial/unset/revert resolved; inherit preserved here), and attr() length
         // substitution.
-        ResolveCssWideKeywordProperties(computed, parentProps);
+        ResolveCssWideKeywordProperties(computed, parentProps, forRenderer: true);
         ResolveLengthAttrFunctions(computed, element, _attributesReadByAttr);
 
         // 5. Relative font-weight keywords need the inherited numeric weight.
@@ -616,7 +618,7 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
 
         // 6. Fold any remaining `inherit` to the parent's computed (used) value so the
         // renderer projects a concrete value. Drop it if the parent has none.
-        FoldInheritKeyword(computed, parentProps);
+        FoldInheritKeyword(computed, parentProps, forRenderer: true);
 
         // 7. Last, as what a size inherits is that of the same physical name.
         NameForRenderer(computed, GetCascadedDeclarationMap(element, pseudoElement, includeInlineStyle).Logical);
@@ -658,12 +660,16 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
 
     private static void FoldInheritKeyword(
         Dictionary<string, string> computed,
-        Lazy<IReadOnlyDictionary<string, string>?> parentProps)
+        Lazy<IReadOnlyDictionary<string, string>?> parentProps,
+        bool forRenderer)
     {
         foreach (var (key, _) in SnapshotWhere(computed, static (key, value) =>
             !IsCustomProperty(key) && IsKeyword(value, "inherit")))
         {
-            if (parentProps.Value is { } parent && parent.TryGetValue(key, out var inherited) && !string.IsNullOrWhiteSpace(inherited))
+            // The parent has not inherited what is left to the renderer. If it has the initial value, that may only be
+            // for want of another one.
+            if (parentProps.Value is { } parent && parent.TryGetValue(key, out var inherited) && !string.IsNullOrWhiteSpace(inherited) &&
+                !(forRenderer && InheritedByRenderer.GetValueOrDefault(key) == inherited))
                 computed[key] = inherited;
             else
                 computed.Remove(key);
@@ -888,10 +894,11 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
 
         // 4. Shorthand expansion, before the CSS-wide keywords for the reason in ComputeCascadedStyle.
         ExpandPhysicalShorthands(computed);
+        ExpandAll(computed, pseudoElement, parentStyle, forRenderer: false);
 
         // 5. CSS-wide keywords (initial / unset / revert; inherit preserved), and attr() length
         // substitution.
-        ResolveCssWideKeywordProperties(computed, parentStyle);
+        ResolveCssWideKeywordProperties(computed, parentStyle, forRenderer: false);
         ResolveLengthAttrFunctions(computed, element, _attributesReadByAttr);
 
         // 6. Relative font-weight keywords need the inherited numeric weight.
@@ -908,7 +915,7 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
         // bridge's own model, which folds `inherit` itself, and is left as it was.
         if (!sparseInheritance)
         {
-            FoldInheritKeyword(computed, parentStyle);
+            FoldInheritKeyword(computed, parentStyle, forRenderer: false);
             ResolveComputedFontSize(computed, parentElement, parentProps, ancestorsInProgress);
         }
 
@@ -956,7 +963,7 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
         int room = 0)
     {
         var cascade = GetCascadedDeclarationMap(element, pseudoElement, includeInlineStyle);
-        var (declared, pending, slots, _) = cascade;
+        var (declared, pending, slots, _, _) = cascade;
         var customProperties = GetResolvedCustomProperties(element, pseudoElement, cascade);
         var map = new Dictionary<string, string>(declared.Count + customProperties.Count + room, StringComparer.OrdinalIgnoreCase);
         PendingShorthand? substituted = null;
@@ -1049,6 +1056,7 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
     /// </summary>
     private string? SubstitutedValueOf(DomElement element, CascadedDeclarations cascade, string property)
     {
+        property = cascade.NameFor(property);
         if (!cascade.Values.TryGetValue(property, out var value))
             return null;
 
@@ -1147,19 +1155,30 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
     /// <param name="Slots">
     /// The slots of the values that need more than their text when their functions are substituted. One may come
     /// to a revert keyword, and what is below it counts then (<see cref="CascadeSlot.MayRevert"/>). Another is
-    /// declared by a flow-relative name, by which it is checked and is found in a shorthand. Null if there are
-    /// none.
+    /// declared by a flow-relative name, by which it is checked and is found in a shorthand, or by <c>all</c>.
+    /// Null if there are none.
     /// </param>
     /// <param name="Logical">
     /// The flow-relative longhands that are declared. The others have them by the names of the physical ones
     /// they stand for. Null if there are none.
     /// </param>
+    /// <param name="DeclaresAll">
+    /// Whether <c>all</c> is among them. The properties that have other declarations too have its value where it wins.
+    /// The rest are not there: see <see cref="NameFor"/>.
+    /// </param>
     private sealed record CascadedDeclarations(
         IReadOnlyDictionary<string, string> Values,
         IReadOnlyDictionary<string, PendingShorthand>? Pending,
         IReadOnlyDictionary<string, CascadeSlot>? Slots,
-        IReadOnlyList<LogicalName>? Logical)
+        IReadOnlyList<LogicalName>? Logical,
+        bool DeclaresAll)
     {
+        /// <summary>
+        /// The name by which <paramref name="property"/> has its value: its own, or <c>all</c> if nothing else sets it.
+        /// </summary>
+        public string NameFor(string property) =>
+            DeclaresAll && !Values.ContainsKey(property) && IsSetByAll(property) ? All : property;
+
         /// <summary>
         /// The size container that the declarations make of the element, or null if no container query has
         /// found it to be one yet.
@@ -1329,6 +1348,7 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
             AddDeclarations(winners, declarations, pseudoElement, CssRuleSource.WithoutTree(CssOrigin.Author), CssCascadeLayerOrder.UnlayeredIndex, match, ref order);
         }
 
+        SpreadAll(winners);
         var logical = FileLogicalDeclarations(element, pseudoElement, inline, winners);
         return DeclarationsOf(winners, logical);
     }
@@ -1344,17 +1364,18 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
         var map = new Dictionary<string, string>(winners.Count, StringComparer.OrdinalIgnoreCase);
         Dictionary<string, PendingShorthand>? pending = null;
         Dictionary<string, CascadeSlot>? slots = null;
+        var declaresAll = winners.ContainsKey(All);
         foreach (var (prop, head) in winners)
         {
             var current = head.RollBack();
             map[prop] = current.Value;
             if (current.Shorthand is { } shorthand)
                 (pending ??= new(StringComparer.OrdinalIgnoreCase)).Add(prop, shorthand);
-            if (current.MayRevert || (logical is not null && current.IsSubstitutedByAnotherNameThan(prop)))
+            if (current.MayRevert || ((logical is not null || declaresAll) && current.IsSubstitutedByAnotherNameThan(prop)))
                 (slots ??= new(StringComparer.OrdinalIgnoreCase)).Add(prop, current);
         }
 
-        return new CascadedDeclarations(map, pending, slots, logical);
+        return new CascadedDeclarations(map, pending, slots, logical, declaresAll);
     }
 
     /// <summary>
@@ -1898,7 +1919,7 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
 
     private sealed class CascadeSlot(string name, string value, PendingShorthand? shorthand, int rank, int layerIndex, int specificity, int proximity, int order)
     {
-        public string Name { get; set; } = name; // By which it is declared. It can be a flow-relative one of the property.
+        public string Name { get; set; } = name; // By which it is declared. It can be a flow-relative one of the property, or `all`.
         public string Value { get; set; } = value;
         public PendingShorthand? Shorthand { get; set; } = shorthand; // What the value is pending on, if it is.
         public int Rank { get; } = rank;
@@ -2155,7 +2176,8 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
 
     private static bool IsFirstLineOrLetterProperty(string propertyName) =>
         propertyName.StartsWith("--", StringComparison.Ordinal)
-        || propertyName is "color"
+        || propertyName is "all"
+        or "color"
         or "background-color"
         or "font"
         or "font-family"
