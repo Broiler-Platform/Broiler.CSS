@@ -182,12 +182,8 @@ public sealed class CssParser
                 continue;
             }
 
-            // The whole list of selectors is invalid. The matcher does not know that: it skips what it does not
-            // model, and `a), b` would be for every a and every b. In the list of an :is() or a :where() only the
-            // selector with the stray closer is invalid, which is not told apart here.
-            if (CssSyntax.HasStrayCloser(prelude))
+            if (IsDroppedForItsList(prelude, selectors, sourceOffset + ruleStart, ruleEnd - ruleStart))
             {
-                ReportStrayCloser(sourceOffset + ruleStart, ruleEnd - ruleStart);
                 position = ruleEnd;
                 continue;
             }
@@ -545,9 +541,8 @@ public sealed class CssParser
                 continue;
             }
 
-            if (CssSyntax.HasStrayCloser(rawPrelude))
+            if (IsDroppedForItsList(rawPrelude, selectors, sourceOffset + ruleStart, ruleEnd - ruleStart))
             {
-                ReportStrayCloser(sourceOffset + ruleStart, ruleEnd - ruleStart);
                 position = ruleEnd;
                 continue;
             }
@@ -1018,6 +1013,39 @@ public sealed class CssParser
         var length = rest.StartsWith("<!--") ? 4 : rest.StartsWith("-->") ? 3 : 0;
         position += length;
         return length > 0;
+    }
+
+    // Whether a style rule is dropped because its list of selectors is invalid as a whole, and reports it then.
+    // Nothing would notice later on. The matcher skips what it does not model, and `a), b` would be for every a
+    // and every b. An empty entry, such as the one behind the comma of `a, { … }`, is left out of the list, and
+    // the rule would be for every a. Only the white space of CSS is nothing: a no-break space is the name of an
+    // element, if one that no page has.
+    //
+    // In the list of an :is() or a :where() only the entry is invalid. A stray closer there is not told apart.
+    private bool IsDroppedForItsList(string prelude, CssSelectorList selectors, int start, int length)
+    {
+        if (CssSyntax.HasStrayCloser(prelude))
+        {
+            ReportStrayCloser(start, length);
+            return true;
+        }
+
+        // One selector more than commas leaves no entry to be empty. Nearly every list is like that, and need not
+        // be split again.
+        if (prelude.AsSpan().Count(',') < selectors.Selectors.Count ||
+            !CssSyntax.SplitTopLevel(CssSyntax.RemoveComments(prelude), ',')
+                .Any(static entry => entry.All(CssSyntax.IsWhitespace)))
+        {
+            return false;
+        }
+
+        AddDiagnostic(
+            "CSS1001",
+            "Rule with an empty entry in its list of selectors was ignored.",
+            CssDiagnosticSeverity.Error,
+            start,
+            length);
+        return true;
     }
 
     // For a rule that is dropped because a closer in its prelude closes nothing.

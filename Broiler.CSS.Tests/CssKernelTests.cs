@@ -871,6 +871,55 @@ public sealed class CssKernelTests
     }
 
     /// <summary>
+    /// A selector that is missing beside a comma makes the whole list invalid. It was left out, and the rule was for
+    /// what the others match: <c>a, { width: 1px }</c> was for every <c>a</c>.
+    /// </summary>
+    [Theory]
+    [InlineData("a, { width: 1px }")]
+    [InlineData(", a { width: 1px }")]
+    [InlineData("a,, b { width: 1px }")]
+    [InlineData("a,\r\n\t, b { width: 1px }")]
+    [InlineData("a, /* b */ { width: 1px }")]
+    [InlineData("a:is(b, i), { width: 1px }")]
+    [InlineData("a, { width: 1px; b { width: 1px } @media all { width: 1px } }")]
+    public void A_Rule_With_A_Selector_Missing_In_Its_List_Is_Dropped(string faulty)
+    {
+        var source = $"@media all {{ {faulty} b {{ top: 1px }} }} @keyframes k {{ {faulty} to {{ top: 1px }} }} " +
+            $"{faulty} p {{ top: 1px; {faulty} left: 1px; @media all {{ {faulty} right: 1px }} }}";
+        var sheet = new CssParser().ParseStyleSheet(source);
+
+        Assert.Equal(
+            "@media all { b { top: 1px; } } @keyframes k { to { top: 1px; } } " +
+            "p { top: 1px; left: 1px; } @media all { p { right: 1px; } }",
+            OneLine(sheet));
+        Assert.Equal(5, sheet.Diagnostics.Count);
+        Assert.All(sheet.Diagnostics, diagnostic =>
+        {
+            Assert.Equal("CSS1001", diagnostic.Code);
+            Assert.Equal(faulty, source.Substring(diagnostic.Range.Start, diagnostic.Range.Length));
+        });
+    }
+
+    /// <summary>
+    /// A comma in a string or a name separates nothing, an <c>:is()</c> or a <c>:where()</c> does without the entries
+    /// that are not valid, and white space that is none in CSS is a name.
+    /// </summary>
+    [Theory]
+    [InlineData("a, b")]
+    [InlineData("a\\,")]
+    [InlineData("[title=\",\"], a")]
+    [InlineData("a:is(b,), a:where(, b,, i)")]
+    [InlineData("a,\u00a0")]
+    [InlineData("a, \u3000, b")]
+    public void A_List_That_No_Selector_Is_Missing_In_Is_Kept(string selectors)
+    {
+        var sheet = new CssParser().ParseStyleSheet($"{selectors} {{ width: 1px }} p {{ {selectors} {{ width: 1px }} }}");
+
+        Assert.Empty(sheet.Diagnostics);
+        Assert.Equal(3, sheet.Rules.Count);
+    }
+
+    /// <summary>
     /// Old pages have <c>&lt;!--</c> and <c>--&gt;</c> around the content of a <c>&lt;style&gt;</c>, to hide it from
     /// browsers that did not know the element. Between the rules of a sheet they are passed over (CSS Syntax 3,
     /// "consume a stylesheet's contents"). They were taken for the start of a selector, and the rule was lost.
@@ -902,6 +951,7 @@ public sealed class CssKernelTests
     [Theory]
     [InlineData("{ a { width: 1px } }")]
     [InlineData("a) { width: 1px }")]
+    [InlineData("a, { width: 1px }")]
     [InlineData("a; b { width: 1px }")]
     public void A_Rule_That_Is_Dropped_Does_Not_End_The_Imports(string dropped)
     {

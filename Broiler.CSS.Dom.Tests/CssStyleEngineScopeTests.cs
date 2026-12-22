@@ -206,6 +206,8 @@ public sealed class CssStyleEngineScopeTests
     [InlineData("(.x::before)")]
     [InlineData("(.y, .x:after)")]
     [InlineData("(.x, :bogus)")]
+    [InlineData("(.x,)")]
+    [InlineData("(.x:not(.y,))")]
     [InlineData("(.x) to (.z::before)")]
     [InlineData("(.x) to (.z, :not(:bogus))")]
     public void A_Scope_With_A_Bad_Prelude_Styles_Nothing(string prelude) =>

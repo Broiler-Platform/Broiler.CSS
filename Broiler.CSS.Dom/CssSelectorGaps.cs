@@ -151,7 +151,10 @@ public sealed partial class CssSelectorMatcher
         }
     }
 
-    /// <summary>The selectors in the argument of a functional pseudo-class that takes any.</summary>
+    /// <summary>
+    /// The selectors in the argument of a functional pseudo-class that takes any, and what is in the place of one
+    /// that is missing beside a comma.
+    /// </summary>
     private static IEnumerable<string> SelectorArguments(string name, string? argument)
     {
         if (string.IsNullOrWhiteSpace(argument))
@@ -160,11 +163,11 @@ public sealed partial class CssSelectorMatcher
         switch (name)
         {
             case "is" or "where" or "not" or "has" or "-webkit-any" or "host" or "host-context":
-                return SplitList(argument);
+                return SplitList(argument, keepsBlank: true);
             case "nth-child" or "nth-last-child":
             {
                 var of = argument.IndexOf(" of ", StringComparison.OrdinalIgnoreCase);
-                return of >= 0 ? SplitList(argument[(of + 4)..]) : [];
+                return of >= 0 ? SplitList(argument[(of + 4)..], keepsBlank: true) : [];
             }
             default:
                 return [];
