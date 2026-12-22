@@ -1876,68 +1876,93 @@ public sealed class CssStyleEngineTests
         Assert.Equal("green", EngineWith(css).GetComputedStyle(link, null, "::before").GetPropertyValue("color"));
     }
 
-    // Two colons inside an argument or a string are not the selector's own pseudo-element. Any `::` made
-    // the engine pass the rule over for the element itself, and with it every rule nested in a list that
-    // names a pseudo-element, which is desugared to an :is() of that list.
-    [Theory]
-    [InlineData("a:is(::before, a) { color: green; }", null)]
-    [InlineData("a:not(:is(::before)) { color: green; }", null)]
-    [InlineData("a[title=\"::x\"] { color: green; }", null)]
-    [InlineData(".btn, .btn::before { &.x { color: green; } }", null)]
-    [InlineData(".btn:before, .btn { &.x { color: green; } }", null)]
-    [InlineData("body, body::before { a { color: green; } }", null)]
-    [InlineData("a:is(a, ::after):before { color: green; }", "::before")]
-    [InlineData("a[title=\"::x\"]:before { color: green; }", "::before")]
-    public void Two_Colons_In_An_Argument_Or_A_String_Do_Not_Hide_The_Rule(string css, string? pseudoElement)
+    // <a class="btn x" title="::x" part="label">
+    private static DomElement LinkTitledWithTwoColons()
     {
         var (document, _, body) = NewDocument();
         var link = document.CreateElement("a");
         link.ClassName = "btn x";
         link.SetAttribute("title", "::x");
+        link.SetAttribute("part", "label");
         body.AppendChild(link);
-
-        Assert.Equal("green", EngineWith(css).GetComputedStyle(link, null, pseudoElement).GetPropertyValue("color"));
+        return link;
     }
 
-    // The selector's own pseudo-element starts at its first `::`, and the rule is for that alone. A second
-    // one belongs to the first: `a::part(y)::before` is not the ::before of the link.
+    // Two colons in an argument or a value do not make a rule one for a pseudo-element. Taken for that, it
+    // was skipped for the element, and so was every rule nested in a list that names a pseudo-element: the
+    // first of these is desugared to `:is(.btn, .btn::before).x`.
+    [Theory]
+    [InlineData(".btn, .btn::before { &.x { color: green; } }")]
+    [InlineData("a:is(::before, a) { color: green; }")]
+    [InlineData("a[title=\"::x\"] { color: green; }")]
+    [InlineData("a:not([title='::y'], :is(::before)) { color: green; }")]
+    [InlineData("body:where(::after, body) > a { color: green; }")]
+    public void Two_Colons_In_An_Argument_Or_A_Value_Do_Not_Cost_The_Element_Its_Rule(string css) =>
+        Assert.Equal("green", EngineWith(css).GetComputedStyle(LinkTitledWithTwoColons()).GetPropertyValue("color"));
+
+    // Nor does the pseudo-element in the argument bring the rule to the element. It is dropped from an :is(),
+    // in either spelling, and makes any other pseudo-class invalid, modeled here or not: `:host(::before)`
+    // styled every element, and `:after` in a list matched like a pseudo-class that is always true.
+    [Theory]
+    [InlineData(".btn::before, .btn:after { &.x { color: red; } }")]
+    [InlineData("a:is(:before, ::after) { color: red; }")]
+    [InlineData("a:is(:before, b) { color: red; }")]
+    [InlineData("a:not(:first-line) { color: red; }")]
+    [InlineData(":host(::before) { color: red; }")]
+    [InlineData("a:-moz-whatever(::before) { color: red; }")]
+    [InlineData("a:nth-of-type(n::before) { color: red; }")]
+    public void A_Pseudo_Element_In_An_Argument_Does_Not_Bring_Its_Rule_To_The_Element(string css) =>
+        Assert.Equal("green", EngineWith("a { color: green; } " + css).GetComputedStyle(LinkTitledWithTwoColons()).GetPropertyValue("color"));
+
+    // The selector's own pseudo-element does, and its rule still leaves the element alone.
     [Theory]
     [InlineData("a::before")]
     [InlineData("a:before")]
-    [InlineData("a::before:hover")]
-    [InlineData("a:is(a, ::after)::before")]
     [InlineData("::selection")]
-    [InlineData("a::part(y)::before", "::before")]
-    [InlineData("a::before::marker", "::marker")]
-    [InlineData("a:is(:before, ::after)")]
-    [InlineData("a:not(:before, ::after)")]
-    [InlineData(":host(::before)")]
-    [InlineData(":is(a::before, a:after)")]
-    public void A_Rule_For_A_Pseudo_Element_Styles_Nothing_Else(string selector, string? pseudoElement = null)
+    [InlineData("a::before:hover")]
+    [InlineData("a::before:is(::after, a)")]
+    [InlineData("body::before a")]
+    [InlineData("a[title=\"::x\"]::before")]
+    [InlineData("a[title=\"::x\"]:before")]
+    [InlineData("a:is(::before, a)::marker")]
+    [InlineData("a:is(::before, a):first-line")]
+    public void A_Rule_For_A_Pseudo_Element_Does_Not_Style_The_Element(string selector)
     {
-        var (document, _, body) = NewDocument();
-        var link = document.CreateElement("a");
-        body.AppendChild(link);
+        var engine = EngineWith("a { color: green; } " + selector + " { color: red; }");
 
-        var engine = EngineWith(selector + " { color: green; }");
-
-        Assert.False(engine.GetCascadedDeclaredValues(link, pseudoElement).ContainsKey("color"));
+        Assert.Equal("green", engine.GetComputedStyle(LinkTitledWithTwoColons()).GetPropertyValue("color"));
     }
 
-    // What :is() drops has no specificity either, so the later of two otherwise equal rules wins.
+    // What a ::before query takes. The last `::` of the text used to be taken for the selector's own, which
+    // lost a one-colon `:before` behind two colons in an argument or a value. Where the selector itself
+    // names two pseudo-elements, the last still decides: `::part(label)::before` is a rule for ::before.
     [Theory]
-    [InlineData(".btn, .btn::before { &.x { color: red; } }")]
-    [InlineData(".btn, .btn:before { &.x { color: red; } }")]
-    [InlineData("a:is(.btn, #id::before) { color: red; }")]
-    public void A_Dropped_Argument_Does_Not_Make_Its_Rule_Win(string css)
+    [InlineData("a[title=\"::x\"]:before { color: green; }", true)]
+    [InlineData("a:is(::before, a):before { color: green; }", true)]
+    [InlineData(".btn, .btn::after { &:before { color: green; } }", true)]
+    [InlineData("a[title=\"::x\"]::before { color: green; }", true)]
+    [InlineData("::part(label)::before { color: green; }", true)]
+    [InlineData("a:is(::before, a) { color: green; }", false)]
+    [InlineData("a:not([title=\"::before\"]) { color: green; }", false)]
+    [InlineData("a::before:hover { color: green; }", false)]
+    [InlineData("a::marker:before { color: green; }", false)]
+    [InlineData(".btn, .btn::before { &:after { color: green; } }", false)]
+    public void Only_What_A_Selector_Ends_In_Is_Its_Pseudo_Element(string css, bool styled)
     {
-        var (document, _, body) = NewDocument();
-        var link = document.CreateElement("a");
-        link.ClassName = "btn x";
-        body.AppendChild(link);
+        var before = EngineWith("a::before { color: blue; } " + css)
+            .GetComputedStyle(LinkTitledWithTwoColons(), null, "::before");
 
-        Assert.Equal("green", EngineWith(css + " .btn.x { color: green; }").GetComputedStyle(link).GetPropertyValue("color"));
+        Assert.Equal(styled ? "green" : "blue", before.GetPropertyValue("color"));
     }
+
+    // The pseudo-element of a list does not weigh on the rules nested in it. It made the first rule of each
+    // heavier than the second, which weighs the same and comes later, and so wins in Chromium.
+    [Theory]
+    [InlineData(".btn, .btn::before { &.x { color: red; } } .btn.x { color: green; }", null)]
+    [InlineData(".btn, .btn:before { &.x { color: red; } } .btn.x { color: green; }", null)]
+    [InlineData(".btn, .btn::before { &::after { color: red; } } .btn::after { color: green; }", "::after")]
+    public void A_Pseudo_Element_In_A_List_Adds_No_Weight_To_A_Nested_Rule(string css, string? pseudoElement) =>
+        Assert.Equal("green", EngineWith(css).GetComputedStyle(LinkTitledWithTwoColons(), null, pseudoElement).GetPropertyValue("color"));
 
     // An escaped colon is part of the name it is in and starts no pseudo-element: `.x\:before` is the
     // class "x:before", and `#\:r1\::before` the id ":r1:", as React makes them, and a one-colon :before.

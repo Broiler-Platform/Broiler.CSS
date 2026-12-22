@@ -1259,23 +1259,24 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
     }
 
     /// <summary>
-    /// Where the pseudo-element of <paramref name="source"/> starts: the offset of its first <c>::</c>
-    /// outside parentheses, brackets and strings, or <c>-1</c> when there is none.
+    /// The offset of the first <c>::</c> of <paramref name="source"/> outside parentheses, brackets and
+    /// strings, or <c>-1</c> when there is none.
     /// </summary>
+    /// <param name="last">
+    /// Whether to answer the last one instead, which differs for a selector that names two pseudo-elements,
+    /// such as <c>::slotted(p)::before</c>.
+    /// </param>
     /// <remarks>
     /// One inside them belongs to an argument or a value. Cut at it, <c>a:not(::after)</c> was the unclosed
     /// <c>a:not(</c>, <c>a:not(b::after)</c> was <c>a:not(b</c>, and <c>[title="::"]</c> was half a selector.
-    /// An escaped colon is part of a name: <c>#\:r1\::before</c> is the id <c>:r1:</c> and a one-colon
-    /// <c>:before</c>, which this does not report.
     /// </remarks>
-    internal static int PseudoElementStart(string source)
+    internal static int PseudoElementStart(string source, bool last = false)
     {
-        // The cascade asks this of every rule an element might match. Most have no `::`, and in most that
-        // do nothing is opened or escaped before it.
-        var first = source.IndexOf("::", StringComparison.Ordinal);
-        if (first < 0 || source.AsSpan(0, first).IndexOfAny("([\"'\\") < 0)
-            return first;
+        // The cascade asks this for every element, and hardly any selector has one.
+        if (!source.Contains("::", StringComparison.Ordinal))
+            return -1;
 
+        var found = -1;
         var parentheses = 0;
         var brackets = 0;
         char quote = '\0';
@@ -1296,9 +1297,12 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
             else if (character == ']') brackets--;
             else if (character == ':' && parentheses <= 0 && brackets <= 0 &&
                      index + 1 < source.Length && source[index + 1] == ':')
-                return index;
+            {
+                found = index;
+                if (!last) break;
+            }
         }
-        return -1;
+        return found;
     }
     
     private static string NormalizeImpliedDescendantStar(string selector)

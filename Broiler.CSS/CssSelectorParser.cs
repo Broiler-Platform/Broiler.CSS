@@ -16,73 +16,41 @@ public static class CssSelectorParser
     }
 
     public static CssSpecificity CalculateSpecificity(string? selector) =>
-        CalculateMaximumSpecificity(CssSyntax.SplitTopLevel(selector ?? string.Empty, ','));
+        CalculateListSpecificity(selector, isForgiving: false, out _);
 
-    /// <summary>
-    /// The specificity of <c>:is()</c>: that of its most specific argument, leaving out one with a
-    /// pseudo-element in it. The list is forgiving, and what is not valid in it is dropped and has no
-    /// specificity (Selectors 4). A rule nested in <c>.btn, .btn::before</c> is an <c>:is()</c> of that list.
-    /// </summary>
-    private static CssSpecificity CalculateForgivingSpecificity(string? argument) =>
-        CalculateMaximumSpecificity(CssSyntax.SplitTopLevel(argument ?? string.Empty, ',')
-            .Where(static selector => !NamesPseudoElement(selector)));
-
-    /// <summary>
-    /// Whether <paramref name="selector"/> names a pseudo-element, in either spelling. One in the argument
-    /// of a pseudo-class makes the selector as invalid as one of its own, except in a list that is
-    /// forgiving itself.
-    /// </summary>
-    private static bool NamesPseudoElement(string selector)
-    {
-        for (var index = 0; index < selector.Length;)
-        {
-            if (selector[index] != ':')
-            {
-                // Step into an argument; pass over a string, a bracketed group and an escape.
-                index = selector[index] == '(' ? index + 1 : SkipCompoundUnit(selector, index);
-                continue;
-            }
-
-            var nameStart = index + 1;
-            if (nameStart < selector.Length && selector[nameStart] == ':')
-                return true;
-
-            index = ConsumeName(selector, nameStart);
-            var name = selector[nameStart..index].ToLowerInvariant();
-            if (IsOneColonPseudoElement(name))
-                return true;
-            if (name is "is" or "where" or "-webkit-any" && index < selector.Length && selector[index] == '(')
-                index = SkipCompoundUnit(selector, index);
-        }
-
-        return false;
-    }
-
-    /// <summary>Whether <paramref name="name"/>, in lower case, is a pseudo-element that may be written with one colon.</summary>
-    private static bool IsOneColonPseudoElement(string name) =>
-        name is "before" or "after" or "first-line" or "first-letter";
-
-    private static CssSpecificity CalculateMaximumSpecificity(IEnumerable<string> selectors)
+    /// <summary>The specificity of the most specific selector in <paramref name="list"/>.</summary>
+    /// <param name="isForgiving">
+    /// Whether the list is that of an <c>:is()</c>, which drops the selectors that are not valid in it. One
+    /// that names a pseudo-element is not (Selectors 4 §4.2) and has no weight there: <c>:is(p, #a::before)</c>
+    /// weighs what <c>p</c> does, and so does the <c>&amp;</c> of a rule nested in <c>p, #a::before</c>.
+    /// </param>
+    /// <param name="namesPseudoElement">Whether a selector that is not dropped names one.</param>
+    private static CssSpecificity CalculateListSpecificity(string? list, bool isForgiving, out bool namesPseudoElement)
     {
         var maximum = default(CssSpecificity);
-        foreach (var candidate in selectors)
+        namesPseudoElement = false;
+        foreach (var candidate in CssSyntax.SplitTopLevel(list ?? string.Empty, ','))
         {
-            var specificity = CalculateComplexSpecificity(candidate);
+            var specificity = CalculateComplexSpecificity(candidate, out var candidateNamesOne);
+            if (isForgiving && candidateNamesOne)
+                continue;
+            namesPseudoElement |= candidateNamesOne;
             if (specificity.CompareTo(maximum) > 0)
                 maximum = specificity;
         }
         return maximum;
     }
 
-    private static CssSpecificity CalculateComplexSpecificity(string selector)
+    private static CssSpecificity CalculateComplexSpecificity(string selector, out bool namesPseudoElement)
     {
         var total = default(CssSpecificity);
+        namesPseudoElement = false;
         foreach (var compound in SplitCompounds(selector))
-            total += CalculateCompoundSpecificity(compound);
+            total += CalculateCompoundSpecificity(compound, ref namesPseudoElement);
         return total;
     }
 
-    private static CssSpecificity CalculateCompoundSpecificity(string compound)
+    private static CssSpecificity CalculateCompoundSpecificity(string compound, ref bool namesPseudoElement)
     {
         var ids = 0;
         var classes = 0;
@@ -135,19 +103,25 @@ public static class CssSelectorParser
                         index = close < 0 ? compound.Length : close + 1;
                     }
 
-                    if (pseudoElement || IsOneColonPseudoElement(name))
+                    if (pseudoElement || name is "before" or "after" or "first-line" or "first-letter")
                     {
                         types++;
+                        namesPseudoElement = true;
                     }
                     else
                     {
+                        var ofArgument = CalculateListSpecificity(
+                            name is "nth-child" or "nth-last-child" ? ExtractNthOfSelector(argument) : argument,
+                            isForgiving: name is "is" or "where" or "-webkit-any",
+                            out var argumentNamesOne);
+                        // No pseudo-class takes a pseudo-element. `p:not(::before)` is as invalid in the
+                        // list of an :is() as `p::before` is, and is dropped with it.
+                        namesPseudoElement |= argumentNamesOne;
                         var pseudoSpecificity = name switch
                         {
                             "where" => default,
-                            "is" => CalculateForgivingSpecificity(argument),
-                            "not" or "has" => CalculateSpecificity(argument),
-                            "nth-child" or "nth-last-child" =>
-                                new CssSpecificity(0, 1, 0) + CalculateSpecificity(ExtractNthOfSelector(argument)),
+                            "is" or "not" or "has" => ofArgument,
+                            "nth-child" or "nth-last-child" => new CssSpecificity(0, 1, 0) + ofArgument,
                             _ => new CssSpecificity(0, 1, 0),
                         };
                         ids += pseudoSpecificity.Ids;

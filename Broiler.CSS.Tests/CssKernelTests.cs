@@ -88,23 +88,24 @@ public sealed class CssKernelTests
     }
 
     /// <summary>
-    /// A selector with a pseudo-element in it is not valid in the forgiving list <c>:is()</c> takes, and
-    /// what is not valid there has no specificity (Selectors 4). Two colons in a string are no
-    /// pseudo-element.
+    /// <c>:is()</c> drops a selector that names a pseudo-element, in either spelling, and what it drops has
+    /// no weight. Two colons in a value and an escaped colon in a name do not name one, and one that follows
+    /// the <c>:is()</c> weighs what a type selector does.
     /// </summary>
     [Theory]
-    [InlineData(":is(.btn, .btn::before).x", 0, 2, 0)]
-    [InlineData(":is(a, #id::before)", 0, 0, 1)]
-    [InlineData(":is(a, b:is(#id::before))", 0, 0, 1)]
-    [InlineData(":is(.btn, .btn:before).x", 0, 2, 0)]
-    [InlineData(":is(a, #id:First-Line)", 0, 0, 1)]
-    [InlineData(":is(a, #id:not(::before))", 0, 0, 1)]
-    [InlineData(":is(a, #id:not(:is(::before)))", 1, 0, 0)]
-    [InlineData(":is(a, .before:hover)", 0, 2, 0)]
-    [InlineData(":is(::before)", 0, 0, 0)]
-    [InlineData(":is(a, [title='::x'])", 0, 1, 0)]
-    [InlineData(":is(.btn)::before", 0, 1, 1)]
-    public void Selector_Specificity_Leaves_Out_What_Is_Drops(
+    [InlineData(":is(.card, #featured::before)", 0, 1, 0)]
+    [InlineData(":is(.card, #featured:after)", 0, 1, 0)]
+    [InlineData(":is(.card, #featured::before:hover)", 0, 1, 0)]
+    [InlineData(":is(:is(p, #featured::before), p)", 0, 0, 1)]
+    [InlineData(":is(p, #featured:not(::before))", 0, 0, 1)]
+    [InlineData(":is(p, #featured:nth-child(1 of :before))", 0, 0, 1)]
+    [InlineData(":is(p, #featured:host(::before))", 0, 0, 1)]
+    [InlineData(":is(p, #featured:not(:is(::before)))", 1, 0, 0)]
+    [InlineData("p:not(:is(#featured::before))", 0, 0, 1)]
+    [InlineData(":is(p, [title='::x'])", 0, 1, 0)]
+    [InlineData(@":is(p, .x\:before)", 0, 1, 0)]
+    [InlineData(":is(.card, #featured)::before", 1, 0, 1)]
+    public void A_Selector_That_Is_Drops_Has_No_Specificity(
         string selector,
         int ids,
         int classes,
