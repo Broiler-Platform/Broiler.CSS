@@ -417,12 +417,14 @@ public sealed class CssParser
     // treated as relative and gets the parent prepended with a descendant combinator (so
     // `.child` under `.parent` becomes `.parent .child`, and `> .child` becomes
     // `.parent > .child`). A multi-selector parent is wrapped in `:is(...)` so it acts as one
-    // unit and keeps its combined specificity.
+    // unit and keeps its combined specificity. So is a parent that names a pseudo-element, which `&`
+    // cannot stand for (§"nest-selector"): `:is(.btn::before)` matches nothing, while `.dark .btn::before`
+    // would style the box from a `.dark &` nested in the rule for it.
     private static string DesugarNestedSelector(string nestedSelectorList, string parentSelector)
     {
         var parent = CssSyntax.TrimPreservingEscapes(parentSelector);
         var parentIsList = CountTopLevel(parent, ',') > 0;
-        var parentRef = parentIsList ? $":is({parent})" : parent;
+        var parentRef = parentIsList || CssSelectorParser.NamesPseudoElement(parent) ? $":is({parent})" : parent;
 
         var builder = new System.Text.StringBuilder();
         var first = true;
