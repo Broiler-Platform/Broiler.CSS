@@ -116,9 +116,16 @@ public sealed class CssStyleEngineCalculationTests
     [InlineData("font", "16px \"\\\"calc(1 + 1)\", serif")]
     [InlineData("background-image", "url(\"rgb(calc(1 + 1)\")")]
     [InlineData("opacity", "calc(1 / 0)")]
-    [InlineData("opacity", "calc(1 / 2")]
     public void Everything_Else_Stays_As_It_Is_Written(string property, string value) =>
         Assert.Equal(value, ValueOf(property, $"{property}: {value}"));
+
+    /// <summary>
+    /// A function that is not closed goes on to the end of the sheet. The brace of the rule is in it then,
+    /// and Chromium drops the declaration.
+    /// </summary>
+    [Fact]
+    public void So_Does_A_Function_That_Is_Not_Closed() =>
+        Assert.Equal("calc(1 / 2 }", ValueOf("opacity", "opacity: calc(1 / 2"));
 
     [Fact]
     public void A_Font_Shorthand_Takes_Calculated_Numbers_Apart()
