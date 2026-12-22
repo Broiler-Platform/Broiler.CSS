@@ -158,8 +158,8 @@ public sealed partial class CssStyleEngine
 
         for (var ancestor = start; ancestor is not null; ancestor = ancestor.ParentElement)
         {
-            var declared = GetCascadedDeclarationMap(ancestor, null, includeInlineStyle: true).Values;
-            if (ContainerNameMatches(declared.GetValueOrDefault("container-name"), name))
+            var cascade = GetCascadedDeclarationMap(ancestor, null, includeInlineStyle: true);
+            if (ContainerNameMatches(SubstitutedValueOf(ancestor, cascade, "container-name"), name))
                 return ancestor;
         }
 
@@ -286,22 +286,21 @@ public sealed partial class CssStyleEngine
         for (var ancestor = start; ancestor is not null; ancestor = ancestor.ParentElement)
         {
             var cascade = GetCascadedDeclarationMap(ancestor, null, includeInlineStyle: true);
-            var declared = cascade.Values;
-            var type = (declared.GetValueOrDefault("container-type") ?? "normal").Trim().ToLowerInvariant();
+            var type = (SubstitutedValueOf(ancestor, cascade, "container-type") ?? "normal").Trim().ToLowerInvariant();
             var hasBlockAxis = type == "size";
             if (!hasBlockAxis && type != "inline-size")
                 continue;
 
-            if (name is not null && !ContainerNameMatches(declared.GetValueOrDefault("container-name"), name))
+            if (name is not null && !ContainerNameMatches(SubstitutedValueOf(ancestor, cascade, "container-name"), name))
                 continue;
 
             var container = cascade.Container ??= new ContainerBox(
                 ancestor,
-                ResolveContainerLength(declared.GetValueOrDefault("width")),
-                ResolveContainerLength(declared.GetValueOrDefault("height")),
+                ResolveContainerLength(SubstitutedValueOf(ancestor, cascade, "width")),
+                ResolveContainerLength(SubstitutedValueOf(ancestor, cascade, "height")),
                 hasBlockAxis)
             {
-                InlineAxis = DeclaredInlineAxis(ancestor, declared),
+                InlineAxis = DeclaredInlineAxis(ancestor, cascade),
             };
             if (!LacksAxis(container, needed))
                 return container;
@@ -390,7 +389,7 @@ public sealed partial class CssStyleEngine
             if (inSheets || InlineStyleOf(current)?.Contains("writing-mode", StringComparison.OrdinalIgnoreCase) == true)
             {
                 var cascade = GetCascadedDeclarationMap(current, null, includeInlineStyle: true);
-                if (DeclaredInlineAxis(current, cascade.Values) is not ContainerAxes.None and var declared)
+                if (DeclaredInlineAxis(current, cascade) is not ContainerAxes.None and var declared)
                     axis = declared;
             }
 
@@ -410,17 +409,9 @@ public sealed partial class CssStyleEngine
     /// <see cref="ContainerAxes.None"/> if it takes that of its parent: where it declares none, a keyword
     /// such as <c>unset</c>, or what is no writing mode, which a browser drops.
     /// </summary>
-    private ContainerAxes DeclaredInlineAxis(DomElement element, IReadOnlyDictionary<string, string> declared)
+    private ContainerAxes DeclaredInlineAxis(DomElement element, CascadedDeclarations cascade)
     {
-        if (!declared.TryGetValue("writing-mode", out var value))
-            return ContainerAxes.None;
-
-        if (ContainsSubstitutionFunction(value))
-        {
-            var customProperties = GetResolvedCustomProperties(element, CollectCustomPropertyRegistrations());
-            value = ResolveKnownCustomProperties(value, name => customProperties.GetValueOrDefault(name));
-        }
-
+        var value = SubstitutedValueOf(element, cascade, "writing-mode");
         if (CssWritingMode.IsVertical(value))
             return ContainerAxes.Height;
 

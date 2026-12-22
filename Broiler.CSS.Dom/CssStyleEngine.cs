@@ -931,17 +931,43 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
 
         void Add(string name, string value) =>
             map.Add(name, value == CustomPropertyInvalidMarker ? string.Empty : value);
+    }
 
-        static string? ValueOf(Longhand[] longhands, string name)
-        {
-            foreach (var longhand in longhands)
-            {
-                if (name.Equals(longhand.Name, StringComparison.OrdinalIgnoreCase))
-                    return longhand.Value;
-            }
-
+    /// <summary>
+    /// The value of <paramref name="property"/> in <paramref name="cascade"/>, which is the one of
+    /// <paramref name="element"/>, with its functions substituted. Null if it has none or is invalid then. This
+    /// is for a search that asks elements for a property or two, and does not need their styles.
+    /// </summary>
+    private string? SubstitutedValueOf(DomElement element, CascadedDeclarations cascade, string property)
+    {
+        if (!cascade.Values.TryGetValue(property, out var value))
             return null;
+
+        PendingShorthand? shorthand = null;
+        cascade.Pending?.TryGetValue(property, out shorthand);
+        if (shorthand is null && !ContainsSubstitutionFunction(value))
+            return value;
+
+        // A longhand with a function of its own is like a shorthand that sets nothing but itself.
+        shorthand ??= new PendingShorthand(property, value);
+        var customProperties = GetResolvedCustomProperties(element, CollectCustomPropertyRegistrations());
+        if (SubstituteShorthand(shorthand, customProperties) is not { } substituted)
+            return null;
+
+        return property == shorthand.Property
+            ? substituted
+            : ValueOf(ShorthandLonghands(shorthand.Property, substituted), property);
+    }
+
+    private static string? ValueOf(Longhand[] longhands, string name)
+    {
+        foreach (var longhand in longhands)
+        {
+            if (name.Equals(longhand.Name, StringComparison.OrdinalIgnoreCase))
+                return longhand.Value;
         }
+
+        return null;
     }
 
     /// <summary>
