@@ -356,9 +356,12 @@ public sealed class CssParser
         if (trimmed.Length == 0)
             return;
 
-        // A stray closer is valid in no value, and the declaration it is in is dropped.
+        // A stray closer is valid in no value, and the declaration it is in is dropped. What is left open at the end
+        // of a sheet takes in the braces of the rules around it. An ordinary property keeps its text with them, but a
+        // custom one is invalid (CSS Variables 1 §2). A style attribute has no rules around it.
         var colon = FindTopLevelColon(trimmed);
-        if (colon <= 0 || CssSyntax.HasStrayCloser(raw))
+        var exceptLastBraces = _names is not null && CustomPropertyHyphensEnd(trimmed, 0) < 0;
+        if (colon <= 0 || CssSyntax.HasStrayCloser(raw, exceptLastBraces))
         {
             AddDiagnostic(
                 "CSS2001",

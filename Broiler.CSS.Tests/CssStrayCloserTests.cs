@@ -70,7 +70,7 @@ public sealed class CssStrayCloserTests
     }
 
     // An open function takes in the brace of its rule and the rules after it. If there is only that brace, the
-    // value stays as it is written, see CssStyleEngineCalculationTests.
+    // value stays as it is written, see CssStyleEngineCalculationTests, unless it is that of a custom property.
     [Theory]
     [InlineData("a { top: 1px; width: calc(1px } p { left: 1px }", "a { top: 1px; }")]
     [InlineData("a { top: 1px; width: calc(1px } p { left: 1px } }", "a { top: 1px; }")]
