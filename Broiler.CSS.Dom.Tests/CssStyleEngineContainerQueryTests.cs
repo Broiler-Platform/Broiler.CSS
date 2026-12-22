@@ -463,6 +463,9 @@ public sealed class CssStyleEngineContainerQueryTests
     [InlineData("(min-width:50px and max-width:150px)", null)]
     [InlineData("(not height)", null)]
     [InlineData("(not)", null)]
+    // There is no list in parentheses.
+    [InlineData("((min-width: 500px), (min-width: 50px))", null)]
+    [InlineData("((min-width: 500px), (min-width: 900px))", null)]
     // A style query compares a custom property, set or not, with a value.
     [InlineData("style(--flag: on)", true)]
     [InlineData("style(--flag: off)", false)]
@@ -514,6 +517,7 @@ public sealed class CssStyleEngineContainerQueryTests
     [InlineData("(min-width: 50px) or")]
     [InlineData("and (min-width: 50px)")]
     [InlineData("(min-width: 50px) and and (max-width: 150px)")]
+    [InlineData("(min-width: 50px) and (max-width: 150px) and")]
     // Two queries without an operator.
     [InlineData("(min-width: 50px) (max-width: 150px)")]
     [InlineData("(min-width: 500px) foo (max-width: 150px)")]
@@ -576,7 +580,133 @@ public sealed class CssStyleEngineContainerQueryTests
     [InlineData("main and (min-width: 50px)", false)]
     [InlineData("main (min-width: 50px) and", false)]
     public void Condition_After_A_Container_Name_Follows_The_Grammar(string prelude, bool applies) =>
-        Assert.Equal(applies, Applies(prelude, "container-type: inline-size; container-name: main; width: 100px;"));
+        Assert.Equal(applies, Applies(prelude, NamedContainer));
+
+    // ──────── a list of conditions, and a condition that is only a name ────────
+    // One true condition is enough. The outcomes are Chromium's, here and below.
+
+    [Theory]
+    [InlineData("(min-width: 500px), (min-width: 50px)", true)]
+    [InlineData("(min-width: 50px), (min-width: 500px)", true)]
+    [InlineData("(min-width: 500px), (min-width: 900px)", false)]
+    [InlineData("(min-width: 500px) or (min-width: 50px), (min-width: 900px)", true)]
+    [InlineData("(min-width: 50px) and (min-width: 500px) , not (min-width: 50px) , style(--flag: on)", true)]
+    // A name is for the condition it is in front of.
+    [InlineData("other (min-width: 50px), main (min-width: 50px)", true)]
+    [InlineData("main (min-width: 500px), (min-width: 50px)", true)]
+    [InlineData("other (min-width: 50px), (min-width: 500px)", false)]
+    // Without a query, it is enough that there is a container with the name.
+    [InlineData("main", true)]
+    [InlineData("other", false)]
+    [InlineData("main, other", true)]
+    [InlineData("other, main", true)]
+    [InlineData("other, another", false)]
+    [InlineData("main, (min-width: 500px)", true)]
+    public void List_Applies_If_One_Of_Its_Conditions_Is_True(string prelude, bool applies) =>
+        Assert.Equal(applies, Applies(prelude, NamedContainer));
+
+    // What is unknown leaves the rule to the other conditions of the list.
+    [Theory]
+    [InlineData("(foo: 1)")]
+    [InlineData("not (foo: 1)")]
+    [InlineData("()")]
+    [InlineData("scroll-state(stuck: top)")]
+    [InlineData("main foo(bar)")]
+    [InlineData("foo (bar)")]
+    [InlineData("foo")]
+    [InlineData("--foo")]
+    // A condition outside the grammar is only unknown if it is in parentheses, and so is a list.
+    [InlineData("((min-width: 50px) and)")]
+    [InlineData("((min-width: 500px), (min-width: 50px))")]
+    // Not every comma separates two conditions.
+    [InlineData("(foo: \"),\")")]
+    [InlineData("foo\\,bar")]
+    public void Unknown_Condition_Leaves_A_List_To_The_Others(string condition)
+    {
+        Assert.False(Applies(condition, NamedContainer));
+        Assert.False(Applies($"{condition}, (min-width: 500px)", NamedContainer));
+        Assert.True(Applies($"{condition}, (min-width: 50px)", NamedContainer));
+        Assert.True(Applies($"(min-width: 50px), {condition}", NamedContainer));
+    }
+
+    // For one condition outside the grammar CSS drops the rule, whatever the others say.
+    [Theory]
+    [InlineData("")]
+    [InlineData("(min-width: 500px) and")]
+    [InlineData("and (min-width: 50px)")]
+    [InlineData("not")]
+    [InlineData("not width")]
+    [InlineData("not not (min-width: 500px)")]
+    [InlineData("(min-width: 50px) (max-width: 150px)")]
+    [InlineData("(min-width: 50px) or (min-width: 500px) and (max-width: 150px)")]
+    [InlineData("(min-width: 50px) or width")]
+    // Only a query comes behind a name.
+    [InlineData("foo bar")]
+    [InlineData("main main (min-width: 50px)")]
+    [InlineData("main and (min-width: 50px)")]
+    [InlineData("main (min-width: 50px) (max-width: 150px)")]
+    [InlineData("main (min-width: 50px) and")] // Chromium takes this one for `main`
+    // Not every word is a name.
+    [InlineData("none")]
+    [InlineData("None (min-width: 50px)")]
+    [InlineData("inherit")]
+    [InlineData("default (min-width: 50px)")]
+    [InlineData("5main")]
+    [InlineData("\"main\"")]
+    [InlineData("main: (min-width: 50px)")]
+    public void Condition_Outside_The_Grammar_Drops_The_Whole_List(string condition)
+    {
+        Assert.False(Applies(condition, NamedContainer));
+        Assert.False(Applies($"{condition}, (min-width: 50px)", NamedContainer));
+        Assert.False(Applies($"(min-width: 50px), {condition}", NamedContainer));
+        Assert.False(Applies($"(min-width: 50px), {condition}, main", NamedContainer));
+    }
+
+    // The outer container is `card`, 800px wide. The inner one, which a condition without a name asks, is
+    // 100px wide.
+    [Theory]
+    [InlineData("card (min-width: 500px), (min-width: 500px)", true)]
+    [InlineData("(min-width: 500px), card (min-width: 500px)", true)]
+    [InlineData("card (max-width: 150px), (max-width: 150px)", true)]
+    [InlineData("card (max-width: 150px), (min-width: 500px)", false)]
+    [InlineData("card, (min-width: 500px)", true)]
+    public void Each_Condition_Of_A_List_Has_Its_Own_Container(string prelude, bool applies) =>
+        Assert.Equal(applies, AppliesInNestedContainers(
+            prelude,
+            "container-type: inline-size; container-name: card; width: 800px;",
+            "container-type: inline-size; width: 100px;"));
+
+    // A name alone asks nothing of the container, which needs no container-type for it.
+    [Theory]
+    [InlineData("main", "container-name: main;", true)]
+    [InlineData("main", "container-name: side main;", true)]
+    [InlineData("main", "container-type: size; container-name: main;", true)]
+    [InlineData("main", "container-name: mainly;", false)]
+    [InlineData("main", "container-type: inline-size; width: 100px;", false)]
+    // Neither is the name of a container: `none` says that it has none, and `inherit` whose it has.
+    [InlineData("none", "container-name: none;", false)]
+    [InlineData("inherit", "container-name: inherit;", false)]
+    public void Name_Alone_Finds_Any_Element_With_The_Name(string prelude, string container, bool applies) =>
+        Assert.Equal(applies, Applies(prelude, container));
+
+    // An element is a container for its pseudo-elements, and not for itself.
+    [Fact]
+    public void Name_Alone_Finds_The_Element_Itself_For_A_Pseudo_Element()
+    {
+        var document = new DomDocument();
+        var html = document.CreateElement("html");
+        var target = document.CreateElement("div");
+        target.SetAttribute("style", "container-name: main;");
+        document.AppendChild(html);
+        html.AppendChild(target);
+
+        var engine = new CssStyleEngine();
+        engine.AddStyleSheet(new CssParser().ParseStyleSheet(
+            "@container main { div, div::before { color: rgb(1, 2, 3); } }"));
+
+        Assert.False(engine.GetCascadedDeclaredValues(target, null).ContainsKey("color"));
+        Assert.Equal("rgb(1, 2, 3)", engine.GetCascadedDeclaredValues(target, "::before").GetValueOrDefault("color"));
+    }
 
     // Nesting past the engine's limit is a condition it gives up on.
     [Theory]
@@ -627,12 +757,29 @@ public sealed class CssStyleEngineContainerQueryTests
     [InlineData("container-name: card;", "card not (min-height: 500px)", false)]
     [InlineData("container-name: card;", "card not (min-width: 500px)", true)]
     public void Height_Is_Missing_Only_If_No_Container_Further_Out_Has_One(
-        string outerStyle, string query, bool applies)
-    {
-        Assert.Equal(applies, Applies(query, [
+        string outerStyle, string query, bool applies) =>
+        Assert.Equal(applies, AppliesInNestedContainers(
+            query,
             outerStyle + "width: 800px; height: 300px;",
-            "container-type: inline-size; container-name: card; width: 100px;"]));
+            "container-type: inline-size; container-name: card; width: 100px;"));
+
+    // Whether a rule under the query applies to an element in the containers, the outermost first.
+    private static bool AppliesInNestedContainers(string prelude, params string[] containers)
+    {
+        var (engine, target) = BuildStyleScoped(
+            $"div {{ color: rgb(9, 9, 9); }} @container {prelude} {{ div {{ color: rgb(1, 2, 3); }} }}",
+            containers);
+        return ColorOf(engine, target) == "rgb(1, 2, 3)";
     }
+
+    private static void AssertAnswerInNestedContainers(string query, bool? answer, params string[] containers)
+    {
+        Assert.Equal(answer == true, AppliesInNestedContainers(query, containers));
+        Assert.Equal(answer == false, AppliesInNestedContainers($"not {query}", containers));
+    }
+
+    private const string SizeContainer = "container-type: size; width: 800px; height: 300px;";
+    private const string WidthContainer = "container-type: inline-size; width: 100px;";
 
     // One container is asked for every size in a query: the nearest that has all the axes it needs. With
     // a height in the query that is the outer one, 800px by 300px, and without one the inner one, which
@@ -661,9 +808,17 @@ public sealed class CssStyleEngineContainerQueryTests
     [InlineData("((max-width: 200px) or scroll-state(stuck: top))", true)]
     [InlineData("((max-width: 200px) or ((min-height: 200px) and))", true)]
     public void Every_Size_In_A_Query_Is_Asked_Of_One_Container(string query, bool? answer) =>
-        AssertAnswer(query, answer, [
-            "container-type: size; width: 800px; height: 300px;",
-            "container-type: inline-size; width: 100px;"]);
+        AssertAnswerInNestedContainers(query, answer, SizeContainer, WidthContainer);
+
+    // A list is several queries: each condition in it has a container of its own, with the axes it needs
+    // itself.
+    [Theory]
+    [InlineData("(min-width: 500px), (min-height: 500px)", false)]
+    [InlineData("(max-width: 200px), (min-height: 500px)", true)]
+    [InlineData("(min-height: 500px), (max-width: 200px)", true)]
+    [InlineData("(min-width: 500px), (min-height: 200px)", true)]
+    public void A_Height_In_A_List_Moves_Only_Its_Own_Condition(string prelude, bool applies) =>
+        Assert.Equal(applies, AppliesInNestedContainers(prelude, SizeContainer, WidthContainer));
 
     // Of several that have the axes and the name, it is the nearest.
     [Theory]
@@ -674,14 +829,13 @@ public sealed class CssStyleEngineContainerQueryTests
     [InlineData("a not (min-height: 500px)", false)]
     [InlineData("a (min-width: 850px) and (min-height: 500px)", true)]
     [InlineData("a (min-width: 850px)", false)]
-    public void The_Nearest_Container_With_The_Name_And_The_Axes_Is_Asked(string query, bool applies)
-    {
-        Assert.Equal(applies, Applies(query, [
+    public void The_Nearest_Container_With_The_Name_And_The_Axes_Is_Asked(string query, bool applies) =>
+        Assert.Equal(applies, AppliesInNestedContainers(
+            query,
             "container-type: size; container-name: a; width: 900px; height: 700px;",
             "container-type: size; container-name: b; width: 800px; height: 300px;",
             "container-type: inline-size; container-name: a b; width: 400px;",
-            "container-type: inline-size; container-name: a; width: 100px;"]));
-    }
+            "container-type: inline-size; container-name: a; width: 100px;"));
 
     // A style query is asked of the nearest element, also where the sizes next to it are not, and its
     // property is no size feature, whatever its name. Chromium asks one container for all of them.
@@ -692,9 +846,8 @@ public sealed class CssStyleEngineContainerQueryTests
     [InlineData("(style(--flag: inner) and (max-width: 200px))", true)]
     [InlineData("(style(--height: 1px) or (max-width: 200px))", true)]
     public void A_Style_Query_Keeps_Its_Container_Next_To_A_Height(string query, bool answer) =>
-        AssertAnswer(query, answer, [
-            "container-type: size; width: 800px; height: 300px; --flag: outer;",
-            "container-type: inline-size; width: 100px; --flag: inner;"]);
+        AssertAnswerInNestedContainers(
+            query, answer, SizeContainer + "--flag: outer;", WidthContainer + "--flag: inner;");
 
     // Only a query for a height goes past an inline-size container to find its own. Going up to the root
     // for every query made a deep tree with many container rules slower to style.
@@ -707,10 +860,7 @@ public sealed class CssStyleEngineContainerQueryTests
     {
         var (engine, target) = BuildStyleScoped(
             $"@container {query} {{ #target {{ color: rgb(1, 2, 3); }} }}",
-            "color: red;",
-            "container-type: size; width: 800px; height: 300px;",
-            "color: red;",
-            "container-type: inline-size; width: 100px;");
+            "color: red;", SizeContainer, "color: red;", WidthContainer);
         target.SetAttribute("id", "target");
 
         // The search reads the inline style of each element on its way, once.
@@ -867,27 +1017,21 @@ public sealed class CssStyleEngineContainerQueryTests
 
     private const string FlaggedContainer = "container-type: inline-size; width: 100px; --flag: on;";
 
-    private static void AssertAnswer(
-        string query, bool? answer, string container = FlaggedContainer, CssEnvironment? viewport = null) =>
-        AssertAnswer(query, answer, [container], viewport);
+    private const string NamedContainer = FlaggedContainer + "container-name: main;";
 
-    // In several containers, one in the other and the outermost first.
     private static void AssertAnswer(
-        string query, bool? answer, string[] containers, CssEnvironment? viewport = null)
+        string query, bool? answer, string container = FlaggedContainer, CssEnvironment? viewport = null)
     {
-        Assert.Equal(answer == true, Applies(query, containers, viewport));
-        Assert.Equal(answer == false, Applies($"not {query}", containers, viewport));
+        Assert.Equal(answer == true, Applies(query, container, viewport));
+        Assert.Equal(answer == false, Applies($"not {query}", container, viewport));
     }
 
     private static bool Applies(
-        string prelude, string container = FlaggedContainer, CssEnvironment? viewport = null) =>
-        Applies(prelude, [container], viewport);
-
-    private static bool Applies(string prelude, string[] containers, CssEnvironment? viewport = null)
+        string prelude, string container = FlaggedContainer, CssEnvironment? viewport = null)
     {
         var (engine, target) = BuildStyleScoped(
             $"div {{ color: rgb(9, 9, 9); }} @container {prelude} {{ div {{ color: rgb(1, 2, 3); }} }}",
-            containers);
+            container);
         engine.UpdateEnvironment(viewport ?? CssEnvironment.Headless);
         return ColorOf(engine, target) == "rgb(1, 2, 3)";
     }

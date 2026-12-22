@@ -30,11 +30,11 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
     /// <para>
     /// <see cref="Matches"/> is deliberately lenient: a pseudo-class the specs define but this
     /// matcher does not implement (<c>:read-only</c>, <c>:indeterminate</c>, <c>:host</c>, …) and
-    /// a vendor-prefixed one other than Mozilla's match every element, and a <c>::</c> pseudo-element
-    /// is stripped so its rule reaches the originating element. For the cascade that is the right trade — an
-    /// over-applied declaration beats a dropped one — but it makes a <c>true</c> from those paths
-    /// a guess rather than a fact. That distinction is invisible in a <see cref="bool"/>, which is
-    /// what this method adds.
+    /// a vendor-prefixed one other than Mozilla's and Microsoft's match every element, and a
+    /// <c>::</c> pseudo-element is stripped so its rule reaches the originating element. For the
+    /// cascade that is the right trade — an over-applied declaration beats a dropped one — but it
+    /// makes a <c>true</c> from those paths a guess rather than a fact. That distinction is
+    /// invisible in a <see cref="bool"/>, which is what this method adds.
     /// </para>
     /// <para>
     /// Only leniency that actually decided the outcome counts. A selector is evaluated from the
@@ -314,10 +314,11 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
 
     /// <summary>
     /// Whether <paramref name="pseudo"/> makes the selector it is in invalid, so that nothing matches it. An
-    /// unknown name does, or one of Mozilla's, also in the argument of another: <c>:not(:bogus)</c> is as
-    /// invalid as <c>:bogus</c>. No pseudo-class takes a pseudo-element, modeled here or not. <c>:not()</c>,
-    /// <c>:has()</c> and the <c>of S</c> of <c>:nth-child()</c> take a list that has to be valid as a whole
-    /// (Selectors 4 §4.3, §4.5), and <c>:not()</c> and <c>:has()</c> need a selector in it.
+    /// unknown name does, or one of Mozilla's or Microsoft's, also in the argument of another:
+    /// <c>:not(:bogus)</c> is as invalid as <c>:bogus</c>. No pseudo-class takes a pseudo-element, modeled
+    /// here or not. <c>:not()</c>, <c>:has()</c> and the <c>of S</c> of <c>:nth-child()</c> take a list that
+    /// has to be valid as a whole (Selectors 4 §4.3, §4.5), and <c>:not()</c> and <c>:has()</c> need a
+    /// selector in it.
     /// </summary>
     /// <remarks>
     /// <c>:is()</c> and <c>:where()</c> never do: their list is forgiving, so
@@ -618,16 +619,19 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
 
     /// <summary>Whether the pseudo-class <paramref name="name"/> (lower-case), if the matcher does not model it, is guessed to match.</summary>
     private static bool IsGuessed(string name) =>
-        name.StartsWith('-') ? !IsMozillaPseudoClass(name) : RecognizedPseudoClasses.Contains(name);
+        name.StartsWith('-') ? !IsForeignPseudoClass(name) : RecognizedPseudoClasses.Contains(name);
 
     /// <summary>
-    /// Whether the pseudo-class <paramref name="name"/> is one of Mozilla's own. Chromium, which the
-    /// matcher follows, knows none of them, so a selector with one is invalid. They used to be guessed to
-    /// match like any other prefixed name, and Tailwind CSS has <c>:-moz-focusring { outline: auto }</c>:
-    /// every element on such a page had an outline.
+    /// Whether the pseudo-class <paramref name="name"/> is one of Mozilla's or Microsoft's own. Chromium,
+    /// which the matcher follows, knows none of them, so a selector with one is invalid. They used to be
+    /// guessed to match like any other prefixed name. Tailwind CSS has
+    /// <c>:-moz-focusring { outline: auto }</c>, and every element on such a page had an outline. Bootstrap
+    /// colors placeholders with <c>.form-control:-ms-input-placeholder</c>, and that was the color of the
+    /// text in every field.
     /// </summary>
-    private static bool IsMozillaPseudoClass(string name) =>
-        name.StartsWith("-moz-", StringComparison.OrdinalIgnoreCase);
+    private static bool IsForeignPseudoClass(string name) =>
+        name.StartsWith("-moz-", StringComparison.OrdinalIgnoreCase) ||
+        name.StartsWith("-ms-", StringComparison.OrdinalIgnoreCase);
 
     private bool MatchesAny(DomElement element, string selectorList, DomElement? scope)
     {
@@ -1493,8 +1497,8 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
     // are stripped upstream). Names the matcher already models explicitly are
     // included too so the set doubles as the full "is this a real selector"
     // vocabulary, with NeverMatchedPseudoClasses. A pseudo-class outside both (and not
-    // vendor-prefixed, or prefixed by Mozilla) is an invalid selector and its rule must be
-    // ignored rather than matched.
+    // vendor-prefixed, or prefixed by Mozilla or Microsoft) is an invalid selector and its
+    // rule must be ignored rather than matched.
     private static readonly HashSet<string> RecognizedPseudoClasses = new(StringComparer.Ordinal)
     {
         // Structural

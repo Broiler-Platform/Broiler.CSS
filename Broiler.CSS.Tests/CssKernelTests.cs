@@ -372,6 +372,146 @@ public sealed class CssKernelTests
         Assert.Equal("blue", styleRule.Declarations.GetPropertyValue("color"));
     }
 
+    // The rules as the serializer writes them, on one line.
+    private static string OneLine(CssStyleSheet sheet) =>
+        string.Join(' ', CssSerializer.Serialize(sheet).Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
+
+    /// <summary>
+    /// Declarations directly in a conditional group nested in a style rule are a rule of their own there, with
+    /// that style rule's selector (CSS Nesting 1, "nested declarations rule"). They were taken for the start of
+    /// a rule without a block and dropped, 6,684 times in the style sheets of daisyUI.
+    /// </summary>
+    [Theory]
+    [InlineData("@media (forced-colors:active)")]
+    [InlineData("@supports (color: red)")]
+    [InlineData("@container (min-width: 1px)")]
+    [InlineData("@layer base")]
+    [InlineData("@starting-style")]
+    public void Declarations_In_A_Nested_Group_Make_A_Rule(string group)
+    {
+        var sheet = new CssParser().ParseStyleSheet($".btn{{margin:0;{group}{{color:graytext;border-color:graytext}}}}");
+
+        Assert.Empty(sheet.Diagnostics);
+        Assert.Equal(
+            $".btn {{ margin: 0; }} {group} {{ .btn {{ color: graytext; border-color: graytext; }} }}",
+            OneLine(sheet));
+    }
+
+    /// <summary>
+    /// The rule has the parent's selector as it is, and not what <c>&amp;</c> would make of it. There is one for
+    /// each run of declarations, in its place among the nested rules. The parent's own declarations go in front
+    /// of all nested rules, except for those that come after a group, which has to lose to them.
+    /// </summary>
+    [Theory]
+    [InlineData(".btn { &.x { @media all { color: red } } }", ".btn { } .btn.x { } @media all { .btn.x { color: red; } }")]
+    [InlineData(
+        ".btn::before { @media all { color: red; & { color: blue } } }",
+        ".btn::before { } @media all { .btn::before { color: red; } :is(.btn::before) { color: blue; } }")]
+    [InlineData("#a, .b { @media all { color: red } }", "#a, .b { } @media all { #a, .b { color: red; } }")]
+    [InlineData(
+        ".btn { @media all { color: blue; @supports (color: red) { color: red } margin: 0 } }",
+        ".btn { } @media all { .btn { color: blue; } @supports (color: red) { .btn { color: red; } } .btn { margin: 0; } }")]
+    [InlineData(
+        ".btn { @media all { color: red; margin: 0; & { color: blue } color: green; .y { width: 1px } height: 1px } }",
+        ".btn { } @media all { .btn { color: red; margin: 0; } .btn { color: blue; } .btn { color: green; } .btn .y { width: 1px; } .btn { height: 1px; } }")]
+    [InlineData(
+        ".btn { color: blue; @media all { color: red } color: green; .y { width: 1px } height: 1px }",
+        ".btn { color: blue; } @media all { .btn { color: red; } } .btn { color: green; } .btn .y { width: 1px; } .btn { height: 1px; }")]
+    [InlineData(
+        ".btn { & { @media all { color: red } } color: green }",
+        ".btn { } .btn { } @media all { .btn { color: red; } } .btn { color: green; }")]
+    [InlineData(
+        ".btn { @media all { & { color: red } } color: green }",
+        ".btn { } @media all { .btn { color: red; } } .btn { color: green; }")]
+    [InlineData(
+        ".btn { @media all { .y { color: red }; ; .z { color: blue } } }",
+        ".btn { } @media all { .btn .y { color: red; } .btn .z { color: blue; } }")]
+    // As they were before
+    [InlineData(".btn { @media all { & { color: red } } }", ".btn { } @media all { .btn { color: red; } }")]
+    [InlineData("@media all { .btn { color: red } }", "@media all { .btn { color: red; } }")]
+    [InlineData(".btn { .y { color: blue } color: red }", ".btn { color: red; } .btn .y { color: blue; }")]
+    [InlineData(".btn { @layer base; color: red }", ".btn { color: red; } @layer base;")]
+    public void Nested_Declarations_Keep_Selector_And_Place(string css, string expected)
+    {
+        var sheet = new CssParser().ParseStyleSheet(css);
+
+        Assert.Empty(sheet.Diagnostics);
+        Assert.Equal(expected, OneLine(sheet));
+        Assert.Equal(expected, OneLine(new CssParser().ParseStyleSheet(CssSerializer.Serialize(sheet))));
+    }
+
+    /// <summary>
+    /// A list of rules holds no declarations, be it a sheet, a group at its top level or <c>@keyframes</c>. There
+    /// a <c>;</c> is part of the selector of the next rule, which is dropped for it (CSS Syntax 3 §5.4.2).
+    /// </summary>
+    [Theory]
+    [InlineData(".a { width: 1px }; .b { width: 2px } .c { width: 3px }", ".a { width: 1px; } .c { width: 3px; }")]
+    [InlineData("color: red; .b { width: 2px } .c { width: 3px }", ".c { width: 3px; }")]
+    [InlineData("@media all { color: red; .b { width: 2px } .c { width: 3px } }", "@media all { .c { width: 3px; } }")]
+    [InlineData("@media all { .b { width: 2px } color: red } .c { width: 3px }", "@media all { .b { width: 2px; } } .c { width: 3px; }")]
+    [InlineData("@keyframes k { color: red; from { width: 2px } to { width: 3px } }", "@keyframes k { to { width: 3px; } }")]
+    [InlineData(".a { @keyframes k { color: red } }", ".a { } @keyframes k { color: red }")]
+    public void A_Declaration_In_A_List_Of_Rules_Is_Dropped_With_The_Rule_After_It(string css, string expected)
+    {
+        var sheet = new CssParser().ParseStyleSheet(css);
+
+        Assert.Equal("CSS1001", Assert.Single(sheet.Diagnostics).Code);
+        Assert.Equal(expected, OneLine(sheet));
+    }
+
+    /// <summary>
+    /// What is in an <c>@scope</c> is about its scoping root and not about the style rule around it. That is what
+    /// <c>&amp;</c> and declarations stand for there, with no specificity (CSS Cascade 6 §"scope-effects" and
+    /// §"scoped-declarations"), and what the other selectors are relative to without saying so.
+    /// </summary>
+    [Fact]
+    public void A_Nested_Scope_Is_About_Its_Scoping_Root()
+    {
+        var sheet = new CssParser().ParseStyleSheet("""
+            .btn {
+                @scope (.x) {
+                    color: red;
+                    & > .y { width: 1px }
+                    .y { width: 2px }
+                    :scope { width: 3px }
+                    @media all { color: blue }
+                }
+            }
+            """);
+
+        Assert.Empty(sheet.Diagnostics);
+        Assert.Equal(
+            ".btn { } @scope (.x) { :where(:scope) { color: red; } :where(:scope) > .y { width: 1px; } " +
+            ".y { width: 2px; } :scope { width: 3px; } @media all { :where(:scope) { color: blue; } } }",
+            OneLine(sheet));
+        var declarations = Assert.IsType<CssStyleRule>(Assert.IsType<CssAtRule>(sheet.Rules[1]).Rules[0]);
+        Assert.Equal(default, Assert.Single(declarations.Selectors.Selectors).Specificity);
+    }
+
+    // The same selector on a style rule is an ordinary parent.
+    [Fact]
+    public void A_Rule_Nested_In_One_For_The_Scoping_Root_Is_Relative_To_It()
+    {
+        var sheet = new CssParser().ParseStyleSheet(":where(:scope) { @media all { .y { color: red } } }");
+
+        Assert.Equal(":where(:scope) { } @media all { :where(:scope) .y { color: red; } }", OneLine(sheet));
+    }
+
+    [Fact]
+    public void Nested_Declarations_And_What_Is_Wrong_With_Them_Have_Their_Source_Range()
+    {
+        const string css = ".a { width: 1px } .btn { @media all { & { width: 2px } color: red; nonsense; margin: 0 } }";
+        var sheet = new CssParser().ParseStyleSheet(css);
+
+        string Source(CssSourceRange range) => css.Substring(range.Start, range.Length);
+        var rule = Assert.IsType<CssStyleRule>(Assert.IsType<CssAtRule>(sheet.Rules[^1]).Rules[^1]);
+        Assert.Equal(["color", "margin"], rule.Declarations.Declarations.Select(static declaration => declaration.Name));
+        Assert.Equal("color: red; nonsense; margin: 0", Source(rule.Range));
+        var diagnostic = Assert.Single(sheet.Diagnostics);
+        Assert.Equal("CSS2001", diagnostic.Code);
+        Assert.Equal("nonsense", Source(diagnostic.Range));
+    }
+
     /// <summary>
     /// An escaped ampersand is part of a class name, as in Tailwind's <c>.\[\&amp;\>p\]\:mt-0</c>, and an
     /// escaped quote opens no string. The first was replaced by the parent, and the second hid the
@@ -405,6 +545,30 @@ public sealed class CssKernelTests
     [InlineData("p:is(::before, .y)", "&.x", "p:is(::before, .y).x")]
     [InlineData("p[title=\"::before\"]", "&.x", "p[title=\"::before\"].x")]
     public void Nested_Selector_Takes_Over_No_Pseudo_Element_Of_Its_Parent(string parent, string nested, string expected)
+    {
+        var sheet = new CssParser().ParseStyleSheet(parent + " { " + nested + " { color: red; } }");
+
+        var rule = Assert.IsType<CssStyleRule>(sheet.Rules[^1]);
+        Assert.Equal(expected, Assert.Single(rule.Selectors.Selectors).Text);
+    }
+
+    /// <summary>
+    /// <c>&amp;</c> is <c>:is()</c> around the parent's selector (CSS Nesting 1). The text of the selector alone
+    /// takes its place only where that means the same: at the start, or for a parent that is one compound. A name
+    /// right behind the <c>&amp;</c> is invalid, as only Sass makes a class name of <c>&amp;-primary</c>.
+    /// </summary>
+    [Theory]
+    [InlineData(".nav .item", "&:hover", ".nav .item:hover")]
+    [InlineData(".nav .item", "& + &", ".nav .item + :is(.nav .item)")]
+    [InlineData(".nav .item", ".dark &", ".dark :is(.nav .item)")]
+    [InlineData(".nav .item", ":has(&)", ":has(:is(.nav .item))")]
+    [InlineData("li:nth-child(2n + 1)", ".dark &", ".dark li:nth-child(2n + 1)")]
+    [InlineData("li", ".x&", ".x:is(li)")]
+    [InlineData("li", @".a\31 &", @".a\31 :is(li)")]
+    [InlineData(".item", ".x&", ".x.item")]
+    [InlineData(".item", "+ &", ".item + .item")]
+    [InlineData(".item", "&-primary", ":is()")]
+    public void Nested_Selector_Reads_The_Nesting_Selector_As_Is_Around_The_Parent(string parent, string nested, string expected)
     {
         var sheet = new CssParser().ParseStyleSheet(parent + " { " + nested + " { color: red; } }");
 

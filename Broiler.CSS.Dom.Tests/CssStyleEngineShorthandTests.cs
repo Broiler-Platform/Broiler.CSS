@@ -38,6 +38,17 @@ public sealed class CssStyleEngineShorthandTests
     [InlineData("border-left: 2px", "border-left-width: 2px; border-left-style: none; border-left-color: rgb(0, 0, 0)")]
     [InlineData("border-left: red", "border-left-width: 0px; border-left-style: none; border-left-color: red")]
     [InlineData("border-left: ", "border-left-width: 0px; border-left-style: none; border-left-color: rgb(0, 0, 0)")]
+    // A line height can be a number, also a calculated one.
+    [InlineData("font: 16px/calc(1.25 / .5) serif",
+        "font-style: normal; font-variant: normal; font-weight: normal; font-size: 16px; line-height: calc(1.25 / .5); font-family: serif")]
+    // A viewport unit makes a length, and so do percentages that are calculated. The first was a colour.
+    [InlineData("border-left: 1vw solid red", "border-left-width: 1vw; border-left-style: solid; border-left-color: red")]
+    [InlineData("outline: 1dvh solid red", "outline-width: 1dvh; outline-style: solid; outline-color: red")]
+    [InlineData("font: 5vw/calc(100% + 2px) serif",
+        "font-style: normal; font-variant: normal; font-weight: normal; font-size: 5vw; line-height: calc(100% + 2px); font-family: serif")]
+    [InlineData("background: red no-repeat calc(100% - 10px) 5px / 10vw",
+        "background-color: red; background-image: none; background-repeat: no-repeat; background-attachment: scroll; " +
+        "background-position: calc(100% - 10px) 5px; background-size: 10vw; background-origin: padding-box; background-clip: border-box")]
     // Outline leaves out what the value does.
     [InlineData("outline: solid", "outline-style: solid")]
     [InlineData("outline: red 1px auto", "outline-width: 1px; outline-style: auto; outline-color: red")]
