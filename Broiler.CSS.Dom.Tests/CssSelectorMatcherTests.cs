@@ -989,6 +989,34 @@ public sealed class CssSelectorMatcherTests
         Assert.False(matcher.Matches(link, $":not({selector})"));
     }
 
+    // An SVG <a> is a link through an href in the XLink namespace, whatever its prefix. On an HTML element
+    // `xlink:href` is an attribute like any other, which the parser puts in no namespace. It was looked up by that
+    // name on every element, so an HTML <a> with nothing else was a link. The answers are Chromium's.
+    [Theory]
+    [InlineData(DomNamespaces.Svg, "a", DomNamespaces.XLink, "xlink:href", true)]
+    [InlineData(DomNamespaces.Svg, "a", DomNamespaces.XLink, "l:href", true)]
+    [InlineData(DomNamespaces.Svg, "a", null, "xlink:href", false)]
+    [InlineData(DomNamespaces.Svg, "area", DomNamespaces.XLink, "xlink:href", false)]
+    [InlineData(DomNamespaces.Html, "a", null, "xlink:href", false)]
+    [InlineData(DomNamespaces.Html, "a", DomNamespaces.XLink, "xlink:href", false)]
+    [InlineData(DomNamespaces.Html, "area", null, "xlink:href", false)]
+    public void An_Xlink_Href_Makes_A_Link_Of_An_Svg_A_Alone(
+        string elementNamespace, string name, string? attributeNamespace, string attribute, bool isLink)
+    {
+        var element = new DomDocument().CreateElementNS(elementNamespace, name);
+        if (attributeNamespace is null)
+            element.SetAttribute(attribute, "#");
+        else
+            element.SetAttributeNS(attributeNamespace, attribute, "#");
+        var matcher = new CssSelectorMatcher(new ElementStateProvider { States = { [element] = CssElementState.Visited } });
+
+        var matching = new[] { ":link", ":any-link", ":-webkit-any-link" }.Where(selector => matcher.Matches(element, selector));
+        Assert.Equal(isLink ? ":link :any-link :-webkit-any-link" : "", string.Join(' ', matching));
+
+        using (CssVisitedLinkMatching.Enter())
+            Assert.Equal(isLink, matcher.Matches(element, ":visited"));
+    }
+
     /// <summary>
     /// :disabled is HTML's "actually disabled", as Chromium matches it (measured): a disabled fieldset
     /// disables the controls and fieldsets in it except in its first legend, and a disabled optgroup its

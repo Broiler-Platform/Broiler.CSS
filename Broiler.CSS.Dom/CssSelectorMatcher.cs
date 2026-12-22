@@ -1704,9 +1704,16 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
         return false;
     }
 
-    /// <summary>An <c>a</c> or <c>area</c> that is a hyperlink, through <c>href</c> or SVG's <c>xlink:href</c>.</summary>
+    /// <summary>
+    /// Whether <paramref name="element"/> is a hyperlink: an <c>a</c> or <c>area</c> with an <c>href</c>, or an
+    /// SVG <c>a</c> with one in the XLink namespace, where the HTML parser puts the <c>xlink:href</c> of an SVG
+    /// element. On an HTML element that is an attribute like any other, and makes no link.
+    /// </summary>
     internal static bool IsLink(DomElement element) =>
-        IsNamed(element, "a", "area") && (element.HasAttribute("href") || element.HasAttribute("xlink:href"));
+        IsNamed(element, "a", "area") &&
+        (element.HasAttribute("href") ||
+         (element is { LocalName: "a", NamespaceUri: DomNamespaces.Svg } &&
+          element.GetAttributeNS(DomNamespaces.XLink, "href") is not null));
 
     /// <summary>
     /// Whether <paramref name="element"/> is in <paramref name="state"/>: as the state provider reports it,
