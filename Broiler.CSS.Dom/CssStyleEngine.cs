@@ -157,8 +157,8 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
     /// <remarks>
     /// For a page without shadow trees, and for a sheet of the user agent or the user, which applies in every
     /// tree. A sheet of a page that has some needs <see cref="AddStyleSheet(CssStyleSheet, DomNode)"/>: without
-    /// its tree its rules apply to every element they match, its <c>:host</c> to any element at all, and its
-    /// <c>::slotted()</c> to none.
+    /// its tree its rules apply to every element they match, its <c>:host</c> to any element inside a shadow
+    /// tree and not to the host, and its <c>::slotted()</c> to none.
     /// </remarks>
     public void AddStyleSheet(CssStyleSheet sheet, CssOrigin origin = CssOrigin.Author)
     {

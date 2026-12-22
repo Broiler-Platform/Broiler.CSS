@@ -29,7 +29,7 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
     /// <remarks>
     /// <para>
     /// <see cref="Matches"/> is deliberately lenient: a pseudo-class the specs define but this
-    /// matcher does not implement (<c>:read-only</c>, <c>:indeterminate</c>, <c>:host</c>, …) and
+    /// matcher does not implement (<c>:defined</c>, and <c>:host</c> inside a shadow tree) and
     /// a vendor-prefixed one other than Mozilla's and Microsoft's match every element, and a
     /// <c>::</c> pseudo-element is stripped so its rule reaches the originating element. For the
     /// cascade that is the right trade — an over-applied declaration beats a dropped one — but it
@@ -735,8 +735,13 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
                 "-webkit-any" => argument is not null && MatchesAny(element, argument, context),
                 "matches" or "any" or "-moz-any" => false,
                 "has" => argument is not null && MatchesHas(element, argument, context),
-                // For the host itself MatchesHost answers. Without the tree it stays the guess below.
-                "host" or "host-context" when context.Tree is not null => false,
+                // For the host itself MatchesHost answers, in a sheet that came with its shadow tree. One that
+                // came without may be that of a component, so for what is in a shadow tree this stays a guess.
+                // On anything else it matches nothing, as in the sheet of a page. It used to match every
+                // element there, and with Pico CSS, which has `:where(:root), :where(:host) { background-color:
+                // … }`, each had the background of the page, and the variables of the root over its own.
+                "host" or "host-context" =>
+                    context.Tree is null && element.GetRootNode() is DomShadowRoot && MatchesUnmodeledPseudo(name),
                 "lang" => argument is not null && MatchesLanguage(element, argument),
                 "dir" => argument is not null && MatchesDirectionality(element, argument),
                 "open" => IsNamed(element, "details", "dialog") && element.HasAttribute("open"),
@@ -830,9 +835,8 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
                 // used to fall through to the lenient default and match every element, so Bootstrap's
                 // `.form-control:-webkit-autofill ~ label` shrank the label of every empty field.
                 "autofill" or "-webkit-autofill" => false,
-                // A recognized-but-unmodeled pseudo-class (:defined, and :host in a sheet that came
-                // without its shadow tree) stays lenient — matching as it did before — so this is a
-                // strict narrowing.
+                // A recognized-but-unmodeled pseudo-class (:defined) stays lenient — matching as it did
+                // before — so this is a strict narrowing.
                 // A genuinely UNKNOWN pseudo-class (e.g. :unknownpseudo) is an
                 // invalid selector: per the Selectors spec the whole rule must be
                 // ignored, so it must NOT match. Treating unknowns as match-all
