@@ -296,7 +296,7 @@ public sealed partial class CssStyleEngine
     /// <param name="slot">The slot in the cascade that has the value, if it may come to a revert keyword.</param>
     private sealed class PendingCustomProperty(string name, string value, CascadeSlot? slot)
     {
-        private List<CustomPropertyReference> _references = ReferencesIn(value);
+        private CustomPropertyReference[] _references = ReferencesIn(value);
         private int _read;
 
         public string Name => name;
@@ -304,7 +304,7 @@ public sealed partial class CssStyleEngine
         public string Value => value;
 
         /// <summary>The reference that it has got to, or null when it has been through all that count.</summary>
-        public CustomPropertyReference? Reference => _read < _references.Count ? _references[_read] : null;
+        public CustomPropertyReference? Reference => _read < _references.Length ? _references[_read] : null;
 
         /// <summary>Its number in the order in which the properties are begun, or 0 before it is.</summary>
         public int Number { get; set; }
