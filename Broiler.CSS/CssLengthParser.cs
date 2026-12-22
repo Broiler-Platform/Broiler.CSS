@@ -226,6 +226,20 @@ public static class CssLengthParser
     public static bool IsValidLength(string value) =>
         CssCalculation<AnyLength>.TryEvaluate(value, default, out var result) && IsLength(value, result);
 
+    /// <summary>
+    /// Whether a declaration can have <paramref name="value"/> where CSS asks for a
+    /// <c>&lt;length-percentage&gt;</c>: a number with a unit, a 0 without one, or a math function that comes
+    /// out as a length.
+    /// </summary>
+    /// <remarks>
+    /// This is what browsers take, and <see cref="IsValidLength"/> what
+    /// <see cref="ParseLength(string, double, double, bool)"/> makes something of. That is also
+    /// <c>100% - 10px</c>, <c>calc(100%-10px)</c> and <c>10 px</c>, which browsers drop. And it is not
+    /// <c>10cqw</c>, <c>round(up, 50%, 10px)</c> or <c>calc(100vw / 1px * 1em)</c>, which are valid. A function
+    /// that only some properties can have counts for all of them, as <c>anchor-size()</c> does.
+    /// </remarks>
+    public static bool IsLengthPercentage(string value) => CssCalculationTypeChecker.IsLengthPercentage(value);
+
     public static double ParseNumber(string number, double hundredPercent)
     {
         if (string.IsNullOrEmpty(number))

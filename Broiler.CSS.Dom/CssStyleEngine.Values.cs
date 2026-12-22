@@ -215,28 +215,79 @@ public sealed partial class CssStyleEngine
 
     private static string ResolveVarFunction(string inner, Func<string, string?> valueOf, int depth)
     {
-        string propertyName = inner.Trim();
-        string fallback = string.Empty;
-        bool hasFallback = false;
-
-        int commaIndex = FindTopLevelChar(inner, ',');
-        if (commaIndex >= 0)
-        {
-            propertyName = inner[..commaIndex].Trim();
-            fallback = inner[(commaIndex + 1)..].Trim();
-            hasFallback = true;
-        }
-
+        var (propertyName, fallback) = SplitFallback(inner);
         if (!propertyName.StartsWith("--", StringComparison.Ordinal))
             return $"var({inner})";
 
         // The fallback stands in for a property that is missing or guaranteed-invalid, and not for
         // one that is merely empty.
         var propertyValue = valueOf(propertyName);
-        if (hasFallback && propertyValue is null or CustomPropertyInvalidMarker)
+        if (fallback is not null && propertyValue is null or CustomPropertyInvalidMarker)
             return ResolveKnownCustomProperties(fallback, valueOf, depth);
 
         return propertyValue ?? $"var({inner})";
+    }
+
+    /// <summary>
+    /// The name in the arguments of a <c>var()</c> or an <c>env()</c>, and the fallback behind it, which is
+    /// null if there is none. It can be empty.
+    /// </summary>
+    private static (string Name, string? Fallback) SplitFallback(string inner)
+    {
+        int commaIndex = FindTopLevelChar(inner, ',');
+        return commaIndex < 0
+            ? (inner.Trim(), null)
+            : (inner[..commaIndex].Trim(), inner[(commaIndex + 1)..].Trim());
+    }
+
+    /// <summary>
+    /// A <c>var()</c> for the property <paramref name="Name"/>, and in <paramref name="Next"/> the index of the
+    /// first one behind it that is not in its fallback.
+    /// </summary>
+    private readonly record struct CustomPropertyReference(string Name, int Next);
+
+    /// <summary>
+    /// Every <c>var()</c> in <paramref name="value"/>, in the order in which
+    /// <see cref="ResolveKnownCustomProperties"/> comes upon them. Those in a fallback follow the one that it
+    /// belongs to, whether it is used or not.
+    /// </summary>
+    private static List<CustomPropertyReference> ReferencesIn(string value)
+    {
+        var references = new List<CustomPropertyReference>();
+        Collect(value, depth: 0);
+        return references;
+
+        void Collect(string value, int depth)
+        {
+            if (depth > MaxFallbackNesting)
+                return;
+
+            int position = 0;
+            while (position < value.Length)
+            {
+                int fnIndex = FindNextSubstitutionFunction(value, position, out bool isEnv);
+                if (fnIndex < 0)
+                    return;
+
+                int openParenIndex = fnIndex + 3;
+                int closeParenIndex = CssSyntax.FindMatching(value, openParenIndex, '(', ')');
+                if (closeParenIndex < 0)
+                    closeParenIndex = value.Length;
+
+                position = closeParenIndex + 1;
+                var (name, fallback) = SplitFallback(value[(openParenIndex + 1)..closeParenIndex]);
+                if (isEnv ? TryGetUaEnvironmentValue(name, out _) : !name.StartsWith("--", StringComparison.Ordinal))
+                    continue;
+
+                int index = references.Count;
+                if (!isEnv)
+                    references.Add(default);
+                if (fallback is not null)
+                    Collect(fallback, depth + 1);
+                if (!isEnv)
+                    references[index] = new CustomPropertyReference(name, references.Count);
+            }
+        }
     }
 
     // ---- env() resolution --------------------------------------------------
@@ -286,36 +337,23 @@ public sealed partial class CssStyleEngine
     // earlier cascaded declaration.
     private static string ResolveEnvFunction(string inner, Func<string, string?> valueOf, int depth)
     {
-        string nameSpec = inner.Trim();
-        string fallback = string.Empty;
-        bool hasFallback = false;
-
-        int commaIndex = FindTopLevelChar(inner, ',');
-        if (commaIndex >= 0)
-        {
-            nameSpec = inner[..commaIndex].Trim();
-            fallback = inner[(commaIndex + 1)..].Trim();
-            hasFallback = true;
-        }
-
-        // A dimensional env() name may carry integer indices
-        // (e.g. env(viewport-segment-width 0 0)); the leading identifier names it.
-        string name = nameSpec;
-        int firstWhitespace = nameSpec.IndexOfAny([' ', '\t', '\n', '\r', '\f']);
-        if (firstWhitespace >= 0)
-            name = nameSpec[..firstWhitespace];
-
+        var (name, fallback) = SplitFallback(inner);
         if (TryGetUaEnvironmentValue(name, out var uaValue))
             return uaValue;
 
-        if (hasFallback)
-            return ResolveKnownCustomProperties(fallback, valueOf, depth);
-
-        return CustomPropertyInvalidMarker;
+        return fallback is null
+            ? CustomPropertyInvalidMarker
+            : ResolveKnownCustomProperties(fallback, valueOf, depth);
     }
 
     private static bool TryGetUaEnvironmentValue(string name, out string value)
     {
+        // A dimensional env() name may carry integer indices
+        // (e.g. env(viewport-segment-width 0 0)); the leading identifier names it.
+        int firstWhitespace = name.IndexOfAny([' ', '\t', '\n', '\r', '\f']);
+        if (firstWhitespace >= 0)
+            name = name[..firstWhitespace];
+
         switch (name.ToLowerInvariant())
         {
             case "safe-area-inset-top":

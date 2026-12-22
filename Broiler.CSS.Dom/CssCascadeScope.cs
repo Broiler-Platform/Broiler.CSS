@@ -59,30 +59,47 @@ internal sealed class CssCascadeScope
     /// </remarks>
     internal static CssCascadeScope? Create(CssAtRule rule, CssCascadeScope? outer, DomNode? tree)
     {
-        if (!CssomRuleMetadata.TryParseScopePrelude(rule.Prelude, out var prelude) ||
-            (prelude.Start is null && tree is not DomShadowRoot))
+        if (!TryReadPrelude(rule.Prelude, isNested: outer is not null, out var start, out var end) ||
+            (start is null && tree is not DomShadowRoot))
         {
             return null;
         }
 
-        var start = prelude.Start is null ? [":host"] : SplitList(prelude.Start);
-        var end = prelude.End is null ? [] : SplitList(prelude.End);
-
-        // One selector that is not valid is enough, as neither is a forgiving list. Outside of another @scope
-        // there is nothing for a <scope-start> to be relative to.
-        if (!Array.TrueForAll([.. start, .. end], static selector => CssSelectorMatcher.IsValidArgument(selector, depth: 0)) ||
-            (outer is null && Array.Exists(start, static selector => selector[0] is '>' or '+' or '~')))
-        {
-            return null;
-        }
-
-        var isRelative = outer is not null && prelude.Start is not null;
+        var isRelative = outer is not null && start is not null;
+        start ??= [":host"];
         return new CssCascadeScope(
             outer,
             tree,
             Array.ConvertAll(start, selector => new CssSelectorMatcher.ParsedSelector(isRelative ? SpellOutRoot(selector) : selector)),
             Array.ConvertAll(end, static selector => new CssSelectorMatcher.ParsedSelector(SpellOutRoot(selector))),
             Array.ConvertAll(start, CssSelectorParser.GetKey));
+    }
+
+    /// <summary>
+    /// Whether <paramref name="prelude"/> is valid for an <c>@scope</c>, one that <paramref name="isNested"/> in
+    /// another or not. The rule can be valid and still have no root that the engine knows of, for which see
+    /// <see cref="Create"/>.
+    /// </summary>
+    internal static bool IsValidPrelude(string prelude, bool isNested) =>
+        TryReadPrelude(prelude, isNested, out _, out _);
+
+    // The selectors of the <scope-start>, or null if there is none, and those of the <scope-end>.
+    private static bool TryReadPrelude(string prelude, bool isNested, out string[]? start, out string[] end)
+    {
+        start = null;
+        end = [];
+        if (!CssomRuleMetadata.TryParseScopePrelude(prelude, out var scope))
+            return false;
+
+        if (scope.Start is not null)
+            start = SplitList(scope.Start);
+        if (scope.End is not null)
+            end = SplitList(scope.End);
+
+        // One selector that is not valid is enough, as neither is a forgiving list. Outside of another @scope
+        // there is nothing for a <scope-start> to be relative to.
+        return Array.TrueForAll([.. start ?? [], .. end], static selector => CssSelectorMatcher.IsValidArgument(selector, depth: 0)) &&
+            (isNested || start is null || !Array.Exists(start, static selector => selector[0] is '>' or '+' or '~'));
 
         static string[] SplitList(string list) =>
             [.. CssSyntax.SplitTopLevel(list, ',').Select(CssSyntax.TrimPreservingEscapes)];

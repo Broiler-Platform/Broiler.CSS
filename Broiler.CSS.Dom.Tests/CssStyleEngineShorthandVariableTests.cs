@@ -35,6 +35,10 @@ public sealed class CssStyleEngineShorthandVariableTests
     [InlineData("padding: var(--empty) 4px", "padding-top: 4px; padding-left: 4px")]
     [InlineData("margin-inline: var(--two)", "margin-left: 1px; margin-right: 2px")]
     [InlineData("padding-block: var(--two)", "padding-top: 1px; padding-bottom: 2px")]
+    [InlineData("inset-inline: var(--two)", "left: 1px; right: 2px")]
+    [InlineData("direction: rtl; inset-inline: var(--two)", "left: 2px; right: 1px")]
+    [InlineData("border-inline-start: var(--border)", "border-left-width: 3px; border-left-style: dotted; border-left-color: navy")]
+    [InlineData("border-style: solid; border-block-width: var(--two)", "border-top-width: 1px; border-bottom-width: 2px")]
     [InlineData("position: absolute; inset: var(--two)", "top: 1px; right: 2px; bottom: 1px; left: 2px")]
     [InlineData("background: var(--c)", "background-color: teal; background-image: none")]
     [InlineData("background: var(--image)", "background-color: transparent; background-image: url(a.png); background-repeat: repeat")]
@@ -96,6 +100,12 @@ public sealed class CssStyleEngineShorthandVariableTests
     [InlineData("--v: 1px 2px 3px; margin-block: var(--v)")]
     [InlineData("--v: 1px 2px 3px; margin-inline: var(--v)")]
     [InlineData("--v: 1px solid; inset: var(--v)")]
+    [InlineData("--v: 1px 2px 3px; inset-block: var(--v)")]
+    [InlineData("--v: 1px red; inset-inline: var(--v)")]
+    [InlineData("--v: 10%; scroll-margin-block: var(--v)")]
+    [InlineData("--v: 1px 2px 3px; scroll-margin-inline: var(--v)")]
+    [InlineData("--v: -1px; scroll-padding-block: var(--v)")]
+    [InlineData("--v: auto 1px 2px; scroll-padding-inline: var(--v)")]
     [InlineData("--v: -1px; padding: var(--v)")]
     [InlineData("--v: -1dvh; padding: 1px var(--v)")]
     [InlineData("--v: auto; padding: var(--v)")]
@@ -111,6 +121,15 @@ public sealed class CssStyleEngineShorthandVariableTests
     [InlineData("--v: 10%; border-bottom: var(--v) solid")]
     [InlineData("--v: 5; border-inline: var(--v) solid")]
     [InlineData("--v: auto; border-block: var(--v)")]
+    [InlineData("--v: 1px 2px; border-block-start: var(--v)")]
+    [InlineData("--v: solid dotted; border-block-end: var(--v)")]
+    [InlineData("--v: 1px solid red blue; border-inline-start: var(--v)")]
+    [InlineData("--v: 5; border-inline-end: var(--v)")]
+    [InlineData("--v: 1px 2px 3px; border-inline-width: var(--v)")]
+    [InlineData("--v: 1px red; border-block-width: var(--v)")]
+    [InlineData("--v: solid dotted dashed; border-inline-style: var(--v)")]
+    [InlineData("--v: red blue red; border-inline-color: var(--v)")]
+    [InlineData("--v: 1px; border-block-color: var(--v)")]
     [InlineData("--v: 1px solid; border-width: var(--v)")]
     [InlineData("--v: -1px; border-width: var(--v)")]
     [InlineData("--v: 1px 2px 3px; border-width: var(--v) var(--v)")]
@@ -157,7 +176,8 @@ public sealed class CssStyleEngineShorthandVariableTests
     // Every longhand is declared before. An invalid shorthand has won over that all the same.
     private const string Earlier =
         "margin: 9px; padding: 9px; inset: 9px; border: 9px dotted blue; outline: 9px dotted blue; font: 9px Nine; " +
-        "background: url(9.png) 9px 9px / 9px round fixed content-box blue; container: nine / size;";
+        "background: url(9.png) 9px 9px / 9px round fixed content-box blue; container: nine / size; " +
+        "scroll-margin-block: 9px; scroll-margin-inline: 9px; scroll-padding-block: 9px; scroll-padding-inline: 9px;";
 
     // A unit or a function that the engine does not know may fit, and the other parts are not lost for it.
     [Theory]
@@ -214,9 +234,16 @@ public sealed class CssStyleEngineShorthandVariableTests
     [InlineData("margin-block", "1px|auto")]
     [InlineData("margin-inline", "-1px|2%")]
     [InlineData("padding-block", "1px|2%")]
+    [InlineData("inset-inline", "auto|-1px")]
+    [InlineData("scroll-margin-inline", "-1px|2px")]
+    [InlineData("scroll-padding-block", "auto|2%")]
     [InlineData("padding-inline", "1em")]
     [InlineData("border-inline", "1px|solid|red")]
     [InlineData("border-block", "dotted|thick")]
+    [InlineData("border-inline-end", "1px|solid|red")]
+    [InlineData("border-block-width", "1px|thick")]
+    [InlineData("border-inline-style", "dotted|none")]
+    [InlineData("border-block-color", "red|teal")]
     public void A_Variable_Changes_Nothing_About_The_Value(string shorthand, string value)
     {
         var parts = value.Split('|');

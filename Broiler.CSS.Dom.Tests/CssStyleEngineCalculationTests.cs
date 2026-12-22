@@ -101,7 +101,7 @@ public sealed class CssStyleEngineCalculationTests
     [Theory]
     // These take no number, so what is calculated here is invalid, and must not turn into a valid 0.
     [InlineData("margin-top", "calc(-1 * 0)")]
-    [InlineData("width", "calc(2 * 3)")]
+    [InlineData("min-width", "calc(2 * 3)")]
     [InlineData("transform", "translate(calc(0 * -1))")]
     [InlineData("transform", "rotate(calc(1 + 1))")]
     [InlineData("box-shadow", "rgb(0 0 0) calc(0 * 1) 1px 5px")]

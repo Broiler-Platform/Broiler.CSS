@@ -424,6 +424,20 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
             ExtractPseudos(part.Compound).Exists(pseudo => MakesSelectorInvalid(pseudo, depth + 1))));
 
     /// <summary>
+    /// Whether one of the selectors in <paramref name="list"/>, that of a style rule as it is written, is valid as
+    /// far as this matcher can tell: no pseudo-class makes it invalid, and it has no <c>&amp;-primary</c>.
+    /// </summary>
+    /// <remarks>
+    /// Pseudo-elements are not judged. Which ones browsers know is not known here, nor what may follow each. So
+    /// <c>a::-moz-focus-inner</c> and <c>a::before:hover</c> count as valid, and in Chromium they are not.
+    /// </remarks>
+    internal static bool HasValidSelector(string list) => SplitList(list).Any(static selector =>
+        !Array.Exists(SplitParts(selector), static part => part.Parsed.IsInvalid) &&
+        // A compound is only read up to its pseudo-element. The name of that has two colons before it.
+        !ExtractPseudos(selector).Exists(pseudo =>
+            (pseudo.Start == 0 || selector[pseudo.Start - 1] != ':') && MakesSelectorInvalid(pseudo, depth: 0)));
+
+    /// <summary>
     /// Whether <paramref name="argument"/> is one compound selector and valid as an argument, which is what
     /// <c>:host()</c>, <c>:host-context()</c> and <c>::slotted()</c> take: no list and no combinator.
     /// </summary>

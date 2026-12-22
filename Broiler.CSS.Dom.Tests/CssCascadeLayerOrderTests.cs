@@ -323,7 +323,15 @@ public sealed class CssCascadeLayerOrderTests
         Assert.Equal(["wide", "grid"], order.OrderedLayerNames);
     }
 
-    // Above, without an environment, every group counts. The engine has one.
+    // Whether a prelude is valid does not depend on an environment. `@scope (> .c)` is valid only in another @scope.
+    [Theory]
+    [InlineData("@container none (width > 0px) { @layer b; } @layer a, b;", "a", "b")]
+    [InlineData("@scope (> .c) { @layer b; } @layer a, b;", "a", "b")]
+    [InlineData("@scope (.c) { @layer a { @scope (> .c) { @layer b; } } }", "a.b", "a")]
+    public void Layers_In_A_Group_With_An_Invalid_Prelude_Are_Not_Declared(string css, params string[] expected) =>
+        Assert.Equal(expected, CssCascadeLayerOrder.Build(Parse(css).Rules).OrderedLayerNames);
+
+    // Without an environment, every @media and @supports group counts. The engine has one.
     [Theory]
     [InlineData("@media not all { @layer b; }")]
     [InlineData("@media not all { @layer b { p { color: red; } } }")]

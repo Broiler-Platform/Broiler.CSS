@@ -98,7 +98,7 @@ internal sealed class CssCascadeRuleIndex
     private readonly List<int> _universal;
     // Layers belong to their tree: the "base" of a component is not that of the page.
     private readonly Dictionary<(CssOrigin Origin, DomNode? Tree), CssCascadeLayerOrder> _layerOrders;
-    private readonly Lazy<bool> _declaresWritingMode;
+    private readonly Lazy<bool> _declaresFlow;
 
     private CssCascadeRuleIndex(
         Entry[] entries,
@@ -115,9 +115,10 @@ internal sealed class CssCascadeRuleIndex
         _byType = byType;
         _universal = universal;
         _layerOrders = layerOrders;
-        _declaresWritingMode = new Lazy<bool>(() => Array.Exists(entries, static entry =>
+        _declaresFlow = new Lazy<bool>(() => Array.Exists(entries, static entry =>
             entry.Rule.Declarations.Declarations.Any(static declaration =>
-                declaration.Name.EndsWith("writing-mode", StringComparison.OrdinalIgnoreCase))));
+                declaration.Name.EndsWith("writing-mode", StringComparison.OrdinalIgnoreCase) ||
+                declaration.Name.Equals("direction", StringComparison.OrdinalIgnoreCase))));
     }
 
     /// <summary>Total style rules in the index, after conditional-group filtering.</summary>
@@ -127,11 +128,11 @@ internal sealed class CssCascadeRuleIndex
     internal int UniversalRuleCount => _universal.Count;
 
     /// <summary>
-    /// Whether any rule declares a writing mode, by the property's own name or a prefixed one. Where none
-    /// does, an element can only have it from an inline style, its own or an ancestor's. Asked by container
-    /// queries, and only then looked up.
+    /// Whether any rule declares a direction or a writing mode, that by the property's own name or a prefixed
+    /// one. Where none does, an element can only have them from an inline style, its own or an ancestor's.
+    /// Looked up when flow-relative properties or container queries first ask for the flow of an element.
     /// </summary>
-    internal bool DeclaresWritingMode => _declaresWritingMode.Value;
+    internal bool DeclaresFlow => _declaresFlow.Value;
 
     /// <summary>The layer order registry for the given origin, of the sheets that belong to no shadow tree.</summary>
     internal CssCascadeLayerOrder GetLayerOrder(CssOrigin origin = CssOrigin.Author) =>
@@ -289,7 +290,8 @@ internal sealed class CssCascadeRuleIndex
                                 ? order.GetLayerIndex(atRule)
                                 : layerIndex;
 
-                            // A block without an index has an invalid name, and nothing in it applies.
+                            // A block without an index applies to nothing. Its name is invalid, or the
+                            // prelude of a group around it.
                             if (nestedLayerIndex >= 0)
                                 Walk(atRule.Rules, origin, tree, containerConditions, nestedLayerIndex, scope);
                         }
