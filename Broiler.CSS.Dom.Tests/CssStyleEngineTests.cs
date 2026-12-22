@@ -1405,6 +1405,28 @@ public sealed class CssStyleEngineTests
         Assert.Equal(expected == "lime" ? "" : expected, engine.GetComputedStyle(paragraph).GetPropertyValue("--c"));
     }
 
+    // An empty custom property has a value, and a reference to it is nothing. It was dropped, which left
+    // the reference in the value as it was written. Tailwind CSS 3 has 34 of them on every element, and
+    // builds its filters, shadows and gradients with them.
+    [Theory]
+    [InlineData("p { --c: ; margin-left: var(--c) 5px var(--c); }", "")]
+    [InlineData("div { --c:; } p { margin-left: var(--c) 5px; }", "")]
+    [InlineData("p { margin-left: var(--c) 5px; }", "--c: ;")]
+    public void An_Empty_Custom_Property_Substitutes_Nothing(string css, string inlineStyle)
+    {
+        var (_, _, body) = NewDocument();
+        var div = body.OwnerDocument.CreateElement("div");
+        body.AppendChild(div);
+        var paragraph = body.OwnerDocument.CreateElement("p");
+        paragraph.SetAttribute("style", inlineStyle);
+        div.AppendChild(paragraph);
+
+        var engine = EngineWith(css);
+
+        Assert.Equal("5px", engine.GetComputedStyle(paragraph).GetPropertyValue("margin-left"));
+        Assert.Equal("5px", engine.GetCascadedStyle(paragraph, includeInlineStyle: true)["margin-left"]);
+    }
+
     [Fact]
     public void GetCascadedDeclaredValues_Returns_A_Copy_Of_The_Memo()
     {

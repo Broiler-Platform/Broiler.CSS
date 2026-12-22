@@ -18,8 +18,9 @@ public sealed partial class CssStyleEngine
     /// invalid for the given property, so an invalid declaration is dropped and a
     /// previously cascaded valid value wins (CSS Syntax §4 / CSS 2.1 §4.1.8). Only
     /// properties with a closed set of keyword values are validated; everything
-    /// else accepts any non-empty value. The supplied value must already have its
-    /// <c>!important</c> flag stripped (the engine tracks importance separately).
+    /// else accepts any non-empty value, and a custom property an empty one too.
+    /// The supplied value must already have its <c>!important</c> flag stripped (the
+    /// engine tracks importance separately).
     /// </summary>
     /// <remarks>
     /// Exposed to consumers (e.g. the HtmlBridge inline-style ingestion path)
@@ -29,7 +30,7 @@ public sealed partial class CssStyleEngine
     internal static bool IsAcceptableDeclarationValue(string property, string value)
     {
         if (string.IsNullOrWhiteSpace(value))
-            return false;
+            return value is not null && IsCustomProperty(property);
 
         var v = value.Trim().ToLowerInvariant();
 

@@ -278,7 +278,9 @@ public sealed class CssParser
         // CSS2.1 §4.1.9: `!` may only introduce `important` in a declaration. Anything else
         // (`border: 5em solid red ! error`, one of Acid2's parser tests) makes the whole
         // declaration malformed, so it is dropped and the previously cascaded value stands.
-        if (!IsValidPropertyName(name) || valueText.Length == 0 || HasStrayBang(valueText))
+        // CSS Variables 1 §2: a custom property may be empty, and no other property may.
+        var isCustom = name.StartsWith("--", StringComparison.Ordinal);
+        if (!IsValidPropertyName(name) || (valueText.Length == 0 && !isCustom) || HasStrayBang(valueText))
         {
             AddDiagnostic(
                 "CSS2002",
@@ -289,7 +291,7 @@ public sealed class CssParser
             return;
         }
 
-        if (!name.StartsWith("--", StringComparison.Ordinal))
+        if (!isCustom)
             name = name.ToLowerInvariant();
         declarations.Add(new CssDeclaration(SharedName(name), SharedValue(valueText), important));
     }

@@ -98,8 +98,9 @@ public sealed partial class CssStyleEngine
             var resolved = ResolveKnownCustomProperties(value, computed);
             // A non-custom property whose value overflowed substitution is
             // guaranteed-invalid; drop it (it never reaches the renderer) so the
-            // marker can't leak into output.
-            computed[key] = resolved == CustomPropertyInvalidMarker ? string.Empty : resolved;
+            // marker can't leak into output. An empty custom property leaves the space
+            // around its reference, which is no part of a value at either end.
+            computed[key] = resolved == CustomPropertyInvalidMarker ? string.Empty : resolved.Trim();
         }
     }
 
