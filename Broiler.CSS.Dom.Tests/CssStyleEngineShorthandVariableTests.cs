@@ -46,6 +46,10 @@ public sealed class CssStyleEngineShorthandVariableTests
     [InlineData("background: var(--layers)", "background-color: navy; background-image: url(a.png), none; background-repeat: no-repeat, repeat")]
     [InlineData("font: var(--font)", "font-style: italic; font-weight: 700; font-size: 14px; line-height: 1.2; font-family: serif")]
     [InlineData("container: var(--container)", "container-name: main; container-type: inline-size")]
+    [InlineData("border-radius: var(--two)", "border-top-left-radius: 1px; border-top-right-radius: 2px; border-bottom-right-radius: 1px")]
+    [InlineData("border-radius: var(--w) / var(--two)", "border-top-left-radius: 2px 1px; border-top-right-radius: 2px")]
+    [InlineData("overflow: var(--none, hidden scroll)", "overflow-x: hidden; overflow-y: scroll")]
+    [InlineData("overscroll-behavior: contain var(--none, none)", "overscroll-behavior-x: contain; overscroll-behavior-y: none")]
     public void A_Shorthand_Is_Split_Once_Its_Variables_Are_Known(string declarations, string expected) =>
         AssertStyle($"{Variables} div {{ {declarations} }}", expected);
 
@@ -165,6 +169,14 @@ public sealed class CssStyleEngineShorthandVariableTests
     [InlineData("--v: repeat-x no-repeat; background: var(--v)")]
     [InlineData("--v: content-box content-box content-box; background: var(--v)")]
     [InlineData("--v: main / bogus; container: var(--v)")]
+    [InlineData("--v: 1px 2px 3px 4px 5px; border-radius: var(--v)")]
+    [InlineData("--v: -1px; border-radius: 1px var(--v)")]
+    [InlineData("--v: 5; border-radius: var(--v)")]
+    [InlineData("--v: auto; border-radius: 1px / var(--v)")]
+    [InlineData("--v: 1px / 2px; border-radius: var(--v) / 3px")]
+    [InlineData("--v: hidden none; overflow: var(--v)")]
+    [InlineData("--v: hidden scroll; overflow: var(--v) auto")]
+    [InlineData("--v: hidden; overscroll-behavior: var(--v)")]
     public void A_Variable_That_Does_Not_Fit_Unsets_The_Longhands(string declarations)
     {
         var shorthand = declarations.Split(';')[^1].Split(':')[0].Trim();
@@ -177,6 +189,7 @@ public sealed class CssStyleEngineShorthandVariableTests
     private const string Earlier =
         "margin: 9px; padding: 9px; inset: 9px; border: 9px dotted blue; outline: 9px dotted blue; font: 9px Nine; " +
         "background: url(9.png) 9px 9px / 9px round fixed content-box blue; container: nine / size; " +
+        "border-radius: 9px; overflow: auto; overscroll-behavior: contain; " +
         "scroll-margin-block: 9px; scroll-margin-inline: 9px; scroll-padding-block: 9px; scroll-padding-inline: 9px;";
 
     // A unit or a function that the engine does not know may fit, and the other parts are not lost for it.
@@ -277,8 +290,8 @@ public sealed class CssStyleEngineShorthandVariableTests
     [InlineData("--f: 12px\"A\\\"B\",C\\\"D,E; font: var(--f)", "font-size: 12px; font-family: \"A\\\"B\",C\\\"D,E")]
     [InlineData("--f: calc(20px / 2)/calc(1 + 1) serif; font: var(--f)", "font: 10px/2 serif; font-size: 10px; line-height: 2")]
     [InlineData("--a: url(a.png); background: var(--a)center/cover", "background-image: url(a.png); background-position: center; background-size: cover")]
+    [InlineData("--a: 1px; border-radius: 0 var(--a)0 2px", "border-top-left-radius: 0; border-top-right-radius: 1px; border-bottom-left-radius: 2px")]
     // And for a property that is no shorthand.
-    [InlineData("--a: 1px; border-radius: 0 var(--a)0 2px", "border-radius: 0 1px 0 2px")]
     [InlineData("--a: inset; --b: red; box-shadow: var(--a)0 0 0 calc(1px + 1px)var(--b)", "box-shadow: inset 0 0 0 2px red")]
     [InlineData("--a: 1px; width: calc(var(--a)*2)", "width: 2px")]
     // A number and a unit are two tokens, which make no length.

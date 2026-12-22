@@ -45,6 +45,7 @@ internal sealed class CssFlow
 
     /// <summary>
     /// Every flow-relative longhand with the physical one that it stands for, in the same order for every flow.
+    /// Those of the corner shapes, such as <c>corner-start-start-shape</c>, are left out: nothing draws a shape.
     /// </summary>
     public (string Logical, string Physical)[] Longhands { get; }
 
@@ -133,12 +134,26 @@ internal sealed class CssFlow
                     yield return ($"border-{edge}-{part}", $"border-{side}-{part}");
                 yield return ($"inset-{edge}", side);
             }
+
+            // A corner is where a side of the block axis meets one of the inline axis, and its name has them in this
+            // order. The physical one has the top or the bottom first.
+            for (var inlineEnd = 0; inlineEnd < ends.Length; inlineEnd++)
+            {
+                var corner = isVertical ? $"{inline[inlineEnd]}-{block[end]}" : $"{block[end]}-{inline[inlineEnd]}";
+                yield return ($"border-{ends[end]}-{ends[inlineEnd]}-radius", $"border-{corner}-radius");
+            }
         }
 
         foreach (var bound in new[] { "", "min-", "max-", "contain-intrinsic-" })
         {
             yield return ($"{bound}inline-size", bound + (isVertical ? "height" : "width"));
             yield return ($"{bound}block-size", bound + (isVertical ? "width" : "height"));
+        }
+
+        foreach (var behavior in new[] { "overflow", "overscroll-behavior" })
+        {
+            yield return ($"{behavior}-inline", behavior + (isVertical ? "-y" : "-x"));
+            yield return ($"{behavior}-block", behavior + (isVertical ? "-x" : "-y"));
         }
     }
 }

@@ -460,6 +460,10 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
     /// its flow-relative name alone keeps that, by which the renderer knows the axis.
     /// </para>
     /// <para>
+    /// A <c>border-radius</c> says what has won for each corner, as the longhands of the corners do, and not what is
+    /// declared for it. The renderer applies them all, in any order.
+    /// </para>
+    /// <para>
     /// The color of a border that is declared without one is <c>currentcolor</c>, for the renderer to resolve: the
     /// color of the text can come from an attribute, which is not in the cascade.
     /// </para>
@@ -617,9 +621,10 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
         // 2. Custom properties: inheritance, registered defaults, var().
         var computed = CreateStyleMap(element, pseudoElement, includeInlineStyle);
 
-        // 3. Shorthand expansion, for a shorthand with a vendor prefix. The cascade has set the longhands of
-        // the others. It fills in every longhand that is missing, so it comes before step 4, which removes
-        // those that a keyword resets to nothing. Then `all`, for the properties that nothing else sets.
+        // 3. Shorthand expansion. The cascade has set the longhands, but for those that a value leaves out: with
+        // `outline: solid; all: unset` the keyword is for the color, too. It fills in every longhand that is
+        // missing, so it comes before step 4, which removes those that a keyword resets to nothing. Then `all`,
+        // for the properties that nothing else sets.
         ExpandPhysicalShorthands(computed);
         ExpandAll(computed, pseudoElement, parentProps, forRenderer: true);
 
@@ -640,6 +645,9 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
 
         // 7. Last, as what a size inherits is that of the same physical name.
         NameForRenderer(computed, GetCascadedDeclarationMap(element, pseudoElement, includeInlineStyle).Logical);
+
+        // 8. So that it does not matter which of the corners and their shorthand the renderer applies last.
+        CombineRadii(computed);
 
         return computed;
     }
@@ -1770,9 +1778,12 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
         // each longhand with the shorthand's rank/specificity/proximity/order lets the
         // ordinary cascade comparison resolve shorthand-vs-longhand precedence.
         var others = ShorthandLonghands(property, value);
+
+        // What has a vendor prefix counts for the plain name as well, if that takes the value, and then for the
+        // longhands of that: `border-radius: 4px; -webkit-border-radius: 8px` is 8px at every corner.
         var unprefixed = CssPropertyNames.StripVendorPrefix(property);
-        if (!string.Equals(unprefixed, property, StringComparison.Ordinal))
-            others = [.. others, new Longhand(unprefixed, value, null)];
+        if (!string.Equals(unprefixed, property, StringComparison.Ordinal) && IsAcceptableDeclarationValue(unprefixed, value))
+            others = [.. others, new Longhand(unprefixed, value, null), .. ShorthandLonghands(unprefixed, value)];
 
         return new CheckedDeclaration(declaration, IsValid: true, others);
     }

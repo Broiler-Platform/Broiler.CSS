@@ -19,8 +19,8 @@ public sealed partial class CssStyleEngine
     /// invalid for the given property, so an invalid declaration is dropped and a
     /// previously cascaded valid value wins (CSS Syntax §4 / CSS 2.1 §4.1.8). Only
     /// properties with a closed set of keyword values are validated, the sizes with
-    /// their limits, and the flow-relative ones; everything else accepts nearly any
-    /// non-empty value, and a custom property an empty one too.
+    /// their limits, the radii of the corners, and the flow-relative ones; everything
+    /// else accepts nearly any non-empty value, and a custom property an empty one too.
     /// Nothing is valid for <c>-ms-</c>, <c>-moz-</c> and <c>-o-writing-mode</c>, nor
     /// for <c>all</c> with a prefix, and a <c>{}</c> block
     /// (<see cref="CssParser.HasStrayBlock"/>) only for a custom property.
@@ -178,15 +178,19 @@ public sealed partial class CssStyleEngine
                 return v is "visible" or "hidden" or "collapse";
 
             case "overflow":
+                // CSS Overflow Level 3: one or two keywords.
+                return AreParts(SplitCssValues(v), 2, IsOverflowKeyword);
+
             case "overflow-x":
             case "overflow-y":
-                // CSS Overflow Level 3: one or two keywords.
-                foreach (var part in v.Split(' ', StringSplitOptions.RemoveEmptyEntries))
-                {
-                    if (part is not ("visible" or "hidden" or "scroll" or "auto" or "clip"))
-                        return false;
-                }
-                return true;
+                return IsOverflowKeyword(v);
+
+            case "overscroll-behavior":
+                return AreParts(SplitCssValues(v), 2, IsOverscrollBehaviorKeyword);
+
+            case "overscroll-behavior-x":
+            case "overscroll-behavior-y":
+                return IsOverscrollBehaviorKeyword(v);
 
             case "text-align":
                 // CSS Text 4 §text-align: start | end | left | right | center |
@@ -256,6 +260,17 @@ public sealed partial class CssStyleEngine
             case "border-block-style":
             case "border-inline-style":
                 return IsBorderStyleList(v, 2);
+
+            case "border-radius":
+                // CSS Backgrounds 3 §5.1. Quirks mode, too, has no radius without a unit.
+                var (horizontal, vertical) = SplitRadii(SeparateParts(v));
+                return AreParts(horizontal, 4, IsLengthFromZero) && AreParts(vertical, 4, IsLengthFromZero);
+
+            case "border-top-left-radius":
+            case "border-top-right-radius":
+            case "border-bottom-right-radius":
+            case "border-bottom-left-radius":
+                return AreParts(SplitCssValues(SeparateParts(v)), 2, IsLengthFromZero);
 
             case "border-top-style":
             case "border-right-style":
@@ -413,24 +428,19 @@ public sealed partial class CssStyleEngine
             return FitsShorthand(property, value);
 
         property = property.ToLowerInvariant();
-        var isIntrinsic = property.StartsWith("contain-intrinsic-", StringComparison.Ordinal);
         var parts = SplitCssValues(value);
 
         // [ auto ]? [ none | <length [0,∞]> ]
-        if (isIntrinsic && parts is ["auto", _])
-            parts = parts[1..];
-        if (parts is not [var part])
-            return false;
+        if (property.StartsWith("contain-intrinsic-", StringComparison.Ordinal))
+        {
+            return (parts is ["auto", _] ? parts[1..] : parts) is [var size] &&
+                (size == "none" || (size is not ("thin" or "medium" or "thick") && IsLineWidth(size)));
+        }
 
-        if (isIntrinsic)
-            return part == "none" || (part is not ("thin" or "medium" or "thick") && IsLineWidth(part));
-
-        // A size, or a limit of one, is checked in full by its physical name.
-        if (property.EndsWith("-size", StringComparison.Ordinal))
-            return true;
-
-        // The start and the end of an axis take what the shorthand for the two takes once.
-        return FitsShorthand(property.Replace("-start", "").Replace("-end", ""), part);
+        // The start and the end of an axis take what the shorthand for the two takes once. The others, such as a
+        // size or the radius of a corner, have no such shorthand. They are checked in full by their physical names.
+        var shorthand = property.Replace("-start", "").Replace("-end", "");
+        return CssFlow.LonghandsOf(shorthand) is null || (parts is [var part] && FitsShorthand(shorthand, part));
     }
 
     /// <summary>
@@ -461,8 +471,11 @@ public sealed partial class CssStyleEngine
     private static bool IsSizeValue(string value) =>
         value is "min-content" or "max-content" or "fit-content" or "stretch"
             or "-webkit-min-content" or "-webkit-max-content" or "-webkit-fit-content" or "-webkit-fill-available" ||
-        (CssLengthParser.IsLengthPercentage(value) && !IsBelowZero(value)) ||
+        IsLengthFromZero(value) ||
         (value.StartsWith("calc-size(", StringComparison.Ordinal) && IsFunctionToken(value));
+
+    /// <summary>Whether <paramref name="value"/> is a <c>&lt;length-percentage [0,∞]&gt;</c>.</summary>
+    private static bool IsLengthFromZero(string value) => CssLengthParser.IsLengthPercentage(value) && !IsBelowZero(value);
 
     /// <summary>
     /// Whether <paramref name="length"/> is written as a number below 0, which <c>-0px</c> is not. A calculation
@@ -604,16 +617,23 @@ public sealed partial class CssStyleEngine
         return caseSeen || fullWidth || fullSizeKana;
     }
 
-    private static bool IsBorderStyleList(string value, int maximum)
-    {
-        var parts = SplitCssValues(value);
-        return parts.Length > 0 && parts.Length <= maximum && parts.All(IsBorderStyleKeyword);
-    }
+    private static bool IsBorderStyleList(string value, int maximum) =>
+        AreParts(SplitCssValues(value), maximum, IsBorderStyleKeyword);
+
+    /// <summary>Whether there are one to <paramref name="maximum"/> <paramref name="parts"/>, all of them valid.</summary>
+    private static bool AreParts(string[] parts, int maximum, Predicate<string> isValid) =>
+        parts.Length > 0 && parts.Length <= maximum && Array.TrueForAll(parts, isValid);
 
     private static bool IsBorderStyleKeyword(string value) =>
         value is "none" or "hidden" or "dotted" or "dashed"
             or "solid" or "double" or "groove" or "ridge"
             or "inset" or "outset";
+
+    private static bool IsOverflowKeyword(string value) =>
+        value is "visible" or "hidden" or "scroll" or "auto" or "clip";
+
+    private static bool IsOverscrollBehaviorKeyword(string value) =>
+        value is "auto" or "contain" or "none" or "chain";
 
     // ---- Lengths -----------------------------------------------------------
 

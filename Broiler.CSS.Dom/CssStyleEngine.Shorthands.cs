@@ -14,9 +14,9 @@ public sealed partial class CssStyleEngine
 
     /// <summary>
     /// Public entry point to the CSS shorthand-expansion pass. Given a property map, fills in
-    /// longhand properties for any shorthands present (font, margin/padding/border families, inset,
-    /// background, outline, container, and the flow-relative ones of CSS Logical Properties, whose
-    /// longhands are flow-relative as well). Additive and idempotent:
+    /// longhand properties for any shorthands present (font, margin/padding/border families, border-radius,
+    /// inset, background, outline, overflow, overscroll-behavior, container, and the flow-relative ones of
+    /// CSS Logical Properties, whose longhands are flow-relative as well). Additive and idempotent:
     /// it never removes the shorthand key and never overwrites a longhand that is already present.
     /// This is the single canonical implementation — <c>Broiler.HtmlBridge</c> routes its
     /// computed/declared style maps through it instead of a bridge-private copy that could drift
@@ -67,8 +67,17 @@ public sealed partial class CssStyleEngine
         if (computed.TryGetValue("border-bottom", out var borderBottomVal))
             ExpandBorderSideShorthand(computed, borderBottomVal, "bottom");
 
+        if (computed.TryGetValue("border-radius", out var radiusVal))
+            ExpandBorderRadiusShorthand(computed, radiusVal);
+
         if (computed.TryGetValue("inset", out var insetVal))
             ExpandBoxShorthand(computed, insetVal, "top", "right", "bottom", "left");
+
+        if (computed.TryGetValue("overflow", out var overflowVal))
+            ExpandPairShorthand(computed, overflowVal, "overflow-x", "overflow-y");
+
+        if (computed.TryGetValue("overscroll-behavior", out var overscrollVal))
+            ExpandPairShorthand(computed, overscrollVal, "overscroll-behavior-x", "overscroll-behavior-y");
 
         if (computed.TryGetValue("background", out var bgVal))
             ExpandBackgroundShorthand(computed, bgVal);
@@ -90,13 +99,7 @@ public sealed partial class CssStyleEngine
         {
             if (longhands.Length == 2)
             {
-                // The two ends of an axis. A single value stands for both.
-                var parts = SplitCssValues(value);
-                if (parts.Length == 0)
-                    continue;
-
-                computed.TryAdd(longhands[0], parts[0]);
-                computed.TryAdd(longhands[1], parts.Length > 1 ? parts[1] : parts[0]);
+                ExpandPairShorthand(computed, value, longhands[0], longhands[1]);
                 continue;
             }
 
@@ -320,6 +323,89 @@ public sealed partial class CssStyleEngine
         computed.TryAdd(rightProp, right);
         computed.TryAdd(bottomProp, bottom);
         computed.TryAdd(leftProp, left);
+    }
+
+    /// <summary>The two ends of an axis, or the two axes. A single value stands for both.</summary>
+    private static void ExpandPairShorthand(IDictionary<string, string> computed, string value, string first, string second)
+    {
+        // The cascade has usually set them already.
+        if (computed.ContainsKey(first) && computed.ContainsKey(second)) return;
+
+        var parts = SplitCssValues(value);
+        if (parts.Length == 0) return;
+
+        computed.TryAdd(first, parts[0]);
+        computed.TryAdd(second, parts.Length > 1 ? parts[1] : parts[0]);
+    }
+
+    /// <summary>The corners in the order in which <c>border-radius</c> has them: clockwise from the top left.</summary>
+    private static readonly string[] CornerRadii =
+    [
+        "border-top-left-radius", "border-top-right-radius", "border-bottom-right-radius", "border-bottom-left-radius",
+    ];
+
+    /// <summary>
+    /// CSS Backgrounds 3 §5.1: one to four radii stand for the corners as the values of <c>margin</c> do for the
+    /// sides. A corner whose vertical radius is another one than the horizontal has both.
+    /// </summary>
+    private static void ExpandBorderRadiusShorthand(IDictionary<string, string> computed, string value)
+    {
+        // The cascade has usually set them already.
+        if (Array.TrueForAll(CornerRadii, computed.ContainsKey)) return;
+
+        var (horizontal, vertical) = SplitRadii(value);
+        if (horizontal.Length == 0 || vertical.Length == 0) return;
+
+        var (h, v) = (CssBoxShorthand.SelectTrbl(horizontal), CssBoxShorthand.SelectTrbl(vertical));
+        computed.TryAdd(CornerRadii[0], Join(h.Top, v.Top));
+        computed.TryAdd(CornerRadii[1], Join(h.Right, v.Right));
+        computed.TryAdd(CornerRadii[2], Join(h.Bottom, v.Bottom));
+        computed.TryAdd(CornerRadii[3], Join(h.Left, v.Left));
+
+        static string Join(string horizontal, string vertical) =>
+            horizontal == vertical ? horizontal : $"{horizontal} {vertical}";
+    }
+
+    /// <summary>
+    /// The horizontal radii in the value of a <c>border-radius</c>, and the vertical ones, which are behind a slash.
+    /// Without one they are the same.
+    /// </summary>
+    private static (string[] Horizontal, string[] Vertical) SplitRadii(string value)
+    {
+        var parts = SplitCssValues(value, slash: true);
+        var slash = Array.IndexOf(parts, "/");
+        return slash < 0 ? (parts, parts) : (parts[..slash], parts[(slash + 1)..]);
+    }
+
+    /// <summary>
+    /// Makes the <c>border-radius</c> in <paramref name="computed"/>, if there is one, that of the corners there. The
+    /// renderer sets every corner by it, and each by its own name, in whichever order it comes upon them. So the two
+    /// have to agree. It cannot go without the shorthand, as that is all it reads of a <c>::backdrop</c>.
+    /// </summary>
+    private static void CombineRadii(Dictionary<string, string> computed)
+    {
+        if (!computed.ContainsKey("border-radius"))
+            return;
+
+        // Mostly all of them have the same radius, and only one.
+        var corners = Array.ConvertAll(CornerRadii, corner => computed.GetValueOrDefault(corner, "0px"));
+        if (Array.TrueForAll(corners, corner => corner == corners[0]) && SplitCssValues(corners[0]).Length == 1)
+        {
+            computed["border-radius"] = corners[0];
+            return;
+        }
+
+        var radii = Array.ConvertAll(corners, static corner => SplitCssValues(corner) is { Length: > 0 } parts ? parts : ["0px"]);
+        var horizontal = Join(Array.ConvertAll(radii, static radius => radius[0]));
+        var vertical = Join(Array.ConvertAll(radii, static radius => radius[^1]));
+        computed["border-radius"] = horizontal == vertical ? horizontal : $"{horizontal} / {vertical}";
+
+        // As short as it can be, like browsers have it.
+        static string Join(string[] values)
+        {
+            var count = values[3] != values[1] ? 4 : values[2] != values[0] ? 3 : values[1] != values[0] ? 2 : 1;
+            return string.Join(' ', values[..count]);
+        }
     }
 
     /// <summary>
