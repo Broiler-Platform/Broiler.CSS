@@ -617,21 +617,41 @@ public static class CssLengthParser
     /// which resolves against caller-supplied font/percentage bases.
     /// </summary>
     public static double ParseToPixels(string value, int viewportWidth = 0, int viewportHeight = 0,
-        string? rootWritingMode = null)
+        string? rootWritingMode = null) =>
+        ParseToPixels(value, viewportWidth, viewportHeight, rootWritingMode,
+            CssMetrics.DefaultFontSizePx, CssMetrics.DefaultFontSizePx);
+
+    /// <summary>
+    /// <see cref="ParseToPixels(string, int, int, string?)"/> where the font sizes are known, but not the font:
+    /// <c>em</c> and <c>rem</c> go by them. The other units that go by a font, such as <c>ch</c>, are those of the
+    /// default one all the same.
+    /// </summary>
+    /// <param name="emFactor">The font size of the element, which <c>em</c> goes by.</param>
+    /// <param name="rootEmFactor">The font size of the root element, which <c>rem</c> goes by.</param>
+    /// <param name="hundredPercent">What a percentage is of, or null if there is nothing to resolve it against.</param>
+    public static double ParseToPixels(string value, int viewportWidth, int viewportHeight, string? rootWritingMode,
+        double emFactor, double rootEmFactor, double? hundredPercent = null)
     {
-        var bases = new ViewportBases(viewportWidth, viewportHeight, rootWritingMode);
+        var bases = new ViewportBases(viewportWidth, viewportHeight, rootWritingMode, emFactor, rootEmFactor, hundredPercent);
         return CssCalculation<ViewportBases>.TryEvaluate(value, bases, out var result) ? result.Value : double.NaN;
     }
 
-    /// <summary>What a unit stands for without an element: the default font, and the viewport the
-    /// caller gives.</summary>
-    private readonly struct ViewportBases(int width, int height, string? rootWritingMode) : ICssUnits
+    /// <summary>What a unit stands for without the metrics of a font: the font sizes, the viewport and the
+    /// percentage base that the caller gives, and otherwise the default font.</summary>
+    private readonly struct ViewportBases(int width, int height, string? rootWritingMode,
+        double emFactor, double rootEmFactor, double? hundredPercent) : ICssUnits
     {
         public bool TryResolve(double number, ReadOnlySpan<char> written, out double pixels)
         {
             pixels = 0;
             if (CanonicalUnit(written) is not { } unit)
                 return false;
+
+            if (unit == Percent)
+            {
+                pixels = number / 100 * (hundredPercent ?? 0);
+                return hundredPercent is not null;
+            }
 
             var isVertical = CssWritingMode.IsVertical(rootWritingMode);
             int? axis = unit switch
@@ -642,14 +662,13 @@ public static class CssLengthParser
                 CssConstants.Vb => isVertical ? width : height,
                 CssConstants.Vmin => Math.Min(width, height),
                 CssConstants.Vmax => Math.Max(width, height),
-                Percent => 0, // Nothing to resolve against, like a viewport that is not known.
                 _ => null,
             };
 
-            pixels = axis is { } size
-                ? number / 100 * size
+            pixels = axis is { } size ? number / 100 * size
+                : unit == CssConstants.Em ? number * emFactor
                 : number * UnitToPixelFactor(unit, CssMetrics.DefaultFontSizePx, fontAdjust: false,
-                    DefaultLineHeightPx, DefaultLineHeightPx, CssMetrics.DefaultFontSizePx);
+                    DefaultLineHeightPx, DefaultLineHeightPx, rootEmFactor);
             return axis is null or > 0;
         }
     }

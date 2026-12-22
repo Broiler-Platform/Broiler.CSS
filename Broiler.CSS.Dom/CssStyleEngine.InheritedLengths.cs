@@ -85,9 +85,14 @@ public sealed partial class CssStyleEngine
     /// The size of the keyword that it is, as it is <c>medium</c> initially. That is what is inherited then, and in a
     /// monospace font it is smaller.
     /// </param>
-    private readonly record struct RendererFontSize(double? Px, double? Keyword, bool IsMonospace)
+    /// <param name="Calculated">
+    /// It in px for a container query, which cannot wait for the renderer: <paramref name="Px"/> if that is known, or
+    /// else what the engine can calculate.
+    /// </param>
+    private readonly record struct RendererFontSize(double? Px, double? Keyword, bool IsMonospace, double Calculated)
     {
-        public static readonly RendererFontSize Initial = new(InitialFontSizePx, InitialFontSizePx, IsMonospace: false);
+        public static readonly RendererFontSize Initial =
+            new(InitialFontSizePx, InitialFontSizePx, IsMonospace: false, Calculated: InitialFontSizePx);
     }
 
     /// <summary>
@@ -112,6 +117,9 @@ public sealed partial class CssStyleEngine
     private RendererFontSize RendererFontSizeOf(DomElement? element)
     {
         var mode = RenderMode.Current;
+        if (element is not null && _fontSizeCache.TryGetValue((element, mode), out var cached))
+            return cached;
+
         var generation = CaptureCacheGeneration();
         var size = RendererFontSize.Initial;
         List<DomElement> chain = [];
@@ -146,7 +154,7 @@ public sealed partial class CssStyleEngine
         IReadOnlyDictionary<string, string> style, DomElement? element, DomElement? parent, RendererFontSize inherited)
     {
         var isMonospace = style.TryGetValue("font-family", out var family) ? IsKeyword(family, "monospace") : inherited.IsMonospace;
-        var (px, keyword, _) = inherited;
+        var (px, keyword, _, _) = inherited;
         if (style.TryGetValue("font-size", out var declared))
         {
             keyword = AbsoluteSizeKeywordPx.TryGetValue(declared.Trim(), out var size) ? size : null;
@@ -163,6 +171,34 @@ public sealed partial class CssStyleEngine
             keyword = InitialFontSizePx;
         }
 
-        return new(keyword is { } ofKeyword ? ofKeyword * (isMonospace ? 13.0 / 16.0 : 1) : px, keyword, isMonospace);
+        if (keyword is { } ofKeyword)
+            px = ofKeyword * (isMonospace ? 13.0 / 16.0 : 1);
+
+        // No container query asks for that of a pseudo-element.
+        var calculated = px ?? (element is null ? inherited.Calculated : CalculateFontSize(element, inherited.Calculated));
+        return new(px, keyword, isMonospace, calculated);
+    }
+
+    /// <summary>
+    /// The font size in px that <paramref name="element"/>, for which only the renderer can know it for certain, has as
+    /// far as the engine can calculate it. That is the <paramref name="inherited"/> one if the element declares none, or
+    /// one that the engine cannot read, such as <c>5cqw</c>.
+    /// </summary>
+    private double CalculateFontSize(DomElement element, double inherited)
+    {
+        // Not taken from the style. For an `inherit` that has what the parent declares, and a `calc(1em + 2px)` would
+        // count twice.
+        var cascade = GetCascadedDeclarationMap(element, null, includeInlineStyle: true);
+        if (SubstitutedValueOf(element, cascade, "font-size") is not { } declared || IsCssWideKeyword(declared))
+            return inherited;
+
+        var root = ParentOf(element) is { } parent ? RendererFontSizeOf(RootOf(parent)).Calculated : InitialFontSizePx;
+        if (!TryResolveFontSizePx(declared.Trim(), inherited, () => root, out var px))
+        {
+            px = CssLengthParser.ParseToPixels(declared, _environment.ViewportWidth, _environment.ViewportHeight,
+                rootWritingMode: null, inherited, root, hundredPercent: inherited);
+        }
+
+        return double.IsFinite(px) ? Math.Max(0, px) : inherited;
     }
 }

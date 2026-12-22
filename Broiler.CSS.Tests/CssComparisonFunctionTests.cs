@@ -5,7 +5,7 @@ namespace Broiler.CSS.Tests;
 /// through both entry points of <see cref="CssLengthParser"/>.
 /// <para>
 /// REGRESSION GUARD: these had an evaluator each, and only the one behind
-/// <see cref="CssLengthParser.ParseToPixels"/> knew <c>clamp()</c>. The one behind <c>ParseLength</c>
+/// <c>ParseToPixels</c> knew <c>clamp()</c>. The one behind <c>ParseLength</c>
 /// and <see cref="CssLengthParser.IsValidLength"/>, which layout sizes boxes with, resolved it to 0,
 /// so <c>max-width: clamp(10px, 50px, 100px)</c> collapsed the box it limits.
 /// </para>

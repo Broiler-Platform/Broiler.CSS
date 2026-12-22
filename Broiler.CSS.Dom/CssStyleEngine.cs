@@ -887,10 +887,7 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
         if (inheritanceParent is null)
             return InitialFontSizePx;
 
-        var root = inheritanceParent;
-        while (ParentOf(root) is { } parent)
-            root = parent;
-
+        var root = RootOf(inheritanceParent);
         if (!ancestorsInProgress.Add(root))
             return null;
 
@@ -904,6 +901,15 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
         {
             ancestorsInProgress.Remove(root);
         }
+    }
+
+    /// <summary>The outermost element around <paramref name="element"/>, or itself if there is none.</summary>
+    private DomElement RootOf(DomElement element)
+    {
+        while (ParentOf(element) is { } parent)
+            element = parent;
+
+        return element;
     }
 
     private static string FormatFontSizePx(double px) =>

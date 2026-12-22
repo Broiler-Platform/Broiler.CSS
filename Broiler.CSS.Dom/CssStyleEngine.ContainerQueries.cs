@@ -36,6 +36,12 @@ namespace Broiler.CSS.Dom;
 /// applies one of the two as well.
 /// </para>
 /// <para>
+/// An <c>em</c> in a bound is the font size of the container that is asked, and in a declared size that of the
+/// element that declares it, which is another one where the size is inherited. A <c>rem</c> is the font size of the
+/// root in both. In a media query, which belongs to no element, they are the initial 16px on any page. The other
+/// units that go by a font, such as <c>ch</c>, are those of the default one.
+/// </para>
+/// <para>
 /// What the engine cannot judge is not false but <em>unknown</em>, which is null in the
 /// <c>bool?</c> of the methods below: a feature it does not know, a malformed range, a bound it cannot
 /// read (one in percent or container units, or in viewport units where there is no viewport), a query
@@ -261,6 +267,12 @@ public sealed partial class CssStyleEngine
         /// has asked: see <see cref="InlineAxisOf"/>.
         /// </summary>
         public ContainerAxes InlineAxis { get; set; }
+
+        /// <summary>
+        /// The root, whose font size a <c>rem</c> is, or null while no bound with one has been read. What makes it
+        /// out of date drops the container too.
+        /// </summary>
+        public DomElement? Root;
     }
 
     /// <summary>The containers a query is asked of, and what it turned out to need of them.</summary>
@@ -348,8 +360,11 @@ public sealed partial class CssStyleEngine
 
         return new ContainerBox(element, SizeOf("width"), SizeOf("height"), hasBlockAxis);
 
-        double? SizeOf(string property) =>
-            ResolveContainerLength(ResolveContainerProperty(element, cascade, property, out _));
+        double? SizeOf(string property)
+        {
+            var size = ResolveContainerProperty(element, cascade, property, out var declaring);
+            return ResolveContainerLength(size, declaring);
+        }
     }
 
     /// <summary>
@@ -466,17 +481,51 @@ public sealed partial class CssStyleEngine
         return words;
     }
 
-    /// <summary>Resolves a size that a container declares to a content-box pixel length, or <c>null</c>
-    /// when it needs layout (<c>auto</c>/percentage) or does not parse.</summary>
-    private double? ResolveContainerLength(string? value)
+    /// <summary>Resolves a size that a container has from <paramref name="declaring"/>, which is itself or an
+    /// element it inherits from, to a content-box pixel length, or <c>null</c> when it needs layout
+    /// (<c>auto</c>/percentage) or does not parse.</summary>
+    private double? ResolveContainerLength(string? value, DomElement declaring)
     {
         if (string.IsNullOrWhiteSpace(value))
             return null;
         var v = value.Trim();
         if (v.Equals("auto", StringComparison.OrdinalIgnoreCase) || v.Contains('%'))
             return null;
-        var px = CssLengthParser.ParseToPixels(v, _environment.ViewportWidth, _environment.ViewportHeight);
+        DomElement? root = null;
+        var px = ContainerLengthToPixels(v, declaring, ref root);
         return double.IsNaN(px) ? null : Math.Max(0, px);
+    }
+
+    /// <summary>
+    /// The pixels of a bound or of a declared size, or NaN if the engine cannot read it. Both are read here, so that
+    /// the two sides of a comparison agree on the viewport and on the font sizes.
+    /// </summary>
+    /// <param name="element">The element whose font size an <c>em</c> is.</param>
+    /// <param name="root">
+    /// The root, whose font size a <c>rem</c> is. If it is null it is looked for once there is a <c>rem</c>: it can be
+    /// far up, and with shadow trees on the way that takes some time.
+    /// </param>
+    private double ContainerLengthToPixels(string length, DomElement element, ref DomElement? root)
+    {
+        // Only a font size that counts is looked for: that of an element can take the cascades of all around it.
+        double? em = null, rem = null;
+        for (var index = IndexOfEm(0); index >= 0; index = IndexOfEm(index + 2))
+        {
+            if (index > 0 && length[index - 1] is 'r' or 'R')
+                rem ??= RendererFontSizeOf(root ??= RootOf(element)).Calculated;
+            else
+                em ??= RendererFontSizeOf(element).Calculated;
+        }
+
+        var (width, height) = (_environment.ViewportWidth, _environment.ViewportHeight);
+        if (em is null && rem is null)
+            return CssLengthParser.ParseToPixels(length, width, height);
+
+        // Where a rem is 100px, 8.2rem come out as 819.9999999999999px, and 820px would be more than that.
+        var px = CssLengthParser.ParseToPixels(length, width, height, rootWritingMode: null, em ?? 0, rem ?? 0);
+        return Math.Round(px, 6);
+
+        int IndexOfEm(int start) => length.IndexOf("em", start, StringComparison.OrdinalIgnoreCase);
     }
 
     // ---- Condition evaluation ---------------------------------------------
@@ -869,11 +918,12 @@ public sealed partial class CssStyleEngine
         if (bounds.Count == 0 || !TryGetAxisSize(name, ref containers, out var size))
             return null;
 
+        var container = containers.Size!;
         var matches = true;
         foreach (var (range, value) in bounds)
         {
             // Read every bound, also once one has failed: `(200px < width < 50%)` is unknown.
-            if (ParseFeatureLength(value) is not { } bound)
+            if (ParseFeatureLength(value, container) is not { } bound)
                 return null;
 
             // A size that needs layout satisfies no bound: false and not unknown, see the remarks above.
@@ -927,16 +977,15 @@ public sealed partial class CssStyleEngine
     }
 
     /// <summary>
-    /// The pixels of a bound, or null if the engine cannot read it: a percentage, a container unit, a
-    /// viewport unit without a viewport, or no length at all. The viewport is the one
-    /// <see cref="ResolveContainerLength"/> takes, so that the two sides of a comparison agree on it.
+    /// The pixels of a bound for <paramref name="container"/>, or null if the engine cannot read it: a
+    /// percentage, a container unit, a viewport unit without a viewport, or no length at all.
     /// </summary>
-    private double? ParseFeatureLength(string value)
+    private double? ParseFeatureLength(string value, ContainerBox container)
     {
         var v = value.Trim();
         if (v.Length == 0 || v.Contains('%'))
             return null;
-        var px = CssLengthParser.ParseToPixels(v, _environment.ViewportWidth, _environment.ViewportHeight);
+        var px = ContainerLengthToPixels(v, container.Element, ref container.Root);
         return double.IsNaN(px) ? null : px;
     }
 }

@@ -2,7 +2,7 @@ namespace Broiler.CSS.Tests;
 
 /// <summary>
 /// The math functions of CSS Values 4 §10 through both entry points of <see cref="CssLengthParser"/>:
-/// <c>ParseLength</c>, which layout sizes boxes with, and <see cref="CssLengthParser.ParseToPixels"/>,
+/// <c>ParseLength</c>, which layout sizes boxes with, and <c>ParseToPixels</c>,
 /// which the style engine reads media queries and shorthands with.
 /// <para>
 /// REGRESSION GUARD: the two had an evaluator each, and each lacked something the other knew.

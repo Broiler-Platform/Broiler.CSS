@@ -145,4 +145,46 @@ public sealed class CssRootFontSizeTests
         Assert.NotNull(typeof(CssLengthParser).GetMethod(nameof(CssLengthParser.GetActualBorderWidth),
             [typeof(string), typeof(double)]));
     }
+
+    // ---- Without the metrics of a font ----------------------------------------
+
+    /// <summary>
+    /// <c>ParseToPixels</c> has a viewport of its own, and can take both font sizes. A container query has them, and
+    /// the callers that do not give them get the default one, as before.
+    /// </summary>
+    [Theory]
+    [InlineData("10em", 200, 160)]
+    [InlineData("10rem", 100, 160)]
+    [InlineData("10REM", 100, 160)]
+    [InlineData("calc(1em + 1rem)", 30, 32)]
+    [InlineData("max(10rem, 4em)", 100, 160)]
+    [InlineData("calc(10vw - 1rem)", 90, 84)]
+    // No other unit goes by them.
+    [InlineData("10ex", 80, 80)]
+    [InlineData("10ch", 80, 80)]
+    [InlineData("10ic", 160, 160)]
+    [InlineData("10lh", 192, 192)]
+    [InlineData("10rlh", 192, 192)]
+    [InlineData("75pt", 100, 100)]
+    [InlineData("10px", 10, 10)]
+    [InlineData("10", 10, 10)]
+    public void ParseToPixels_Can_Take_The_Font_Sizes(string value, double expected, double expectedWithoutThem)
+    {
+        Assert.Equal(expected, CssLengthParser.ParseToPixels(value, 1000, 800, null, emFactor: 20, rootEmFactor: RootEm), 6);
+        Assert.Equal(expectedWithoutThem, CssLengthParser.ParseToPixels(value, 1000, 800), 6);
+    }
+
+    /// <summary>A percentage is no length to it, unless the caller says what it is of. That can be 0.</summary>
+    [Theory]
+    [InlineData(null, double.NaN)]
+    [InlineData(40.0, 30)]
+    [InlineData(0.0, 10)]
+    public void ParseToPixels_Can_Take_What_A_Percentage_Is_Of(double? hundredPercent, double expected) =>
+        Assert.Equal(expected, CssLengthParser.ParseToPixels("calc(50% + 1rem)", 1000, 800, null, 20, RootEm, hundredPercent), 6);
+
+    /// <summary>As for the two above, an assembly that was compiled before calls it by these parameters.</summary>
+    [Fact]
+    public void ParseToPixels_Is_Still_There_Without_The_Font_Sizes() =>
+        Assert.NotNull(typeof(CssLengthParser).GetMethod(nameof(CssLengthParser.ParseToPixels),
+            [typeof(string), typeof(int), typeof(int), typeof(string)]));
 }
