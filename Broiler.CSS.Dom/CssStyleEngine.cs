@@ -997,10 +997,10 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
         foreach (var (prop, head) in winners)
         {
             var current = head;
-            while (current.NextTier is not null &&
-                   string.Equals(current.Value, "revert-layer", StringComparison.OrdinalIgnoreCase))
+            while (string.Equals(current.Value, "revert-layer", StringComparison.OrdinalIgnoreCase) &&
+                   current.NextLowerLayer() is { } lower)
             {
-                current = current.NextTier;
+                current = lower;
             }
             map[prop] = current.Value;
         }
@@ -1430,6 +1430,9 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
 
         public bool IsInline => Specificity == int.MaxValue;
 
+        // The place of the origin among normal declarations, which CascadeRank reverses for important ones.
+        private int OriginOrder => Rank >= 3 ? 5 - Rank : Rank;
+
         public bool Beats(CascadeSlot other)
         {
             if (Rank != other.Rank)
@@ -1445,6 +1448,42 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
                 return Specificity > other.Specificity;
 
             return Order >= other.Order;
+        }
+
+        /// <summary>
+        /// The slot that <c>revert-layer</c> in this one rolls back to: the next one in the cascade that is
+        /// in a lower layer, or null if none is.
+        /// </summary>
+        /// <remarks>
+        /// <para>
+        /// Which of two layers is the lower one does not depend on importance: it is the one whose normal
+        /// declarations lose. An important <c>revert-layer</c> therefore takes back the normal declarations
+        /// of its layer as well, and everything between the two, which is from higher layers and origins.
+        /// This is what Chromium does.
+        /// </para>
+        /// <para>
+        /// The style attribute is the exception, as it is above the sheets for important declarations too.
+        /// Theirs are between its two levels, but in a lower layer, so an important <c>revert-layer</c> in
+        /// the attribute does not skip them.
+        /// </para>
+        /// </remarks>
+        public CascadeSlot? NextLowerLayer()
+        {
+            var slot = NextTier;
+            while (slot is not null && !slot.IsInLowerLayerThan(this))
+                slot = slot.NextTier;
+            return slot;
+        }
+
+        private bool IsInLowerLayerThan(CascadeSlot other)
+        {
+            if (OriginOrder != other.OriginOrder)
+                return OriginOrder < other.OriginOrder;
+
+            if (IsInline != other.IsInline)
+                return other.IsInline;
+
+            return LayerIndex < other.LayerIndex;
         }
     }
 
