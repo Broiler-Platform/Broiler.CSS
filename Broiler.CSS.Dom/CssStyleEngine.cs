@@ -73,7 +73,7 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
     // initial-value backfill) that the HtmlBridge's GetComputedProps consumes. Keyed by
     // element (principal box; pseudo-elements are not on this recursion). Cleared with
     // _cache in InvalidateAll, so it shares the exact same correctness lifecycle.
-    private readonly ConcurrentDictionary<(DomElement Element, string? Pseudo, RenderMode Mode), IReadOnlyDictionary<string, string>> _sparseCache = new();
+    private readonly ConcurrentDictionary<(DomElement Element, string? Pseudo, RenderMode Mode), CssComputedStyle> _sparseCache = new();
     // Memoizes the declared cascade winners (stylesheets + optional inline) per
     // (element, pseudo, includeInline). The declared cascade is the hot inner step
     // shared by every GetComputedStyle/GetCascadedStyle/GetCascadedDeclaredValues
@@ -99,6 +99,8 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
     // the memo each would look for it up to the nearest ancestor that declares one. Same lifecycle and
     // generation guard as the others.
     private readonly ConcurrentDictionary<(DomElement Element, RenderMode Mode), string?> _textColorCache = new();
+    // And their font size in the renderer (RendererFontSizeOf), for the same reason.
+    private readonly ConcurrentDictionary<(DomElement Element, RenderMode Mode), RendererFontSize> _fontSizeCache = new();
     // The flow that elements pass down to their children (FlowOf), by render mode. Most documents declare
     // none, and without the memo each element with a flow-relative property and each size container would
     // mean a walk up to the root. Same lifecycle and generation guard as the others, but not sharded, and
@@ -307,7 +309,9 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
     /// Computes the immutable computed style for <paramref name="element"/>,
     /// optionally for a <paramref name="pseudoElement"/> such as
     /// <c>"::before"</c>. Results are cached until a relevant DOM mutation or a
-    /// stylesheet/environment change invalidates them.
+    /// stylesheet/environment change invalidates them. As in browsers, a flow-relative
+    /// longhand such as <c>margin-inline-start</c> always has the value of the physical one
+    /// that it stands for on the element, which is up to its writing mode and direction.
     /// </summary>
     public CssComputedStyle GetComputedStyle(
         DomElement element,
@@ -333,7 +337,7 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
         // (last writer wins). A computation that raced an invalidation is returned but not stored:
         // stored, it would outlive the InvalidateAll that should have discarded it.
         var generation = CaptureCacheGeneration();
-        var snapshot = new CssComputedStyle(ComputeStyle(element, normalizedPseudo, []));
+        var snapshot = ComputeStyle(element, normalizedPseudo, []);
         StoreIfCurrent(_cache, key, snapshot, generation);
         return snapshot;
     }
@@ -385,7 +389,7 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
         // also every descendant's inheritance source, so the caller gets a copy: handing out the
         // cached instance let a caller that owns its result, as documented, edit later answers.
         if (sparseInheritance && pseudoElement is null)
-            return ResolveColors(new(GetSparseComputedStyleInternal(element, []), StringComparer.OrdinalIgnoreCase));
+            return ResolveColors(GetSparseComputedStyleInternal(element, []));
 
         return ResolveColors(ComputeStyle(
             element,
@@ -396,14 +400,15 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
     }
 
     /// <summary>
-    /// Gives each color in <paramref name="style"/> that is <c>currentcolor</c> the value that it reads as in a
-    /// <see cref="CssComputedStyle"/>.
+    /// A new map with what is in that of <paramref name="style"/>, but for each color that is <c>currentcolor</c> the
+    /// value that it reads as.
     /// </summary>
-    private static Dictionary<string, string> ResolveColors(Dictionary<string, string> style)
+    private static Dictionary<string, string> ResolveColors(CssComputedStyle style)
     {
-        foreach (var (property, value) in SnapshotWhere(style, static (_, value) => IsKeyword(value, "currentcolor")))
-            style[property] = CssComputedStyle.Resolve(style, property, value);
-        return style;
+        var map = new Dictionary<string, string>(style.AsMap(), StringComparer.OrdinalIgnoreCase);
+        foreach (var (property, value) in SnapshotWhere(map, static (_, value) => IsKeyword(value, "currentcolor")))
+            map[property] = CssComputedStyle.Resolve(map, property, value);
+        return map;
     }
 
     /// <summary>
@@ -462,6 +467,10 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
     /// A flow-relative longhand and the physical one that it stands for on this element are one property, and
     /// what wins in the cascade is there by the physical name. Only in vertical text a size that is declared by
     /// its flow-relative name alone keeps that, by which the renderer knows the axis.
+    /// </para>
+    /// <para>
+    /// A line height in em is in px here, and so are the other lengths that are inherited, as the renderer lets an
+    /// element inherit what is written, and that would be of its own font size.
     /// </para>
     /// <para>
     /// A border that is declared without a color is <c>currentcolor</c>, and so can a background be. The renderer
@@ -614,7 +623,7 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
         // font-weight, never to backfill inherited properties (the renderer's own InheritStyle
         // does that). Few elements declare either, so it is computed when first asked for.
         var parentProps = new Lazy<IReadOnlyDictionary<string, string>?>(
-            () => GetInheritedStyle(InheritanceParent(element, pseudoElement), ancestorsInProgress),
+            () => GetInheritedStyle(InheritanceParent(element, pseudoElement), ancestorsInProgress)?.AsMap(),
             LazyThreadSafetyMode.None);
 
         // 1. Cascade declarations from all registered stylesheets and, when requested,
@@ -644,8 +653,10 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
         FoldInheritKeyword(computed, parentProps, forRenderer: true);
 
         // 7. Last, as what a size inherits is that of the same physical name.
-        NameForRenderer(computed, GetCascadedDeclarationMap(element, pseudoElement, includeInlineStyle).Logical);
+        NameForRenderer(computed, GetCascadedDeclarationMap(element, pseudoElement, includeInlineStyle));
         ResolveCurrentColorForRenderer(computed, element, pseudoElement);
+        if (MayHaveFontRelativeLengths(computed) && FontSizeInRenderer(computed, element, pseudoElement) is { } fontSize)
+            ResolveFontRelativeLengths(computed, fontSize);
 
         return computed;
     }
@@ -662,7 +673,7 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
     /// it. Null without a parent, and for one whose own style is in progress: a cycle in a malformed
     /// tree.
     /// </summary>
-    private IReadOnlyDictionary<string, string>? GetInheritedStyle(
+    private CssComputedStyle? GetInheritedStyle(
         DomElement? parent,
         HashSet<DomElement> ancestorsInProgress,
         bool sparse = false)
@@ -674,7 +685,7 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
         {
             return sparse
                 ? GetSparseComputedStyleInternal(parent, ancestorsInProgress)
-                : GetComputedStyleInternal(parent, ancestorsInProgress).AsMap();
+                : GetComputedStyleInternal(parent, ancestorsInProgress);
         }
         finally
         {
@@ -874,7 +885,7 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
             return cached;
 
         var generation = CaptureCacheGeneration();
-        var snapshot = new CssComputedStyle(ComputeStyle(element, pseudoElement: null, ancestorsInProgress));
+        var snapshot = ComputeStyle(element, pseudoElement: null, ancestorsInProgress);
         StoreIfCurrent(_cache, key, snapshot, generation);
         return snapshot;
     }
@@ -882,7 +893,7 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
     // Cached sparse projection used as the inheritance source when sparseInheritance is on.
     // Mirrors GetComputedStyleInternal (element-keyed, cleared by InvalidateAll) so the
     // sparse recursion stays ~O(N) instead of recomputing every ancestor per query.
-    private IReadOnlyDictionary<string, string> GetSparseComputedStyleInternal(
+    private CssComputedStyle GetSparseComputedStyleInternal(
         DomElement element, HashSet<DomElement> ancestorsInProgress)
     {
         var key = (element, (string?)null, RenderMode.Current);
@@ -890,14 +901,14 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
             return cached;
 
         var generation = CaptureCacheGeneration();
-        IReadOnlyDictionary<string, string> computed = ComputeStyle(
+        var computed = ComputeStyle(
             element, pseudoElement: null, ancestorsInProgress,
             backfillInitials: false, sparseInheritance: true);
         StoreIfCurrent(_sparseCache, key, computed, generation);
         return computed;
     }
 
-    private Dictionary<string, string> ComputeStyle(
+    private CssComputedStyle ComputeStyle(
         DomElement element,
         string? pseudoElement,
         HashSet<DomElement> ancestorsInProgress,
@@ -906,9 +917,22 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
     {
         // Inheritance source: the parent element's computed style (full), or its sparse
         // projection when sparseInheritance is set; for a pseudo-element, the originating
-        // element's.
-        var parentElement = InheritanceParent(element, pseudoElement);
-        var parentProps = GetInheritedStyle(parentElement, ancestorsInProgress, sparseInheritance);
+        // element's. That takes a recursive call for every ancestor, so it comes before the
+        // method that computes the style, which would take much more room on the stack each time.
+        var parent = GetInheritedStyle(InheritanceParent(element, pseudoElement), ancestorsInProgress, sparseInheritance);
+        return ComputeStyleFrom(parent, element, pseudoElement, ancestorsInProgress, backfillInitials, sparseInheritance);
+    }
+
+    /// <summary>What <see cref="ComputeStyle"/> computes, with the style of the <paramref name="parent"/> at hand.</summary>
+    private CssComputedStyle ComputeStyleFrom(
+        CssComputedStyle? parent,
+        DomElement element,
+        string? pseudoElement,
+        HashSet<DomElement> ancestorsInProgress,
+        bool backfillInitials,
+        bool sparseInheritance)
+    {
+        var parentProps = parent?.AsMap();
         var parentStyle = new Lazy<IReadOnlyDictionary<string, string>?>(parentProps);
 
         // 1-2. Stylesheet and inline declarations share one origin-aware cascade.
@@ -942,7 +966,7 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
         if (!sparseInheritance)
         {
             FoldInheritKeyword(computed, parentStyle, forRenderer: false);
-            ResolveComputedFontSize(computed, parentElement, parentProps, ancestorsInProgress);
+            ResolveComputedFontSize(computed, InheritanceParent(element, pseudoElement), parentProps, ancestorsInProgress);
         }
 
         // 7. Inheritance backfill for inherited properties not otherwise set. In SVG an attribute can
@@ -961,6 +985,15 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
             }
         }
 
+        // 7b. As in 6b, for the other lengths that are inherited. The font size can be inherited itself.
+        if (!sparseInheritance && MayHaveFontRelativeLengths(computed))
+        {
+            if (TryGetComputedFontSizePx(computed, out var fontSize))
+                ResolveFontRelativeLengths(computed, fontSize);
+            else if (!computed.ContainsKey("font-size"))
+                ResolveFontRelativeLengths(computed, InitialFontSizePx);
+        }
+
         // 8. Initial values for everything still unset. Skipped for the sparse
         // projection (see GetSparseComputedStyle), whose consumers require an
         // undeclared property to read back as absent (null) rather than as its
@@ -972,10 +1005,23 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
         }
 
         ApplyApproximateFormControlComputedSizes(computed, element);
-        ApplyLogicalSizeAliases(computed);
-        AddLogicalNames(computed, GetCascadedDeclarationMap(element, pseudoElement, includeInlineStyle: true).Logical);
 
-        return computed;
+        // 9. The flow-relative names. A full style finds them by its flow when it is asked for them. That is the
+        // flow of the parent's style and what the element declares, so no search up the tree is needed for it. The
+        // sparse projection is a map, and has in it those of the sizes and the ones that are declared.
+        var cascade = GetCascadedDeclarationMap(element, pseudoElement, includeInlineStyle: true);
+        if (backfillInitials)
+        {
+            CompleteRadius(computed, cascade.Values);
+            return new CssComputedStyle(computed)
+            {
+                Flow = DeclaredFlow(element, pseudoElement, cascade, parent?.Flow ?? CssFlow.Initial),
+            };
+        }
+
+        ApplyLogicalSizeAliases(computed);
+        AddLogicalNames(computed, cascade.Logical);
+        return new CssComputedStyle(computed);
     }
 
     // ---- Cascade -----------------------------------------------------------
@@ -1384,6 +1430,7 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
             AddDeclarations(winners, declarations, pseudoElement, CssRuleSource.WithoutTree(CssOrigin.Author), CssCascadeLayerOrder.UnlayeredIndex, match, ref order);
         }
 
+        FileRadius(winners);
         SpreadAll(winners);
         var logical = FileLogicalDeclarations(element, pseudoElement, inline, winners);
         return DeclarationsOf(winners, logical);
@@ -1758,7 +1805,8 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
         // because it keeps any already-present longhand regardless of origin. Seeding
         // each longhand with the shorthand's rank/specificity/proximity/order lets the
         // ordinary cascade comparison resolve shorthand-vs-longhand precedence.
-        var others = ShorthandLonghands(property, value);
+        // `border-radius` does so only where a corner is declared: see FileRadius.
+        var others = IsKeyword(property, "border-radius") ? [] : ShorthandLonghands(property, value);
         var unprefixed = CssPropertyNames.StripVendorPrefix(property);
         if (!string.Equals(unprefixed, property, StringComparison.Ordinal))
             others = [.. others, new Longhand(unprefixed, value, null)];
@@ -1930,6 +1978,11 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
             [property] = Calculate(property, value),
         };
         ExpandCssShorthands(expanded);
+
+        // Not in that expansion, as HtmlBridge has it for its own maps: see CssStyleEngine.Corners.cs.
+        if (IsKeyword(property, "border-radius"))
+            SplitRadius(expanded, expanded[property]);
+
         expanded.Remove(property);
         return expanded;
     }

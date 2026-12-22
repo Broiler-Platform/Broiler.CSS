@@ -11,6 +11,10 @@ namespace Broiler.CSS.Dom.Tests;
 /// right, whatever the direction of the element. Borders and sizes, which the renderer knows by these names, did
 /// not compete with the physical ones.
 /// </para>
+/// <para>
+/// REGRESSION GUARD: a script found one of these names only if that very name was declared, and else the empty
+/// string. Browsers always have the value of the property that it stands for.
+/// </para>
 /// </summary>
 /// <remarks>The expected values are the ones Chromium computes.</remarks>
 public sealed class CssStyleEngineLogicalPropertyTests
@@ -63,6 +67,31 @@ public sealed class CssStyleEngineLogicalPropertyTests
         Assert.All(Styles(page, pseudoElement), entry =>
             Assert.Equal($"{entry.Reader}: {expected}", $"{entry.Reader}: {Margins(entry.Style)}"));
 
+    /// <summary>
+    /// What a script finds by the name of a property, which it can ask for. It also gets an object with all of them,
+    /// each once, that HtmlBridge makes of <see cref="CssComputedStyle.Properties"/>.
+    /// </summary>
+    private static string ForScript(Page page, string property, string? pseudoElement = null)
+    {
+        var style = page.Engine.GetComputedStyle(page.Div, pseudoElement: pseudoElement);
+        var value = style.GetPropertyValue(property);
+        Assert.Equal(value, style.Properties.ToDictionary(StringComparer.OrdinalIgnoreCase)[property]);
+        return value;
+    }
+
+    /// <summary>
+    /// Asserts that the lines of the div, or of its pseudo-element, start at <paramref name="side"/>. A margin at
+    /// their start is there for everyone, and one that is declared for that side a script finds at their start.
+    /// </summary>
+    private static void AssertInlineStart(
+        string side, string css, string? sectionDir = null, string? divDir = null, string? pseudoElement = null)
+    {
+        AssertMargins($"{side} 5px", With("margin-inline-start"), pseudoElement);
+        Assert.Equal("5px", ForScript(With($"margin-{side}"), "margin-inline-start", pseudoElement));
+
+        Page With(string margin) => Build($"{css} div{pseudoElement} {{ {margin}: 5px; }}", "", sectionDir, divDir);
+    }
+
     [Theory]
     [InlineData("horizontal-tb", "ltr", "top", "bottom", "left", "right")]
     [InlineData("horizontal-tb", "rtl", "top", "bottom", "right", "left")]
@@ -106,6 +135,11 @@ public sealed class CssStyleEngineLogicalPropertyTests
             Assert.Equal(values, edges.Select(edge => computed.GetPropertyValue(logical.Replace("*", edge))));
             var cascaded = page.Engine.GetCascadedStyle(page.Div);
             Assert.DoesNotContain(edges, edge => cascaded.ContainsKey(logical.Replace("*", edge)));
+
+            // So does a script if it is the physical ones that are declared.
+            declarations = sides.Select((side, index) => $"{physical.Replace("*", side)}: {values[index]};");
+            page = Build($"section {{ writing-mode: {writingMode}; direction: {direction}; }} div {{ {string.Concat(declarations)} }}");
+            Assert.Equal(values, edges.Select(edge => ForScript(page, logical.Replace("*", edge))));
         }
     }
 
@@ -132,13 +166,84 @@ public sealed class CssStyleEngineLogicalPropertyTests
     [Theory]
     [InlineData("horizontal-tb", "1px", "2px")]
     [InlineData("vertical-rl", "2px", "1px")]
+    [InlineData("vertical-lr", "2px", "1px")]
+    [InlineData("sideways-rl", "2px", "1px")]
+    [InlineData("sideways-lr", "2px", "1px")]
     public void A_Script_Finds_Every_Size_By_Its_Flow_Relative_Name_Too(string writingMode, string inline, string block)
     {
-        var page = Build($"section {{ writing-mode: {writingMode}; }} div {{ width: 1px; height: 2px; }}");
-        var computed = page.Engine.GetComputedStyle(page.Div);
+        foreach (var bound in new[] { "", "min-", "max-", "contain-intrinsic-" })
+        {
+            var page = Build($"section {{ writing-mode: {writingMode}; }} div {{ {bound}width: 1px; {bound}height: 2px; }}");
 
-        Assert.Equal(inline, computed.GetPropertyValue("inline-size"));
-        Assert.Equal(block, computed.GetPropertyValue("block-size"));
+            Assert.Equal(inline, ForScript(page, bound + "inline-size"));
+            Assert.Equal(block, ForScript(page, bound + "block-size"));
+        }
+    }
+
+    [Theory]
+    [InlineData("margin-left: 10px", "margin-inline-start", "10px")]
+    [InlineData("margin-left: 10px; direction: rtl", "margin-inline-end", "10px")]
+    [InlineData("margin-left: 10px; direction: rtl", "margin-inline-start", "0px")]
+    [InlineData("padding-top: 10px", "padding-block-start", "10px")]
+    [InlineData("left: 10px", "inset-inline-start", "10px")]
+    [InlineData("border-left: 1px solid red", "border-inline-start-width", "1px")]
+    [InlineData("min-height: 110px", "min-block-size", "110px")]
+    // One of the names is declared, and another one is asked for.
+    [InlineData("margin: 1px; margin-inline-start: 10px", "margin-inline-end", "1px")]
+    [InlineData("margin: 1px; margin-inline: 10px 20px", "margin-block-end", "1px")]
+    [InlineData("inline-size: 10px; min-width: 20px", "min-inline-size", "20px")]
+    // The value is the computed one.
+    [InlineData("--m: 10px; margin-left: var(--m)", "margin-inline-start", "10px")]
+    [InlineData("margin-left: calc(4px + 6px)", "margin-inline-start", "10px")]
+    [InlineData("margin-left: 10px; margin-left: 20", "margin-inline-start", "10px")]
+    [InlineData("margin-left: 10px; margin-left: var(--none)", "margin-inline-start", "0px")]
+    [InlineData("margin: inherit; direction: rtl", "margin-inline-start", "2px")]
+    [InlineData("all: inherit; direction: rtl", "margin-inline-start", "2px")]
+    [InlineData("width: inherit; writing-mode: vertical-rl", "block-size", "5px")]
+    [InlineData("MARGIN-LEFT: 10px", "Margin-Inline-Start", "10px")]
+    // A border without a color has that of the text.
+    [InlineData("color: rgb(3, 3, 3)", "border-inline-start-color", "rgb(3, 3, 3)")]
+    [InlineData("color: rgb(3, 3, 3); border-left: 1px solid; direction: rtl", "border-inline-end-color", "rgb(3, 3, 3)")]
+    [InlineData("color: rgb(3, 3, 3); border: 1px solid red; border-color: currentcolor", "border-block-end-color", "rgb(3, 3, 3)")]
+    // What is not declared has its initial value.
+    [InlineData("", "margin-inline-start", "0px")]
+    [InlineData("", "padding-block-end", "0px")]
+    [InlineData("", "inset-inline-end", "auto")]
+    [InlineData("", "border-block-start-width", "0px")]
+    [InlineData("", "border-inline-end-style", "none")]
+    [InlineData("", "border-inline-start-color", "rgb(0, 0, 0)")]
+    [InlineData("", "inline-size", "auto")]
+    [InlineData("", "min-block-size", "0px")]
+    [InlineData("", "max-inline-size", "none")]
+    public void A_Script_Finds_A_Name_That_Is_Not_Declared(string declarations, string property, string expected) =>
+        Assert.Equal(expected, ForScript(Build(
+            $"section {{ margin: 1px 2px 3px 4px; width: 5px; }} div {{ {declarations} }}"), property));
+
+    // Who else reads a style takes a name that is there for a declared one.
+    [Fact]
+    public void Only_A_Script_Finds_A_Name_That_Is_Not_Declared()
+    {
+        var page = Build("div { margin-left: 1px; padding-block-start: 2px; }");
+
+        Assert.Equal("margin-left, padding-top", Names(page.Engine.GetCascadedStyle(page.Div)));
+        Assert.Equal("margin-left, padding-block-start, padding-top", Names(page.Engine.GetCascadedDeclaredValues(page.Div)));
+        Assert.Equal("block-size, height, inline-size, margin-left, padding-block-start, padding-top, width",
+            Names(page.Engine.GetSparseComputedStyle(page.Div, sparseInheritance: true)));
+
+        static string Names(IReadOnlyDictionary<string, string> style) => string.Join(", ", style.Keys.Order(StringComparer.Ordinal));
+    }
+
+    // Each element of a page has a style, and hardly any is asked for one of these names. So a style has them only
+    // when it is asked, declared or not.
+    [Fact]
+    public void A_Style_Does_Not_Keep_The_Names()
+    {
+        var page = Build("section { direction: rtl; } div { margin-inline: 1px 2px; inline-size: 3px; left: 4px; }");
+        var style = page.Engine.GetComputedStyle(page.Div);
+
+        Assert.DoesNotContain(style.AsMap().Keys, static name => CssFlow.Initial.PhysicalNameOf(name) is not null);
+        Assert.Equal(("1px", "3px", "4px"),
+            (ForScript(page, "margin-inline-start"), ForScript(page, "inline-size"), ForScript(page, "inset-inline-end")));
     }
 
     // The renderer lays out vertical text as horizontal text, which it then turns, and takes a width without a
@@ -288,8 +393,9 @@ public sealed class CssStyleEngineLogicalPropertyTests
     [InlineData("section { writing-mode: vertical-rl; } div { writing-mode: horizontal-tb; }", "left")]
     [InlineData("section { writing-mode: vertical-rl; } div { writing-mode: initial; }", "left")]
     [InlineData("section { writing-mode: vertical-rl; } div { writing-mode: foo; }", "top")]
-    public void The_Flow_Is_Declared_Or_Inherited(string css, string side) =>
-        AssertMargins($"{side} 5px", Build(css + " div { margin-inline-start: 5px; }"));
+    [InlineData("section { writing-mode: vertical-rl; } div { all: initial; }", "left")]
+    [InlineData("section { writing-mode: vertical-rl; } div { all: unset; }", "top")]
+    public void The_Flow_Is_Declared_Or_Inherited(string css, string side) => AssertInlineStart(side, css);
 
     // The attribute counts where the cascade has no direction. HtmlBridge has no user-agent sheet that says so.
     [Theory]
@@ -308,7 +414,7 @@ public sealed class CssStyleEngineLogicalPropertyTests
     [InlineData(null, "rtl", "div { direction: foo; }", "right")]
     [InlineData(null, "rtl", "div { writing-mode: vertical-rl; }", "bottom")]
     public void The_Dir_Attribute_Is_A_Direction(string? sectionDir, string? divDir, string css, string side) =>
-        AssertMargins($"{side} 5px", Build(css + " div { margin-inline-start: 5px; }", "", sectionDir, divDir));
+        AssertInlineStart(side, css, sectionDir, divDir);
 
     [Theory]
     [InlineData("div { direction: rtl; }", null, "right")]
@@ -319,7 +425,7 @@ public sealed class CssStyleEngineLogicalPropertyTests
     [InlineData("div { direction: ltr; }", "rtl", "left")]
     [InlineData("div::before { direction: ltr; }", "rtl", "left")]
     public void A_Pseudo_Element_Inherits_The_Flow_Of_Its_Element(string css, string? dir, string side) =>
-        AssertMargins($"{side} 5px", Build(css + " div::before { margin-inline-start: 5px; }", divDir: dir), "::before");
+        AssertInlineStart(side, css, divDir: dir, pseudoElement: "::before");
 
     // HtmlBridge asks for what the sheets declare, and puts the inline style over it itself. The inline style
     // still has a say in where the sides are.
@@ -378,6 +484,27 @@ public sealed class CssStyleEngineLogicalPropertyTests
         page.Engine.InvalidateComputedStyleCaches(new HashSet<DomElement> { page.Section, page.Div });
 
         AssertMargins("right 5px", page);
+    }
+
+    // A style is a snapshot. It has the sides of its time, and the next one has those of the new direction.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void A_Style_Has_The_Flow_That_It_Was_Made_With(bool byHost)
+    {
+        var page = Build("div { margin-left: 1px; margin-right: 2px; }");
+        var direction = "ltr";
+        page.Engine.SetInlineStyleSource(element => element == page.Section ? $"direction: {direction}" : null);
+        var style = page.Engine.GetComputedStyle(page.Div);
+
+        direction = "rtl";
+        if (byHost)
+            page.Engine.InvalidateComputedStyleCaches(new HashSet<DomElement> { page.Section, page.Div });
+        else
+            page.Section.SetAttribute("style", "direction: rtl");
+
+        Assert.Equal("2px", ForScript(page, "margin-inline-start"));
+        Assert.Equal("1px", style.GetPropertyValue("margin-inline-start"));
     }
 
     // The flow is looked for up to the root, but each element is asked once, and in a list and not on the stack.

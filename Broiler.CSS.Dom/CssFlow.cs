@@ -17,7 +17,7 @@ internal sealed class CssFlow
         ["horizontal-tb", "vertical-rl", "vertical-lr", "sideways-rl", "sideways-lr"];
 
     /// <summary>
-    /// The flow-relative properties: the longhands, each with its index in <see cref="_physicalNames"/>, and the
+    /// The flow-relative properties: the longhands, each with its index in <see cref="Longhands"/>, and the
     /// shorthands, each with its longhands. They are in one table because every declaration is looked up in it.
     /// </summary>
     private static readonly FrozenDictionary<string, (int Index, string[]? Longhands)> LogicalProperties =
@@ -35,14 +35,18 @@ internal sealed class CssFlow
 
     private readonly string _writingMode;
     private readonly bool _isRightToLeft;
-    private readonly string[] _physicalNames;
 
     private CssFlow(string writingMode, bool isRightToLeft)
     {
         _writingMode = writingMode;
         _isRightToLeft = isRightToLeft;
-        _physicalNames = [.. Names(writingMode, isRightToLeft).Select(static name => name.Physical)];
+        Longhands = [.. Names(writingMode, isRightToLeft)];
     }
+
+    /// <summary>
+    /// Every flow-relative longhand with the physical one that it stands for, in the same order for every flow.
+    /// </summary>
+    public (string Logical, string Physical)[] Longhands { get; }
 
     /// <summary>Whether the lines are vertical, so that the inline size is the height.</summary>
     public bool IsVertical => CssWritingMode.IsVertical(_writingMode);
@@ -72,7 +76,7 @@ internal sealed class CssFlow
     /// </summary>
     public string? PhysicalNameOf(string property) =>
         LogicalProperties.TryGetValue(property, out var entry) && entry.Longhands is null
-            ? _physicalNames[entry.Index]
+            ? Longhands[entry.Index].Physical
             : null;
 
     /// <summary>
@@ -128,6 +132,17 @@ internal sealed class CssFlow
                 foreach (var part in new[] { "width", "style", "color" })
                     yield return ($"border-{edge}-{part}", $"border-{side}-{part}");
                 yield return ($"inset-{edge}", side);
+            }
+        }
+
+        // border-start-end-radius is that of the corner where the block starts and the line ends. The physical names
+        // have the top or the bottom first.
+        for (var blockEnd = 0; blockEnd < ends.Length; blockEnd++)
+        {
+            for (var inlineEnd = 0; inlineEnd < ends.Length; inlineEnd++)
+            {
+                var corner = isVertical ? $"{inline[inlineEnd]}-{block[blockEnd]}" : $"{block[blockEnd]}-{inline[inlineEnd]}";
+                yield return ($"border-{ends[blockEnd]}-{ends[inlineEnd]}-radius", $"border-{corner}-radius");
             }
         }
 
