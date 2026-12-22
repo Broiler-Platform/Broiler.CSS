@@ -664,7 +664,7 @@ public sealed partial class CssStyleEngine
             or "inset" or "outset";
 
     private static bool IsOverflowKeyword(string value) =>
-        value is "visible" or "hidden" or "scroll" or "auto" or "clip";
+        value is "visible" or "hidden" or "scroll" or "auto" or "clip" or "overlay";
 
     private static bool IsOverscrollBehaviorKeyword(string value) =>
         value is "auto" or "contain" or "none" or "chain";
