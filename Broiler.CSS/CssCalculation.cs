@@ -3,36 +3,36 @@ using System.Globalization;
 
 namespace Broiler.CSS;
 
-/// <summary>What the units of a <see cref="CssLengthExpression{TBases}"/> stand for.</summary>
-internal interface ICssLengthBases
+/// <summary>The units a <see cref="CssCalculation{TUnits}"/> can have, and what they stand for.</summary>
+internal interface ICssUnits
 {
     /// <summary>
-    /// Resolves <paramref name="number"/> of <paramref name="unit"/>, a unit as
-    /// <see cref="CssLengthParser.CanonicalUnit"/> spells it. False when there is nothing to resolve
-    /// it against.
+    /// The <paramref name="value"/> of <paramref name="number"/> in the <paramref name="unit"/> written
+    /// after it, which can be <c>%</c>. The values of all units add up, being pixels for example. False
+    /// for a unit there is not, or that has nothing to be resolved against.
     /// </summary>
-    bool TryToPixels(double number, string unit, out double pixels);
+    bool TryResolve(double number, ReadOnlySpan<char> unit, out double value);
 }
 
-/// <summary>What an expression comes out as: a length in pixels, or a plain number.</summary>
-internal readonly record struct CssLengthResult(double Value, bool IsNumber);
+/// <summary>What a calculation comes out as: a plain number, or a value with a unit.</summary>
+internal readonly record struct CssCalculationResult(double Value, bool IsNumber);
 
 /// <summary>
-/// Evaluates a length as a style sheet writes it: a dimension, a percentage, or the math functions
-/// of CSS Values 4 §10 over them, <c>calc()</c>, <c>min()</c>, <c>max()</c> and <c>clamp()</c>.
+/// Evaluates a value as a style sheet writes it: a number, a dimension, a percentage, or the math
+/// functions of CSS Values 4 §10 over them, <c>calc()</c>, <c>min()</c>, <c>max()</c> and <c>clamp()</c>.
 /// </summary>
 /// <remarks>
 /// <para>
-/// The only evaluator of lengths. <see cref="CssLengthParser"/> had one for <c>ParseLength</c> and one
-/// for <c>ParseToPixels</c>, and each lacked something the other knew: <c>calc(10px * (1 + 2))</c> was
-/// 0 to the first, and <c>calc(min(10px, 20px))</c> was no length to the second. What their callers
-/// really differ in is what a unit stands for, and that is <typeparamref name="TBases"/>: a struct,
-/// because layout evaluates thousands of lengths in a pass and should not allocate for any.
+/// The only evaluator. <see cref="CssLengthParser"/> had one for <c>ParseLength</c> and one for
+/// <c>ParseToPixels</c>, and each lacked something the other knew: <c>calc(10px * (1 + 2))</c> was 0 to
+/// the first, and <c>calc(min(10px, 20px))</c> was no length to the second. What the callers really
+/// differ in is what a unit stands for, and that is <typeparamref name="TUnits"/>. It is a struct for
+/// lengths, of which layout evaluates thousands in a pass, so that none of them allocates.
 /// </para>
 /// <para>The grammar, with a method for each of its rules:
 /// <code>
-/// sum     = product [ [ '+' | '-' ] product ]*        -- all of them numbers, or all lengths
-/// product = value [ [ '*' | '/' ] value ]*            -- at most one length, and never a divisor
+/// sum     = product [ [ '+' | '-' ] product ]*        -- all of them numbers, or all with a unit
+/// product = value [ [ '*' | '/' ] value ]*            -- at most one with a unit, and never a divisor
 /// value   = number [ unit | '%' ]? | [ 'calc' ]? '(' sum ')' | 'clamp(' sum ',' sum ',' sum ')'
 ///         | [ 'min(' | 'max(' ] sum [ ',' sum ]* ')'
 /// </code>
@@ -40,8 +40,8 @@ internal readonly record struct CssLengthResult(double Value, bool IsNumber);
 /// <c>-</c> need no white space around them, and a number may have some before its unit.
 /// </para>
 /// </remarks>
-internal ref struct CssLengthExpression<TBases>
-    where TBases : struct, ICssLengthBases
+internal ref struct CssCalculation<TUnits>
+    where TUnits : ICssUnits
 {
     /// <summary>
     /// How deep functions and parentheses may nest, which is as deep as Chromium lets them. Without a
@@ -50,29 +50,34 @@ internal ref struct CssLengthExpression<TBases>
     private const int MaxNesting = 100;
 
     private readonly ReadOnlySpan<char> _text;
-    private readonly TBases _bases;
+    private readonly TUnits _units;
     private int _position;
     private int _nesting;
 
-    private CssLengthExpression(ReadOnlySpan<char> text, TBases bases)
+    private CssCalculation(ReadOnlySpan<char> text, TUnits units)
     {
         _text = text;
-        _bases = bases;
+        _units = units;
     }
 
-    /// <summary>Evaluates all of <paramref name="text"/>. False when it is not an expression, or has a
-    /// unit that <paramref name="bases"/> cannot resolve.</summary>
-    public static bool TryEvaluate(ReadOnlySpan<char> text, TBases bases, out CssLengthResult result)
+    /// <summary>Evaluates all of <paramref name="text"/>. False when it is no calculation, or has a unit
+    /// that <paramref name="units"/> cannot resolve.</summary>
+    public static bool TryEvaluate(ReadOnlySpan<char> text, TUnits units, out CssCalculationResult result)
     {
-        var expression = new CssLengthExpression<TBases>(text, bases);
-        if (!expression.TryReadSum(out result))
-            return false;
-
-        expression.SkipWhiteSpace();
-        return expression._position == text.Length;
+        var calculation = new CssCalculation<TUnits>(text, units);
+        return calculation.TryReadSum(out result) && calculation.IsAtEnd();
     }
 
-    private bool TryReadSum(out CssLengthResult result)
+    /// <summary>Evaluates <paramref name="text"/> if it is a math function, and nothing besides.</summary>
+    public static bool TryEvaluateFunction(ReadOnlySpan<char> text, TUnits units, out CssCalculationResult result)
+    {
+        result = default;
+        text = text.TrimStart();
+        var calculation = new CssCalculation<TUnits>(text, units);
+        return !text.IsEmpty && char.IsAsciiLetter(text[0]) && calculation.TryReadFunction(out result) && calculation.IsAtEnd();
+    }
+
+    private bool TryReadSum(out CssCalculationResult result)
     {
         if (!TryReadProduct(out result))
             return false;
@@ -90,7 +95,7 @@ internal ref struct CssLengthExpression<TBases>
         }
     }
 
-    private bool TryReadProduct(out CssLengthResult result)
+    private bool TryReadProduct(out CssCalculationResult result)
     {
         if (!TryReadValue(out result))
             return false;
@@ -104,22 +109,27 @@ internal ref struct CssLengthExpression<TBases>
             if (!TryReadValue(out var next))
                 return false;
 
-            // `2em * 3em` is no length, and neither is anything divided by a length or by 0.
+            // `2em * 3em` is no value, and neither is anything divided by a dimension or by 0.
             if (divide ? !next.IsNumber || next.Value == 0 : !next.IsNumber && !result.IsNumber)
                 return false;
 
-            result = new CssLengthResult(
+            result = new CssCalculationResult(
                 divide ? result.Value / next.Value : result.Value * next.Value,
                 result.IsNumber && next.IsNumber);
         }
     }
 
-    private bool TryReadValue(out CssLengthResult result)
+    private bool TryReadValue(out CssCalculationResult result)
     {
         SkipWhiteSpace();
-        if (CssLengthParser.TryScanCssNumber(_text[_position..], out var length))
-            return TryReadNumber(length, out result);
+        return CssLengthParser.TryScanCssNumber(_text[_position..], out var length)
+            ? TryReadNumber(length, out result)
+            : TryReadFunction(out result);
+    }
 
+    /// <summary>Reads a function, or parentheses, which are a <c>calc()</c> without its name.</summary>
+    private bool TryReadFunction(out CssCalculationResult result)
+    {
         result = default;
         var function = ReadLetters();
         if (_position == _text.Length || _text[_position] != '(' || _nesting == MaxNesting)
@@ -137,25 +147,25 @@ internal ref struct CssLengthExpression<TBases>
         return isRead && TryTake(')');
     }
 
-    private bool TryReadNumber(int length, out CssLengthResult result)
+    private bool TryReadNumber(int length, out CssCalculationResult result)
     {
         var number = double.Parse(_text.Slice(_position, length), NumberStyles.Float, CultureInfo.InvariantCulture);
         _position += length;
 
         // TryTake skips the white space that is tolerated before a unit.
         ReadOnlySpan<char> written = TryTake('%') ? "%" : ReadLetters();
-        result = new CssLengthResult(number, IsNumber: true);
+        result = new CssCalculationResult(number, IsNumber: true);
         if (written.IsEmpty)
             return true;
 
-        if (CssLengthParser.CanonicalUnit(written) is not { } unit || !_bases.TryToPixels(number, unit, out var pixels))
+        if (!_units.TryResolve(number, written, out var value))
             return false;
 
-        result = new CssLengthResult(pixels, IsNumber: false);
+        result = new CssCalculationResult(value, IsNumber: false);
         return true;
     }
 
-    private bool TryReadMinOrMax(Func<double, double, double> choose, out CssLengthResult result)
+    private bool TryReadMinOrMax(Func<double, double, double> choose, out CssCalculationResult result)
     {
         if (!TryReadSum(out result))
             return false;
@@ -171,7 +181,7 @@ internal ref struct CssLengthExpression<TBases>
         return true;
     }
 
-    private bool TryReadClamp(out CssLengthResult result)
+    private bool TryReadClamp(out CssCalculationResult result)
     {
         if (!TryReadSum(out result)
             || !TryTake(',') || !TryReadSum(out var preferred) || preferred.IsNumber != result.IsNumber
@@ -203,6 +213,12 @@ internal ref struct CssLengthExpression<TBases>
 
         _position++;
         return true;
+    }
+
+    private bool IsAtEnd()
+    {
+        SkipWhiteSpace();
+        return _position == _text.Length;
     }
 
     private void SkipWhiteSpace()

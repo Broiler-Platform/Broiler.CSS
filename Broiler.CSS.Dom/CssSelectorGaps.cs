@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using Broiler.Dom;
 
 namespace Broiler.CSS.Dom;
 
@@ -76,11 +77,17 @@ public sealed partial class CssSelectorMatcher
     /// <c>:-webkit-any()</c> and the <c>of S</c> of the <c>:nth-*()</c> pseudo-classes are looked into.
     /// A pseudo-element is judged as the cascade judges it: by all of the selector from the first one on
     /// that is not in an argument or an attribute's value, which must be one
-    /// <see cref="CssStyleEngine.NormalizePseudoElement"/> knows. The legacy single-colon
+    /// <see cref="CssStyleEngine.NormalizePseudoElement"/> knows. <c>::slotted()</c> is no pseudo-element, and
+    /// looked into like the pseudo-classes above. The legacy single-colon
     /// <c>:before</c>, <c>:after</c>, <c>:first-line</c> and <c>:first-letter</c> are pseudo-elements
     /// the cascade styles where nothing follows them. None is valid in an argument, in either spelling,
     /// and every one there is reported. Parts the compound scanner skips without a pseudo-class (a
     /// namespace prefix, the column combinator) are not.
+    /// </para>
+    /// <para>
+    /// <c>:host</c> and <c>:host-context()</c> are a guess only in a sheet the engine was given without the shadow
+    /// tree it belongs to (<see cref="CssStyleEngine.AddStyleSheet(CssStyleSheet, DomShadowRoot)"/>). The text
+    /// does not tell, so they are reported.
     /// </para>
     /// </remarks>
     public static IReadOnlyList<CssSelectorGap> DescribeGaps(string? selectorList)
@@ -125,7 +132,10 @@ public sealed partial class CssSelectorMatcher
         if (pseudoElement >= 0 && depth == 0)
         {
             var text = selector[pseudoElement..].Trim();
-            if (CssStyleEngine.NormalizePseudoElement(text) is null)
+            if (TryReadSlotted(text, 0, out var slotted, out var end) &&
+                CssStyleEngine.TryReadBehindSlotted(text[end..], out _))
+                DescribeGaps(slotted, gaps, depth + 1);
+            else if (CssStyleEngine.NormalizePseudoElement(text) is null)
                 gaps.Add(new CssSelectorGap(text, CssSelectorGapKind.UnstyledPseudoElement));
         }
         else if (pseudoElement >= 0)

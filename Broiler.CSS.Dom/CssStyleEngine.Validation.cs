@@ -51,9 +51,13 @@ public sealed partial class CssStyleEngine
         // invalid and must be dropped, letting a previously-cascaded valid value
         // win (WPT css-values/max-unitless-zero-invalid: `height: min(0, 100%)`
         // yields to the earlier `height: min(100%)`). calc() is intentionally not
-        // checked: a <number> is a valid operand there (e.g. `calc(100% / 3)`).
-        if (IsLengthPercentageProperty(property) && ComparisonMathFunctionHasBareNumberArgument(v))
+        // checked: a <number> is a valid operand there (e.g. `calc(100% / 3)`), and
+        // that number can come from a comparison (e.g. `calc(10px * max(1, 2))`).
+        if (IsLengthPercentageProperty(property) && ComparisonMathFunctionHasBareNumberArgument(v) &&
+            !Array.TrueForAll(SplitCssValues(v), CssLengthParser.IsValidLength))
+        {
             return false;
+        }
 
         // CSS2.1 §4.3.2: outside quirks mode the unit identifier may only be omitted for a
         // zero length, so `width: 200` is a parse error and the declaration is dropped.
@@ -170,7 +174,7 @@ public sealed partial class CssStyleEngine
             case "vertical-align":
                 return v is "baseline" or "sub" or "super" or "text-top"
                     or "text-bottom" or "middle" or "top" or "bottom"
-                    || IsLengthOrPercentage(v);
+                    || CssLengthParser.IsValidLength(v);
 
             case "box-sizing":
                 return v is "content-box" or "border-box";
@@ -209,10 +213,14 @@ public sealed partial class CssStyleEngine
 
             case "font-weight":
                 return v is "normal" or "bold" or "bolder" or "lighter"
-                    || (int.TryParse(v, NumberStyles.Integer, CultureInfo.InvariantCulture, out var w) && w is >= 1 and <= 1000);
+                    || (int.TryParse(v, NumberStyles.Integer, CultureInfo.InvariantCulture, out var w) && w is >= 1 and <= 1000)
+                    || (CssValueParser.TryCalculate(v, out var weight) && weight.Unit == CssUnit.None);
 
             case "background":
                 return IsAcceptableBackgroundShorthand(v);
+
+            case "container":
+                return IsContainerShorthand(v);
 
             case "color":
             case "background-color":
@@ -314,7 +322,7 @@ public sealed partial class CssStyleEngine
                         or "repeat" or "repeat-x" or "repeat-y" or "no-repeat" or "space" or "round"
                         or "left" or "right" or "top" or "bottom" or "center"
                         or "inherit" or "auto" or "cover" or "contain"
-                    || IsLengthOrPercentage(lower))
+                    || CssLengthParser.IsValidLength(lower))
                 {
                     continue;
                 }
@@ -328,6 +336,52 @@ public sealed partial class CssStyleEngine
         }
 
         return true;
+    }
+
+    /// <summary>
+    /// CSS Conditional 5 §container-shorthand:
+    /// <c>&lt;'container-name'&gt; [ / &lt;'container-type'&gt; ]?</c>. Only the shorthand is checked: of the
+    /// two longhands, any value is still accepted.
+    /// </summary>
+    private static bool IsContainerShorthand(string value)
+    {
+        var (name, type) = SplitContainerShorthand(value);
+        return IsContainerNameList(name) && IsContainerTypeValue(type);
+    }
+
+    // none | <custom-ident>+
+    private static bool IsContainerNameList(string value)
+    {
+        if (value == "none")
+            return true;
+
+        var index = 0;
+        do
+        {
+            // White space ends a name, unless it is part of an escape.
+            var start = index;
+            while (index < value.Length && !char.IsWhiteSpace(value[index]))
+                index = CssSyntax.IsValidEscape(value, index) ? CssSyntax.ConsumeEscape(value, index) : index + 1;
+
+            if (!IsContainerName(value[start..index]))
+                return false;
+
+            while (index < value.Length && char.IsWhiteSpace(value[index]))
+                index++;
+        }
+        while (index < value.Length);
+
+        return true;
+    }
+
+    // normal | [ [ size | inline-size ] || scroll-state || anchored ], the last of which CSS Anchor
+    // Positioning 2 adds. No keyword comes twice, and the two sizes count as one.
+    private static bool IsContainerTypeValue(string value)
+    {
+        var keywords = value.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
+        return keywords is ["normal"] || (keywords.Length > 0
+            && keywords.All(static keyword => keyword is "size" or "inline-size" or "scroll-state" or "anchored")
+            && keywords.DistinctBy(static keyword => keyword == "inline-size" ? "size" : keyword).Count() == keywords.Length);
     }
 
     /// <summary>
@@ -439,20 +493,7 @@ public sealed partial class CssStyleEngine
             or "solid" or "double" or "groove" or "ridge"
             or "inset" or "outset";
 
-    // ---- Length parsing ----------------------------------------------------
-
-    private static bool IsLengthOrPercentage(string v)
-    {
-        if (string.IsNullOrWhiteSpace(v))
-            return false;
-
-        v = v.Trim();
-        if (v == "0")
-            return true;
-        if (v.EndsWith('%'))
-            return double.TryParse(v[..^1], NumberStyles.Float, CultureInfo.InvariantCulture, out _);
-        return !double.IsNaN(CssLengthParser.ParseToPixels(v));
-    }
+    // ---- Lengths -----------------------------------------------------------
 
     // Properties whose grammar takes a <length-percentage> (optionally alongside
     // keywords such as auto/none), where a min()/max()/clamp() argument may never

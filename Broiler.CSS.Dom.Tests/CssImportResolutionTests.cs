@@ -144,6 +144,24 @@ public sealed class CssImportResolutionTests
         Assert.Single(resolved.Rules);
     }
 
+    // The condition goes through the removal of comments twice, in the prelude and on its own.
+    [Theory]
+    [InlineData("content: \"/* x */\"", true)]
+    [InlineData("content: \"a/*b\"", true)]
+    [InlineData("cursor: url(a/*b.cur), auto", true)]
+    [InlineData("display/* c */: /* ) */flex", true)]
+    [InlineData("hologram: \"a/*b\"", false)]
+    public void Import_With_A_Comment_Mark_In_Its_Supports_Condition(string condition, bool isImported)
+    {
+        var loader = new MockLoader().Add("a/*b*/c.css", "div { color: green; }");
+
+        var sheet = new CssParser().ParseStyleSheet($"@import \"a/*b*/c.css\" supports({condition}); p {{ color: green; }}");
+        var resolved = CssImportResolver.ResolveImports(sheet, loader);
+
+        Assert.Equal(isImported ? ["div", "p"] : ["p"],
+            resolved.Rules.Select(rule => Assert.Single(Assert.IsType<CssStyleRule>(rule).Selectors.Selectors).Text));
+    }
+
     [Fact]
     public void Import_With_Supports_Condition_False_Skips_Fetch()
     {
