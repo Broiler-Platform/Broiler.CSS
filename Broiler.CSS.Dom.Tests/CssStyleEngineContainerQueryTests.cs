@@ -1038,6 +1038,7 @@ public sealed class CssStyleEngineContainerQueryTests
     // The shorthand is taken apart once a var() in it has its value, and sets neither if it is invalid then.
     [InlineData("--c: main / inline-size; container: var(--c)", true, true, true)]
     [InlineData("container: main var(--c, / inline-size)", true, true, true)]
+    [InlineData("--c: main size; container: var(--c)", true, false, false)] // `size` is a name here
     [InlineData("--c: main / size; container: var(--c); container-type: normal", true, false, false)]
     [InlineData("container-type: size; container: var(--c, main)", true, false, false)]
     [InlineData("--n: 5; container: var(--n) / inline-size", false, false, false)]
