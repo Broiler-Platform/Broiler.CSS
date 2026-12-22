@@ -1155,7 +1155,7 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
     /// are pending (CSS Variables 1 §3.2). They used to get their part of the unsubstituted text, and
     /// <c>border: var(--w) solid var(--c)</c> had the width for its color.
     /// </summary>
-    private sealed class PendingShorthand(string property, string value)
+    internal sealed class PendingShorthand(string property, string value)
     {
         public string Property => property;
 
@@ -1172,7 +1172,7 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
     /// The value a shorthand was substituted to, as <paramref name="Text"/>, and what it comes to in the
     /// document mode it was checked in: <paramref name="Value"/>, or null if it is invalid.
     /// </summary>
-    private sealed record CheckedValue(string Text, bool QuirksMode, string? Value);
+    internal sealed record CheckedValue(string Text, bool QuirksMode, string? Value);
 
     /// <summary>
     /// Returns the cascade-winning declared values (registered stylesheets, plus the
@@ -1267,7 +1267,8 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
                     continue;
                 }
 
-                ApplyStyleRule(entry.Rule, ruleIndex.TargetsAt(candidate), scopes.RootsOf(entry.Scope, source), source, entry.LayerIndex, element, pseudoElement, winners, ref order);
+                if (BestMatch(element, pseudoElement, ruleIndex.TargetsAt(candidate), scopes.RootsOf(entry.Scope, source), source) is { } match)
+                    AddDeclarations(winners, ruleIndex.DeclarationsAt(candidate), pseudoElement, source, entry.LayerIndex, match, ref order);
             }
         }
         else
@@ -1300,13 +1301,9 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
 
         if (inline is not null)
         {
-            foreach (var (name, value, important) in ParseDeclarations(inline))
-            {
-                if (IsAcceptableDeclarationValue(name, value))
-                    AddDeclaration(winners, name, value, important, CssRuleSource.WithoutTree(CssOrigin.Author), CssCascadeLayerOrder.UnlayeredIndex, specificity: int.MaxValue, proximity: int.MaxValue, order++);
-                else
-                    CssEngineDiagnostics.ReportRejected(name, value);
-            }
+            var declarations = CheckDeclarations(new CssParser().ParseDeclarations(inline));
+            var match = new RuleMatch(Specificity: int.MaxValue, Proximity: int.MaxValue);
+            AddDeclarations(winners, declarations, pseudoElement, CssRuleSource.WithoutTree(CssOrigin.Author), CssCascadeLayerOrder.UnlayeredIndex, match, ref order);
         }
 
         var logical = FileLogicalDeclarations(element, pseudoElement, inline, winners);
@@ -1350,6 +1347,16 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
     /// generated documents and sheets.
     /// </remarks>
     internal bool UseRuleIndex { get; set; } = true;
+
+    /// <summary><see cref="CssCascadeRuleIndex.CheckedRuleCount"/> of the index for the current mode.</summary>
+    internal int CheckedRuleCount
+    {
+        get
+        {
+            lock (_sync)
+                return GetOrBuildRuleIndex(RenderMode.Current).CheckedRuleCount;
+        }
+    }
 
     /// <summary>
     /// The rule index for the current sheet set, built on first use after a sheet/environment
@@ -1539,7 +1546,8 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
             switch (rule)
             {
                 case CssStyleRule styleRule:
-                    ApplyStyleRule(styleRule, TargetsOf(styleRule, isScoped: scope is not null), scopes.RootsOf(scope, source), source, layerIndex, element, pseudoElement, winners, ref order);
+                    if (BestMatch(element, pseudoElement, TargetsOf(styleRule, isScoped: scope is not null), scopes.RootsOf(scope, source), source) is { } match)
+                        AddDeclarations(winners, CheckDeclarations(styleRule.Declarations), pseudoElement, source, layerIndex, match, ref order);
                     break;
 
                 case CssAtRule atRule when atRule.Name.Equals("media", StringComparison.OrdinalIgnoreCase):
@@ -1597,19 +1605,21 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
             target.Element.Matches(_matcher, element, context);
     }
 
-    private void ApplyStyleRule(
-        CssStyleRule styleRule,
-        CssCascadeRuleIndex.Target[] targets,
-        CssCascadeScope.Root[] roots,
-        CssRuleSource source,
-        int layerIndex,
+    /// <summary>By how much a rule is for an element: the best of its selectors that match it.</summary>
+    private readonly record struct RuleMatch(int Specificity, int Proximity);
+
+    /// <summary>
+    /// How the rule with these <paramref name="targets"/> and scoping <paramref name="roots"/> matches
+    /// <paramref name="element"/>, or its <paramref name="pseudoElement"/>, or null if it does not.
+    /// </summary>
+    private RuleMatch? BestMatch(
         DomElement element,
         string? pseudoElement,
-        Dictionary<string, CascadeSlot> winners,
-        ref int order)
+        CssCascadeRuleIndex.Target[] targets,
+        CssCascadeScope.Root[] roots,
+        CssRuleSource source)
     {
-        var bestSpecificity = -1;
-        var bestProximity = int.MaxValue;
+        RuleMatch? best = null;
         foreach (ref readonly var target in targets.AsSpan())
         {
             if (target.PseudoElement != pseudoElement)
@@ -1625,48 +1635,38 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
                 // re-parsing the selector text on every match in the cascade hot
                 // path.
                 var spec = target.Specificity.Encoded;
-                if (spec > bestSpecificity || (spec == bestSpecificity && root.Proximity < bestProximity))
-                    (bestSpecificity, bestProximity) = (spec, root.Proximity);
+                if (best is not { } known || spec > known.Specificity ||
+                    (spec == known.Specificity && root.Proximity < known.Proximity))
+                {
+                    best = new RuleMatch(spec, root.Proximity);
+                }
 
                 // The other roots are further away.
                 break;
             }
         }
 
-        if (bestSpecificity < 0)
-            return;
-
-        foreach (var declaration in styleRule.Declarations.Declarations)
-        {
-            if (!IsPropertyAllowedForPseudoElement(pseudoElement, declaration.Name))
-                continue;
-
-            // CSS error recovery: drop invalid declarations so a previously
-            // cascaded valid value wins rather than the invalid last-parsed one.
-            if (!IsAcceptableDeclarationValue(declaration.Name, declaration.Value.Text))
-            {
-                CssEngineDiagnostics.ReportRejected(declaration.Name, declaration.Value.Text);
-                continue;
-            }
-
-            var currentOrder = order++;
-            AddDeclaration(winners, declaration.Name, declaration.Value.Text, declaration.Important, source, layerIndex, bestSpecificity, bestProximity, currentOrder);
-        }
+        return best;
     }
 
-    private static void AddDeclaration(
-        Dictionary<string, CascadeSlot> winners,
-        string property,
-        string value,
-        bool important,
-        CssRuleSource source,
-        int layerIndex,
-        int specificity,
-        int proximity,
-        int order)
+    /// <summary>A declaration with what follows from it alone, whichever element it is for.</summary>
+    /// <param name="IsValid">Whether its value is one for its property. If not, it does not count.</param>
+    /// <param name="Others">
+    /// What it sets besides its own property: the longhands of a shorthand, and the property without its vendor
+    /// prefix.
+    /// </param>
+    internal readonly record struct CheckedDeclaration(CssDeclaration Declaration, bool IsValid, Longhand[] Others);
+
+    /// <summary>The declarations of <paramref name="block"/>, checked for the current document mode.</summary>
+    internal static CheckedDeclaration[] CheckDeclarations(CssDeclarationBlock block) =>
+        [.. block.Declarations.Select(CheckDeclaration)];
+
+    private static CheckedDeclaration CheckDeclaration(CssDeclaration declaration)
     {
-        var rank = CascadeRank(source.Origin, important, source.Place);
-        AddSlot(winners, property, value, null, rank, layerIndex, specificity, proximity, order);
+        // CSS error recovery: an invalid declaration is dropped, so that a valid one before it wins.
+        var (property, value) = (declaration.Name, declaration.Value.Text);
+        if (!IsAcceptableDeclarationValue(property, value))
+            return new CheckedDeclaration(declaration, IsValid: false, []);
 
         // A shorthand must also compete for the longhands it sets within the
         // cascade, so a higher-precedence shorthand overrides a lower-precedence
@@ -1677,12 +1677,44 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
         // because it keeps any already-present longhand regardless of origin. Seeding
         // each longhand with the shorthand's rank/specificity/proximity/order lets the
         // ordinary cascade comparison resolve shorthand-vs-longhand precedence.
-        AddShorthandLonghandSlots(winners, property, value, rank, layerIndex, specificity, proximity, order);
-
+        var others = ShorthandLonghands(property, value);
         var unprefixed = CssPropertyNames.StripVendorPrefix(property);
         if (!string.Equals(unprefixed, property, StringComparison.Ordinal))
+            others = [.. others, new Longhand(unprefixed, value, null)];
+
+        return new CheckedDeclaration(declaration, IsValid: true, others);
+    }
+
+    /// <summary>
+    /// Files the <paramref name="declarations"/> of a rule or of an inline style in <paramref name="winners"/>,
+    /// each with all that it sets.
+    /// </summary>
+    private static void AddDeclarations(
+        Dictionary<string, CascadeSlot> winners,
+        CheckedDeclaration[] declarations,
+        string? pseudoElement,
+        CssRuleSource source,
+        int layerIndex,
+        RuleMatch match,
+        ref int order)
+    {
+        foreach (ref readonly var item in declarations.AsSpan())
         {
-            AddSlot(winners, unprefixed, value, null, rank, layerIndex, specificity, proximity, order);
+            var (property, value) = (item.Declaration.Name, item.Declaration.Value.Text);
+            if (!IsPropertyAllowedForPseudoElement(pseudoElement, property))
+                continue;
+
+            if (!item.IsValid)
+            {
+                CssEngineDiagnostics.ReportRejected(property, value);
+                continue;
+            }
+
+            var rank = CascadeRank(source.Origin, item.Declaration.Important, source.Place);
+            AddSlot(winners, property, value, null, rank, layerIndex, match.Specificity, match.Proximity, order);
+            foreach (var (name, otherValue, shorthand) in item.Others)
+                AddSlot(winners, name, otherValue, shorthand, rank, layerIndex, match.Specificity, match.Proximity, order);
+            order++;
         }
     }
 
@@ -1753,47 +1785,16 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
         prev.NextTier = newSlot;
     }
 
-    /// <summary>
-    /// When <paramref name="property"/> is a modelled CSS shorthand, adds a cascade
-    /// slot for each longhand it expands to — carrying the shorthand's
-    /// rank/specificity/proximity/order — so the ordinary <see cref="CascadeSlot.Beats"/>
-    /// comparison lets the shorthand override lower-precedence longhands (and be
-    /// overridden by later same-or-higher-precedence ones). This is the
-    /// shorthand-vs-longhand precedence the post-cascade expansion cannot resolve on
-    /// its own, because it keeps any already-present longhand regardless of origin.
-    /// Reuses the canonical <see cref="ExpandCssShorthands"/> expander on the isolated
-    /// declaration, so every modelled shorthand (margin/padding, the border families,
-    /// background, font, outline, inset, container, and the CSS-logical box shorthands) takes part
-    /// with a single implementation. A property the expander does not model produces no
-    /// extra keys, so nothing is seeded (a no-op).
-    /// </summary>
-    private static void AddShorthandLonghandSlots(
-        Dictionary<string, CascadeSlot> winners,
-        string property,
-        string value,
-        int rank,
-        int layerIndex,
-        int specificity,
-        int proximity,
-        int order)
-    {
-        if (value is null)
-            return;
-
-        foreach (var (name, longhandValue, shorthand) in ShorthandLonghands(property, value))
-            AddSlot(winners, name, longhandValue, shorthand, rank, layerIndex, specificity, proximity, order);
-    }
-
-    // What a declaration expands to depends on the declaration alone, and the cascade expands every
-    // declaration of every rule an element matches, for every element: a declaration's longhands are
-    // kept. Bounded like the matcher's selector splits.
+    // What a declaration expands to depends on the declaration alone. The rule index keeps it for the rules of
+    // the sheets (CssCascadeRuleIndex.DeclarationsAt). This is for inline styles, and for shorthands whose var()
+    // is substituted, which many elements have alike. Bounded like the matcher's selector splits.
     private static readonly ConcurrentDictionary<(string Property, string Value), Longhand[]> LonghandCache = new();
     private const int LonghandCacheLimit = 8192;
 
     /// <summary>What a declaration of a shorthand gives one of its longhands.</summary>
     /// <param name="Value">Its part of the shorthand's text. While it is pending, that can be empty.</param>
     /// <param name="Shorthand">The shorthand it is pending on, or null.</param>
-    private readonly record struct Longhand(string Name, string Value, PendingShorthand? Shorthand);
+    internal readonly record struct Longhand(string Name, string Value, PendingShorthand? Shorthand);
 
     /// <summary>
     /// The longhands a declaration of <paramref name="property"/> sets, each with its part of
@@ -1986,15 +1987,6 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
 
     /// <summary>A registered style sheet, its origin, and the root of the tree it belongs to, if it was given one.</summary>
     internal readonly record struct StyleSheetEntry(CssStyleSheet Sheet, CssOrigin Origin, DomNode? Tree = null);
-
-    // ---- Declaration parsing ----------------------------------------------
-
-    private static IEnumerable<(string Name, string Value, bool Important)> ParseDeclarations(string declarationText)
-    {
-        var block = new CssParser().ParseDeclarations(declarationText);
-        foreach (var declaration in block.Declarations)
-            yield return (declaration.Name, declaration.Value.Text, declaration.Important);
-    }
 
     // ---- Pseudo-element targeting -----------------------------------------
 

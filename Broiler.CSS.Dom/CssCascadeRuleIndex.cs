@@ -46,7 +46,7 @@ namespace Broiler.CSS.Dom;
 /// </para>
 /// <para>
 /// An index is immutable once built, but for what it remembers of the rules it has been asked about
-/// (<see cref="TargetsAt"/>). The engine rebuilds it when the sheet set or environment
+/// (<see cref="TargetsAt"/>, <see cref="DeclarationsAt"/>). The engine rebuilds it when the sheet set or environment
 /// changes, and — importantly — <em>not</em> when the DOM mutates: the index is a function of the
 /// stylesheets alone, so DOM churn, which invalidates the computed-style caches constantly, must
 /// not throw it away.
@@ -92,6 +92,7 @@ internal sealed class CssCascadeRuleIndex
 
     private readonly Entry[] _entries;
     private readonly Target[]?[] _targets;
+    private readonly CssStyleEngine.CheckedDeclaration[]?[] _declarations;
     private readonly Dictionary<string, List<int>> _byId;
     private readonly Dictionary<string, List<int>> _byClass;
     private readonly Dictionary<string, List<int>> _byType;
@@ -110,6 +111,7 @@ internal sealed class CssCascadeRuleIndex
     {
         _entries = entries;
         _targets = new Target[entries.Length][];
+        _declarations = new CssStyleEngine.CheckedDeclaration[entries.Length][];
         _byId = byId;
         _byClass = byClass;
         _byType = byType;
@@ -414,4 +416,16 @@ internal sealed class CssCascadeRuleIndex
     /// <remarks>Threads that race here read the same rule, so it does not matter whose array is kept.</remarks>
     internal Target[] TargetsAt(int index) =>
         _targets[index] ??= CssStyleEngine.TargetsOf(_entries[index].Rule, isScoped: _entries[index].Scope is not null);
+
+    /// <summary>
+    /// The declarations of the rule at <paramref name="index"/>, checked and taken apart. That is done when an
+    /// element first matches the rule, and not again for the next one. What it comes to is up to the document mode
+    /// besides, and there is an index for each.
+    /// </summary>
+    /// <remarks>Threads that race here read the same rule, as in <see cref="TargetsAt"/>.</remarks>
+    internal CssStyleEngine.CheckedDeclaration[] DeclarationsAt(int index) =>
+        _declarations[index] ??= CssStyleEngine.CheckDeclarations(_entries[index].Rule.Declarations);
+
+    /// <summary>How many rules have had their declarations checked: a test's measure of who needed them.</summary>
+    internal int CheckedRuleCount => _declarations.Count(static declarations => declarations is not null);
 }

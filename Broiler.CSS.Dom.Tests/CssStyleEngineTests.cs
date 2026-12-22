@@ -2862,6 +2862,38 @@ public sealed class CssStyleEngineTests
         Assert.False(EngineWith(selector + " { color: red; }")
             .GetCascadedDeclaredValues(LinkTitledWithTwoColons(), pseudoElement).ContainsKey("color"));
 
+    // These two take only what text has. The values are Chromium's.
+    [Theory]
+    [InlineData("::first-line", false)]
+    [InlineData("::first-letter", false)]
+    [InlineData("::before", true)]
+    public void The_First_Line_And_The_First_Letter_Have_No_Position(string pseudoElement, bool hasPosition)
+    {
+        var declared = EngineWith($"a{pseudoElement} {{ color: green; position: absolute; --x: 1; }}")
+            .GetCascadedDeclaredValues(LinkTitledWithTwoColons(), pseudoElement);
+
+        Assert.Equal(("green", "1"), (declared["color"], declared["--x"]));
+        Assert.Equal(hasPosition, declared.ContainsKey("position"));
+    }
+
+    // Of a rule's selectors the most specific one that matches counts, wherever it stands among them.
+    [Theory]
+    [InlineData("#x, div { color: green } .c { color: red }")]
+    [InlineData("div, #x { color: green } .c { color: red }")]
+    [InlineData("#x, .c, div { color: green } div.c { color: red }")]
+    [InlineData("div, :is(#x, p) { color: green } .c { color: red }")]
+    [InlineData("div, #other { color: red } .c { color: green }")]
+    public void The_Most_Specific_Selector_That_Matches_Counts(string css)
+    {
+        var (_, _, body) = NewDocument();
+        var div = body.OwnerDocument.CreateElement("div");
+        div.Id = "x";
+        div.SetAttribute("class", "c");
+        body.AppendChild(div);
+
+        Assert.Equal("green", EngineWith(css).GetCascadedStyle(div)["color"]);
+    }
+
     // A browser drops the rule of a selector with a pseudo-class it does not know, also where that is inside
     // :not(). The matcher's "no" for it came out of the :not() as a match of every element.
     [Theory]
@@ -3331,6 +3363,33 @@ public sealed class CssStyleEngineTests
 
         Assert.Contains(("position", "wobble"), rejected);
         Assert.DoesNotContain(rejected, e => e.Property == "color");
+    }
+
+    // A rule is checked once, and still each element that it is for tells of what it drops: who listens can have
+    // come only after the first.
+    [Fact]
+    public void CssEngineDiagnostics_Reports_A_Rule_Again_For_The_Next_Element()
+    {
+        var (_, _, body) = NewDocument();
+        var first = body.OwnerDocument.CreateElement("div");
+        var second = body.OwnerDocument.CreateElement("div");
+        body.AppendChild(first);
+        body.AppendChild(second);
+        var engine = EngineWith("div { position: wobble-once; color: red }");
+        engine.GetCascadedStyle(first);
+
+        var rejected = new System.Collections.Concurrent.ConcurrentQueue<(string Property, string Value)>();
+        CssEngineDiagnostics.DeclarationRejected = (p, v) => rejected.Enqueue((p, v));
+        try
+        {
+            engine.GetCascadedStyle(second);
+        }
+        finally
+        {
+            CssEngineDiagnostics.DeclarationRejected = null;
+        }
+
+        Assert.Single(rejected, ("position", "wobble-once"));
     }
 
     // ── @supports condition validity ───────────────────────────────────────
