@@ -214,6 +214,9 @@ public sealed partial class CssStyleEngine
             case "background":
                 return IsAcceptableBackgroundShorthand(v);
 
+            case "container":
+                return TrySplitContainerShorthand(v, out _, out _);
+
             case "color":
             case "background-color":
             case "border-color":

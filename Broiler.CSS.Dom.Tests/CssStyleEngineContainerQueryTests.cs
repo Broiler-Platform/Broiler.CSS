@@ -703,6 +703,60 @@ public sealed class CssStyleEngineContainerQueryTests
         Assert.Equal("rgb(1, 2, 3)", engine.GetCascadedDeclaredValues(target, "::before").GetValueOrDefault("color"));
     }
 
+    // ──────── the container shorthand ────────
+    // It was not expanded, so that no query found such a container. The outcomes are Chromium's.
+
+    [Theory]
+    [InlineData("container: main", true, false, false)]
+    [InlineData("container: main / inline-size", true, true, true)]
+    [InlineData("container: main/inline-size", true, true, true)]
+    [InlineData("container: main / SIZE", true, true, true)]
+    [InlineData("container: side main / inline-size", true, true, true)]
+    [InlineData("container: none / inline-size", false, false, true)]
+    [InlineData("container: none", false, false, false)]
+    [InlineData("container: inline-size", false, false, false)] // that is its name
+    // Without a type, that is reset. A longhand behind the shorthand has the last word.
+    [InlineData("container-type: inline-size; container: main", true, false, false)]
+    [InlineData("container: main; container-type: inline-size", true, true, true)]
+    [InlineData("container: other / inline-size; container-name: main", true, true, true)]
+    // An invalid value is dropped as a whole.
+    [InlineData("container: main / foo", false, false, false)]
+    [InlineData("container: / inline-size", false, false, false)]
+    [InlineData("container: main / inline-size; container: other / foo", true, true, true)]
+    public void Shorthand_Declares_The_Name_And_The_Type(string container, bool byName, bool byBoth, bool bySize)
+    {
+        container += "; width: 100px;";
+        Assert.Equal(byName, Applies("main", container));
+        Assert.Equal(byBoth, Applies("main (min-width: 50px)", container));
+        Assert.Equal(bySize, Applies("(min-width: 50px)", container));
+    }
+
+    // The shorthand competes with the longhands in the cascade, for both of them.
+    [Theory]
+    [InlineData(".c { container: main / size; } div { container-type: inline-size; }", "main", "size")]
+    [InlineData(".c { container: main; } div { container-type: inline-size; }", "main", "normal")]
+    [InlineData("div { container: main / size; } .c { container-type: inline-size; }", "main", "inline-size")]
+    [InlineData("div { container: main / size !important; } .c { container: side; container-name: other; }", "main", "size")]
+    [InlineData("div { container: main / size; } .c { container: side / foo; }", "main", "size")]
+    [InlineData("div { container: main / size; } .c { container: initial; }", "none", "normal")]
+    [InlineData("@layer a { .c { container: main / size; } } @layer b { .c { container: revert-layer; } }", "main", "size")]
+    // The initial name is no gap for the shorthand to fill.
+    [InlineData("div { container: main / size; } .c { container-name: initial; }", "none", "size")]
+    // A variable is resolved before the value is taken apart.
+    [InlineData(".c { --c: main / size; container: var(--c); }", "main", "size")]
+    [InlineData(".c { --n: side main; container: var(--n) / size; }", "side main", "size")]
+    [InlineData("", "none", "normal")]
+    public void Shorthand_Cascades_With_The_Longhands(string css, string name, string type)
+    {
+        var (engine, target) = BuildStyleScoped(css, "");
+        var container = target.ParentElement!;
+        container.SetAttribute("class", "c");
+
+        var style = engine.GetComputedStyle(container);
+        Assert.Equal(name, style.GetPropertyValue("container-name"));
+        Assert.Equal(type, style.GetPropertyValue("container-type"));
+    }
+
     // Nesting past the engine's limit is a condition it gives up on.
     [Theory]
     [InlineData(20, true)]

@@ -101,6 +101,8 @@ public static class CssComputedDefaults
             ["filter"] = "none",
             ["writing-mode"] = "horizontal-tb",
             ["zoom"] = "1",
+            ["container-name"] = "none",
+            ["container-type"] = "normal",
         });
 
     /// <summary>

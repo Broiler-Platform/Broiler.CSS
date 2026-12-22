@@ -144,12 +144,55 @@ public sealed partial class CssStyleEngine
     }
 
     /// <summary>
-    /// Whether what <see cref="SplitContainerName"/> took for a name is a <c>&lt;container-name&gt;</c>: an
-    /// identifier other than <c>none</c>, <c>default</c> and the CSS-wide keywords. The segments of a
-    /// layer's name are identifiers that exclude the last two as well.
+    /// Whether a word is a <c>&lt;container-name&gt;</c>: an identifier other than <c>none</c>, <c>and</c>,
+    /// <c>or</c>, <c>not</c>, <c>default</c> and the CSS-wide keywords. The segments of a layer's name are
+    /// identifiers that exclude the last two as well.
     /// </summary>
     private static bool IsContainerName(string? name) =>
-        CssLayerNameMetadata.IsValidSegment(name) && !IsKeyword(name, "none");
+        name is not null && !IsKeyword(name, "none") && !IsCombinator(name) && CssLayerNameMetadata.IsValidSegment(name);
+
+    /// <summary>
+    /// Whether <paramref name="value"/> is one of <c>container-name</c>: <c>none</c>, or names with white
+    /// space between them. White space that an escape takes in is part of a name, as in <c>a\ b</c>.
+    /// </summary>
+    private static bool IsContainerNameList(string value)
+    {
+        if (IsKeyword(value, "none"))
+            return true;
+
+        var start = 0;
+        while (start < value.Length)
+        {
+            var end = start;
+            while (end < value.Length && !char.IsWhiteSpace(value[end]))
+                end = CssSyntax.IsValidEscape(value, end) ? CssSyntax.ConsumeEscape(value, end) : end + 1;
+
+            if (!IsContainerName(value[start..end]))
+                return false;
+
+            start = end;
+            while (start < value.Length && char.IsWhiteSpace(value[start]))
+                start++;
+        }
+
+        return value.Length > 0;
+    }
+
+    /// <summary>
+    /// Whether <paramref name="value"/> is one of <c>container-type</c>: <c>normal</c>, or
+    /// <c>[ size | inline-size ] || scroll-state || anchored</c>.
+    /// </summary>
+    private static bool IsContainerType(string value)
+    {
+        var words = SplitCssValues(value.ToLowerInvariant());
+        if (words is ["normal"])
+            return true;
+
+        // Either of the sizes, and nothing twice.
+        var kinds = words.Select(static word => word == "inline-size" ? "size" : word).Distinct().ToArray();
+        return words.Length > 0 && kinds.Length == words.Length &&
+            Array.TrueForAll(kinds, static kind => kind is "size" or "scroll-state" or "anchored");
+    }
 
     /// <summary>
     /// The size container found for a query, by <paramref name="QueriedName"/> if the query has one.

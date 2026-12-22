@@ -9,6 +9,8 @@ public sealed class CssComputedDefaultsTests
     [InlineData("margin-top", "0px")]
     [InlineData("color", "rgb(0, 0, 0)")]
     [InlineData("text-align-last", "auto")]
+    [InlineData("container-name", "none")]
+    [InlineData("container-type", "normal")]
     public void InitialValues_Exposes_Canonical_Defaults(string property, string expected)
     {
         Assert.True(CssComputedDefaults.InitialValues.TryGetValue(property, out var value));

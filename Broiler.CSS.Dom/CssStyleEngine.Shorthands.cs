@@ -15,8 +15,8 @@ public sealed partial class CssStyleEngine
     /// <summary>
     /// Public entry point to the CSS shorthand-expansion pass. Given a property map, fills in
     /// longhand properties for any shorthands present (font, margin/padding/border families, the
-    /// CSS-logical box shorthands, inset, background, and outline). Additive and idempotent: it
-    /// never removes the shorthand key and never overwrites a longhand that is already present.
+    /// CSS-logical box shorthands, inset, background, outline, and container). Additive and idempotent:
+    /// it never removes the shorthand key and never overwrites a longhand that is already present.
     /// This is the single canonical implementation — <c>Broiler.HtmlBridge</c> routes its
     /// computed/declared style maps through it instead of a bridge-private copy that could drift
     /// (HtmlBridge DOM/CSS promotion roadmap, Phase 2).
@@ -92,6 +92,9 @@ public sealed partial class CssStyleEngine
 
         if (computed.TryGetValue("background", out var bgVal))
             ExpandBackgroundShorthand(computed, bgVal);
+
+        if (computed.TryGetValue("container", out var containerVal))
+            ExpandContainerShorthand(computed, containerVal);
     }
 
     /// <summary>
@@ -572,6 +575,39 @@ public sealed partial class CssStyleEngine
             if (!computed.ContainsKey(longhand))
                 computed[longhand] = string.Join(", ", values);
         }
+    }
+
+    private static void ExpandContainerShorthand(IDictionary<string, string> computed, string value)
+    {
+        if (TryExpandCssWideKeyword(computed, value, "container-name", "container-type") ||
+            !TrySplitContainerShorthand(value, out var name, out var type))
+        {
+            return;
+        }
+
+        computed.TryAdd("container-name", name);
+        computed.TryAdd("container-type", type);
+    }
+
+    /// <summary>
+    /// Takes a value of the <c>container</c> shorthand apart, which is
+    /// <c>&lt;'container-name'&gt; [ / &lt;'container-type'&gt; ]?</c> (css-conditional-5). Without a type,
+    /// that is reset to <c>normal</c>. Returns false for any other value.
+    /// </summary>
+    /// <remarks>
+    /// A part with a <c>var()</c> in it goes to its longhand as it is. If there is no slash, the variable
+    /// may stand for both parts, so the value is only taken apart once that is resolved.
+    /// </remarks>
+    private static bool TrySplitContainerShorthand(string value, out string name, out string type)
+    {
+        var parts = CssSyntax.SplitTopLevel(value, '/').ToArray();
+        name = CssSyntax.TrimPreservingEscapes(parts[0]);
+        type = parts.Length > 1 ? parts[1].Trim() : "normal";
+        if (parts.Length > 2 || (parts.Length == 1 && ContainsSubstitutionFunction(value)))
+            return false;
+
+        return (ContainsSubstitutionFunction(name) || IsContainerNameList(name)) &&
+            (ContainsSubstitutionFunction(type) || IsContainerType(type));
     }
 
     private static bool IsGradientFunction(string lowerToken) =>

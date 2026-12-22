@@ -41,7 +41,18 @@ public sealed class CssStyleEngineShorthandTests
     // Outline leaves out what the value does.
     [InlineData("outline: solid", "outline-style: solid")]
     [InlineData("outline: red 1px auto", "outline-width: 1px; outline-style: auto; outline-color: red")]
+    // A container has a name, and a type that is reset where the value has none.
+    [InlineData("container: main", "container-name: main; container-type: normal")]
+    [InlineData("container: Side main/inline-size", "container-name: Side main; container-type: inline-size")]
+    [InlineData("container: none / size scroll-state", "container-name: none; container-type: size scroll-state")]
+    [InlineData("container: a\\/b / size", "container-name: a\\/b; container-type: size")]
+    [InlineData("container: main / foo", "")]
+    // A variable can stand for both of them, unless there is a slash next to it.
+    [InlineData("container: var(--c)", "")]
+    [InlineData("container: var(--c, main / size)", "")]
+    [InlineData("container: var(--n) / var(--t)", "container-name: var(--n); container-type: var(--t)")]
     // An empty value stands for nothing.
+    [InlineData("container: ", "")]
     [InlineData("inset: ", "")]
     [InlineData("margin-block: ", "")]
     public void Shorthand_Fills_In_Its_Longhands(string declarations, string added) =>
@@ -59,6 +70,7 @@ public sealed class CssStyleEngineShorthandTests
         "border-top-color: unset; border-right-color: unset; border-bottom-color: unset; border-left-color: unset")]
     [InlineData("border-left: revert", "border-left-width: revert; border-left-style: revert; border-left-color: revert")]
     [InlineData("outline: REVERT-LAYER", "outline-width: revert-layer; outline-style: revert-layer; outline-color: revert-layer")]
+    [InlineData("container: Inherit", "container-name: inherit; container-type: inherit")]
     [InlineData("background: inherit; background-clip: content-box",
         "background-color: inherit; background-image: inherit; background-repeat: inherit; background-attachment: inherit; " +
         "background-position: inherit; background-size: inherit; background-origin: inherit")]
@@ -75,6 +87,7 @@ public sealed class CssStyleEngineShorthandTests
         "border-left-width: 2px; border-left-style: dotted; border-left-color: blue; border-right: 1px solid red; " +
         "border-right-width: 1px; border-right-style: solid; border-right-color: red")]
     [InlineData("outline: 1px solid; outline-width: 9px", "outline-style: solid")]
+    [InlineData("container: main / size; container-type: normal", "container-name: main")]
     [InlineData("font: italic 12px/2 serif; font-size: 9px; font-family: Ahem",
         "font-style: italic; font-variant: normal; font-weight: normal; line-height: 2")]
     [InlineData("background: url(a.png) no-repeat, red; background-image: none; background-clip: content-box",

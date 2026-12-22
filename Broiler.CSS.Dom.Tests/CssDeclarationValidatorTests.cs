@@ -82,6 +82,32 @@ public sealed class CssDeclarationValidatorTests
     [InlineData("width", "min(50%, var(--x))", true)]      // substitution deferred
     [InlineData("opacity", "clamp(0, 0.5, 1)", true)]      // <number> property, allowed
     [InlineData("line-height", "min(1.5, 2)", true)]       // <number> property, allowed
+    // css-conditional-5: container is one or more names, or `none`, and a type behind a slash.
+    [InlineData("container", "main", true)]
+    [InlineData("container", "side Main / inline-size", true)]
+    [InlineData("container", "None/SIZE", true)]
+    [InlineData("container", "main / normal", true)]
+    [InlineData("container", "main / scroll-state inline-size anchored", true)]
+    [InlineData("container", "inline-size", true)]         // a name
+    [InlineData("container", "revert-layer", true)]
+    [InlineData("container", "var(--c) / foo", true)]      // substitution deferred
+    [InlineData("container", "a\\/b c\\ d \\65 f\\ / size", true)] // escapes, one of them for the last space
+    [InlineData("container", "/", false)]
+    [InlineData("container", "main /", false)]
+    [InlineData("container", "/ size", false)]
+    [InlineData("container", "main / size / size", false)]
+    [InlineData("container", "main, side / size", false)]
+    [InlineData("container", "main none / size", false)]
+    [InlineData("container", "main not / size", false)]
+    [InlineData("container", "main inherit / size", false)]
+    [InlineData("container", "5main / size", false)]
+    [InlineData("container", "\"main\" / size", false)]
+    [InlineData("container", "a\\ b 5c / size", false)]
+    [InlineData("container", "main / foo", false)]
+    [InlineData("container", "main / none", false)]
+    [InlineData("container", "main / size inline-size", false)]
+    [InlineData("container", "main / scroll-state scroll-state", false)]
+    [InlineData("container", "main / normal scroll-state", false)]
     public void IsAcceptableDeclarationValue_Matches_The_Cascade_Table(
         string property, string value, bool expected)
     {
