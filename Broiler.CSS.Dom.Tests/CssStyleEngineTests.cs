@@ -2215,16 +2215,22 @@ public sealed class CssStyleEngineTests
         Assert.False(EngineWith(selector + " { color: red; }")
             .GetCascadedDeclaredValues(LinkTitledWithTwoColons(), pseudoElement).ContainsKey("color"));
 
-    // What a ::before query takes. The last `::` of the text used to be taken for the selector's own, which
-    // lost a one-colon `:before` behind two colons in an argument or a value. Where the selector itself
-    // names two pseudo-elements, the last still decides: `::part(label)::before` is a rule for ::before.
+    // What a ::before query takes: a selector that ends in the first pseudo-element it names. One in an
+    // argument or a value does not count. A second one makes the rule one for something else, which is not
+    // styled here: `::part(label)::before` is for the ::before of an element in a shadow tree, and gave
+    // every element of the page the box. The link's `part` attribute means nothing outside such a tree.
     [Theory]
     [InlineData("a[title=\"::x\"]:before { color: green; }", true)]
     [InlineData("a:is(::before, a):before { color: green; }", true)]
     [InlineData(".btn, .btn::after { &:before { color: green; } }", true)]
     [InlineData("a:is(:after, a):before { color: green; }", true)]
     [InlineData("a[title=\"::x\"]::before { color: green; }", true)]
-    [InlineData("::part(label)::before { color: green; }", true)]
+    [InlineData("::part(label)::before { color: green; }", false)]
+    [InlineData("a::part(label)::before { color: green; }", false)]
+    [InlineData("::slotted(a)::before { color: green; }", false)]
+    [InlineData("a::after::before { color: green; }", false)]
+    [InlineData("a:after::before { color: green; }", false)]
+    [InlineData("body::before a::before { color: green; }", false)]
     [InlineData("a:is(::before, a) { color: green; }", false)]
     [InlineData("a:not([title=\"::before\"]) { color: green; }", false)]
     [InlineData("a::before:hover { color: green; }", false)]
@@ -2240,6 +2246,15 @@ public sealed class CssStyleEngineTests
 
         Assert.Equal(styled ? "green" : "blue", before.GetPropertyValue("color"));
     }
+
+    // The other pseudo-elements are no different: `a::before::marker` is for the marker of the ::before box.
+    [Theory]
+    [InlineData("a::before::marker", "::marker")]
+    [InlineData("a:after::marker", "::marker")]
+    [InlineData("a::first-line::first-letter", "::first-letter")]
+    public void The_Second_Of_Two_Pseudo_Elements_Is_Not_The_Elements_Own(string selector, string pseudoElement) =>
+        Assert.False(EngineWith(selector + " { color: red; }")
+            .GetCascadedDeclaredValues(LinkTitledWithTwoColons(), pseudoElement).ContainsKey("color"));
 
     // The pseudo-element of a list does not weigh on the rules nested in it. It made the first rule of each
     // heavier than the second, which weighs the same and comes later, and so wins in Chromium.
