@@ -855,6 +855,34 @@ public sealed class CssStyleEngineTests
         Assert.Equal("crimson", engine.GetComputedStyle(div).GetPropertyValue("color"));
     }
 
+    /// <summary>
+    /// A parenthesis in a string and an escaped one neither end a <c>var()</c> or an <c>env()</c> nor open
+    /// anything in it. <c>var(--none, ")")</c> ended in the string, and its last two characters were left over
+    /// in the value. An escaped comma belongs to the name of the property.
+    /// </summary>
+    [Theory]
+    [InlineData("content", "content: var(--none, \")\")", "\")\"")]
+    [InlineData("content", "content: \"<\" var(--none, \"a (b\") \">\"", "\"<\" \"a (b\" \">\"")]
+    [InlineData("content", "content: var(--none, \"\\\")\") 'c'", "\"\\\")\" 'c'")]
+    [InlineData("content", "content: var(--none, var(--none, ')')) \"c\"", "')' \"c\"")]
+    [InlineData("content", "--x: \"a\"; content: var(--x, \")\") \"c\"", "\"a\" \"c\"")]
+    [InlineData("content", "--x: var(--none, \")\") \"c\"; content: var(--x)", "\")\" \"c\"")]
+    [InlineData("content", "content: env(none, \")\") \"c\"", "\")\" \"c\"")]
+    [InlineData("font-family", "font-family: var(--none, a\\)b), serif", "a\\)b, serif")]
+    [InlineData("font-family", "font: 12px var(--none, \"A (B\"), serif", "\"A (B\", serif")]
+    [InlineData("width", "--a\\,b: 7px; width: var(--a\\,b, 3px)", "7px")]
+    public void Strings_And_Escapes_Are_No_Syntax_In_A_Substitution(string property, string declarations, string expected)
+    {
+        var (_, _, body) = NewDocument();
+        var div = body.OwnerDocument.CreateElement("div");
+        body.AppendChild(div);
+
+        var engine = EngineWith($"div {{ {declarations}; }}");
+
+        Assert.Equal(expected, engine.GetComputedStyle(div).GetPropertyValue(property));
+        Assert.Equal(expected, engine.GetCascadedStyle(div)[property]);
+    }
+
     [Fact]
     public void Env_Unknown_Name_Falls_Back_To_Provided_Default()
     {
