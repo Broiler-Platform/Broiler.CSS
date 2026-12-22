@@ -9,9 +9,9 @@ namespace Broiler.CSS.Dom.Tests;
 /// <see cref="CssSelectorMatcher.Matches"/> is lenient on purpose: a pseudo-class the specs define
 /// but this matcher does not implement, and a vendor-prefixed name, match every element, because
 /// for the cascade an over-applied declaration beats a dropped one. The pseudo is then removed from
-/// the compound, so a lone <c>:read-only</c> leaves no filter at all and matches the whole
+/// the compound, so a lone <c>:defined</c> leaves no filter at all and matches the whole
 /// document. A caller collecting the <c>animation-*</c> declarations that apply to one element
-/// cannot use that — there, <c>:read-only { animation: spin 1s }</c> is not a conservative
+/// cannot use that — there, <c>:defined { animation: spin 1s }</c> is not a conservative
 /// over-application but an animation attached document-wide — and a plain <see cref="bool"/> gives
 /// it no way to tell that answer apart from a real match.
 /// </para>
@@ -38,15 +38,13 @@ public sealed class CssSelectorMatcherStrictTests
     }
 
     [Theory]
-    [InlineData(":read-only")]
-    [InlineData("div:read-only")]
-    [InlineData(":indeterminate")]
     [InlineData(":defined")]
+    [InlineData("div:defined")]
     [InlineData(":host")]
-    [InlineData(":-webkit-full-screen")]
+    [InlineData(":-webkit-whatever")]
     [InlineData("div:-webkit-whatever")]
-    [InlineData(":not(:read-only)")]
-    [InlineData(":is(span, :read-only)")]
+    [InlineData(":not(:defined)")]
+    [InlineData(":is(span, :defined)")]
     public void An_Unmodeled_Pseudo_Class_Has_No_Strict_Answer(string selector)
     {
         var (matcher, div, _) = CreateTree();
@@ -60,9 +58,9 @@ public sealed class CssSelectorMatcherStrictTests
     /// matches an element that has nothing to do with the pseudo-class.
     /// </summary>
     [Theory]
-    [InlineData(":read-only")]
+    [InlineData(":defined")]
     [InlineData(":host")]
-    [InlineData(":-webkit-full-screen")]
+    [InlineData(":-webkit-whatever")]
     public void The_Lenient_Default_Still_Matches_Everything(string selector)
     {
         var (matcher, div, _) = CreateTree();
@@ -120,7 +118,7 @@ public sealed class CssSelectorMatcherStrictTests
     [InlineData(":bogus")]
     [InlineData("div:unknownpseudo")]
     [InlineData(":matches(div)")]
-    [InlineData("div:read-only:bogus")]
+    [InlineData("div:defined:bogus")]
     [InlineData("div:not(:bogus)")]
     [InlineData("div:not(p, p:bogus)")]
     [InlineData("div:not(:matches(p))")]
@@ -221,7 +219,7 @@ public sealed class CssSelectorMatcherStrictTests
     {
         var (matcher, _, span) = CreateTree();
 
-        Assert.True(matcher.TryMatch(span, "div:read-only > p", out var matches));
+        Assert.True(matcher.TryMatch(span, "div:defined > p", out var matches));
         Assert.False(matches);
     }
 
@@ -231,11 +229,11 @@ public sealed class CssSelectorMatcherStrictTests
     /// rest was modelled or not. The pseudo-class used to be tested first and cost the answer.
     /// </summary>
     [Theory]
-    [InlineData("div:read-only")]
-    [InlineData(":read-only#featured")]
-    [InlineData(".item:read-only")]
-    [InlineData("[data-state]:-webkit-full-screen")]
-    [InlineData(":is(div:read-only, p:read-only)")]
+    [InlineData("div:defined")]
+    [InlineData(":defined#featured")]
+    [InlineData(".item:defined")]
+    [InlineData("[data-state]:-webkit-whatever")]
+    [InlineData(":is(div:defined, p:defined)")]
     public void A_Compound_That_Fails_Without_Its_Pseudo_Class_Has_A_Strict_Answer(string selector)
     {
         var (matcher, div, span) = CreateTree();
@@ -254,7 +252,7 @@ public sealed class CssSelectorMatcherStrictTests
     {
         var (matcher, div, _) = CreateTree();
 
-        Assert.True(matcher.TryMatch(div, ":is(div, :read-only)", out var matches));
+        Assert.True(matcher.TryMatch(div, ":is(div, :defined)", out var matches));
         Assert.True(matches);
     }
 
@@ -264,10 +262,10 @@ public sealed class CssSelectorMatcherStrictTests
     {
         var (matcher, div, _) = CreateTree();
 
-        Assert.False(matcher.TryMatch(div, ":read-only", out _));
+        Assert.False(matcher.TryMatch(div, ":defined", out _));
         Assert.True(matcher.TryMatch(div, "div.item", out var matches));
         Assert.True(matches);
-        Assert.False(matcher.TryMatch(div, ":read-only", out _));
+        Assert.False(matcher.TryMatch(div, ":defined", out _));
     }
 
     /// <summary>
