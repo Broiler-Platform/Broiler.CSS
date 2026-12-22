@@ -14,9 +14,9 @@ public enum CssSelectorGapKind
     Guessed,
 
     /// <summary>
-    /// A pseudo-class no spec defines, or one browsers removed (<c>:bogus</c>, <c>:matches()</c>): it
-    /// matches nothing. A browser drops the whole rule; the cascade here drops only the selector it is
-    /// in, so the rest of a selector list still applies.
+    /// A pseudo-class no spec defines, or one browsers removed (<c>:bogus</c>, <c>:matches()</c>), or one
+    /// its argument makes invalid (<c>:host(::before)</c>): it matches nothing. A browser drops the whole
+    /// rule; the cascade here drops only the selector it is in, so the rest of a selector list still applies.
     /// </summary>
     Invalid,
 
@@ -42,9 +42,10 @@ public enum CssSelectorGapKind
 
     /// <summary>
     /// A pseudo-element the cascade does not style (<c>::placeholder</c>, <c>::-webkit-scrollbar</c>,
-    /// <c>::part()</c>, or a supported one followed by more, such as <c>::before:hover</c>): its rule
-    /// reaches nothing. One in the list of an <c>:is()</c> or <c>:where()</c> only takes its own selector
-    /// out of the list, as in a browser: <c>:is(.btn, .btn::before)</c> matches <c>.btn</c>.
+    /// <c>::part()</c>, or a supported one followed by more, such as <c>::before:hover</c> or
+    /// <c>::before::marker</c>): its rule reaches nothing. One in the list of an <c>:is()</c> or
+    /// <c>:where()</c> only takes its own selector out of the list, as in a browser:
+    /// <c>:is(.btn, .btn::before)</c> matches <c>.btn</c>.
     /// </summary>
     UnstyledPseudoElement,
 }
@@ -71,8 +72,8 @@ public sealed partial class CssSelectorMatcher
     /// <para>
     /// The selector arguments of <c>:is()</c>, <c>:where()</c>, <c>:not()</c>, <c>:has()</c>,
     /// <c>:-webkit-any()</c> and the <c>of S</c> of the <c>:nth-*()</c> pseudo-classes are looked into.
-    /// A pseudo-element is judged as the cascade judges it: by the text after the selector's last
-    /// <c>::</c> that is not in an argument or an attribute's value, which must be one
+    /// A pseudo-element is judged as the cascade judges it: by all of the selector from the first one on
+    /// that is not in an argument or an attribute's value, which must be one
     /// <see cref="CssStyleEngine.NormalizePseudoElement"/> knows. The legacy single-colon
     /// <c>:before</c>, <c>:after</c>, <c>:first-line</c> and <c>:first-letter</c> are pseudo-elements
     /// the cascade styles where nothing follows them. None is valid in an argument, in either spelling,
@@ -98,7 +99,7 @@ public sealed partial class CssSelectorMatcher
         if (depth > 32)
             return;
 
-        var pseudoElement = PseudoElementStart(selector, last: true);
+        var pseudoElement = PseudoElementStart(selector);
         var subject = pseudoElement >= 0 ? selector[..pseudoElement] : selector;
         foreach (var part in SplitParts(subject))
         {
@@ -107,6 +108,8 @@ public sealed partial class CssSelectorMatcher
                 var name = pseudo.Name.ToLowerInvariant();
                 if (ClassifyPseudoClass(name) is { } kind)
                 {
+                    if (kind == CssSelectorGapKind.Guessed && MakesSelectorInvalid(pseudo, depth))
+                        kind = CssSelectorGapKind.Invalid;
                     var text = pseudo.Argument is null ? ":" + pseudo.WrittenName : $":{pseudo.WrittenName}({pseudo.Argument})";
                     gaps.Add(new CssSelectorGap(text, kind));
                     continue;
