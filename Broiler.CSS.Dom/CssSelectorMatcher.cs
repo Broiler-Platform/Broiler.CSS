@@ -51,6 +51,11 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
     /// rule's prelude — <c>CssSelectorParser.Parse</c> or <c>CssSyntax.SplitTopLevel</c> does it —
     /// and ask about each selector in turn.
     /// </para>
+    /// <para>
+    /// <paramref name="scope"/> is the scoping root, which <c>:scope</c> stands for wherever it is in the
+    /// selector. Without one that is the root element (Selectors 4 §"the-scope-pseudo"). A <c>&amp;</c> stands
+    /// for the same, as the parser leaves it only where there is no style rule around it.
+    /// </para>
     /// </remarks>
     public bool TryMatch(DomElement element, string selector, out bool matches, DomElement? scope = null)
     {
@@ -70,24 +75,31 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
     }
 
     /// <summary>What a selector is matched against, apart from the element.</summary>
-    /// <param name="Scope">The element <c>:scope</c> matches, or null.</param>
+    /// <param name="Scope">The scoping root, or null.</param>
     /// <param name="Tree">
-    /// The shadow tree whose style sheet the selector is in, or null when it is in none, or in one nobody
-    /// told the engine about.
+    /// The root of the tree whose style sheet the selector is in, or null when it is in none, or in one that
+    /// came without its tree.
     /// </param>
-    private readonly record struct Context(DomElement? Scope, DomShadowRoot? Tree = null)
+    internal readonly record struct Context(DomElement? Scope, DomNode? Tree = null)
     {
+        /// <summary>
+        /// Whether <c>:scope</c> stands for <paramref name="element"/>. Without a scoping root it stands for the
+        /// root element, which is nothing that a sheet of a shadow tree can see. Chromium has it so too.
+        /// </summary>
+        public bool IsScope(DomElement element) =>
+            Scope is null ? IsRoot(element) : ReferenceEquals(element, Scope);
+
         /// <summary>Whether <paramref name="element"/> is the host of <see cref="Tree"/>, which that tree sees in its own way.</summary>
-        public bool IsHost(DomElement element) => Tree is not null && ReferenceEquals(element, Tree.Host);
+        public bool IsHost(DomElement element) => Tree is DomShadowRoot tree && ReferenceEquals(element, tree.Host);
 
         /// <summary>
         /// The next element up from <paramref name="element"/>. For a sheet of a shadow tree that is the host,
         /// from the top of the tree, and nothing from there.
         /// </summary>
         public DomElement? ParentOf(DomElement element) =>
-            Tree is null ? element.ParentElement
+            Tree is not DomShadowRoot tree ? element.ParentElement
             : IsHost(element) ? null
-            : element.ParentElement ?? (ReferenceEquals(element.ParentNode, Tree) ? Tree.Host : null);
+            : element.ParentElement ?? (ReferenceEquals(element.ParentNode, tree) ? tree.Host : null);
     }
 
     private bool MatchesText(DomElement element, string selector, Context context) =>
@@ -187,7 +199,10 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
     }
 
     /// <summary>A compound selector read into what an element is tested against.</summary>
-    /// <param name="IsInvalid">Whether one of its pseudo-classes makes it invalid (<see cref="MakesSelectorInvalid"/>).</param>
+    /// <param name="IsInvalid">
+    /// Whether one of its pseudo-classes makes it invalid (<see cref="MakesSelectorInvalid"/>), or a type selector
+    /// behind a <c>&amp;</c>.
+    /// </param>
     /// <param name="StripsPseudoElement">Whether a <c>::</c> pseudo-element was cut off the end.</param>
     /// <param name="PseudoClasses">Its pseudo-classes in order, each name in lower case and its argument trimmed.</param>
     /// <param name="Type">The type selector, unescaped, or null for none or <c>*</c>.</param>
@@ -295,6 +310,8 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
         var ids = new List<string>();
         var classes = new List<string>();
         var scannedLeniently = false;
+        var isInvalid = pseudos.Exists(pseudo => MakesSelectorInvalid(pseudo, depth: 0));
+        var hasNestingSelector = false;
         for (var index = 0; index < compound.Length;)
         {
             switch (compound[index])
@@ -305,12 +322,21 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
                 case '.':
                     classes.Add(Unescape(ReadName(compound, ref index)));
                     break;
+                // The parser leaves one only where there is no style rule around it. There it is another :scope
+                // (CSS Nesting 1 §"nest-selector"). No type selector may come behind it: `&-primary` makes a class
+                // name in Sass, and is invalid in CSS.
+                case '&':
+                    hasNestingSelector = true;
+                    index++;
+                    break;
                 case '*':
+                    isInvalid |= hasNestingSelector;
                     index++;
                     break;
                 default:
                     if (IsNameStart(compound[index]) || CssSyntax.IsValidEscape(compound, index))
                     {
+                        isInvalid |= hasNestingSelector;
                         var start = index;
                         index = ConsumeName(compound, index);
                         var candidate = compound[start..index];
@@ -332,9 +358,9 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
         }
 
         return new ParsedCompound(
-            pseudos.Exists(pseudo => MakesSelectorInvalid(pseudo, depth: 0)),
+            isInvalid,
             stripsPseudoElement,
-            pseudoClasses,
+            hasNestingSelector ? [.. pseudoClasses, new PseudoClass("scope", null, null)] : pseudoClasses,
             type is not null && type != "*" ? Unescape(type) : null,
             [.. ids],
             [.. classes],
@@ -385,14 +411,14 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
     private const int MaxFollowedDepth = 32;
 
     /// <summary>
-    /// Whether <paramref name="selector"/> is valid in the argument of a pseudo-class: it names no
-    /// pseudo-element, in either spelling, and nothing in it is invalid.
+    /// Whether <paramref name="selector"/> is valid in the argument of a pseudo-class, or in the prelude of an
+    /// <c>@scope</c>: it names no pseudo-element, in either spelling, and nothing in it is invalid.
     /// </summary>
     /// <remarks>
     /// As in <see cref="DescribeGaps(string?)"/>, a page's selectors do not nest deeply and a hostile one is
     /// cut off: followed all the way down, it would overflow the stack.
     /// </remarks>
-    private static bool IsValidArgument(string selector, int depth) =>
+    internal static bool IsValidArgument(string selector, int depth) =>
         PseudoElementStart(selector) < 0 &&
         (depth >= MaxFollowedDepth || !SplitParts(selector).Any(part =>
             ExtractPseudos(part.Compound).Exists(pseudo => MakesSelectorInvalid(pseudo, depth + 1))));
@@ -411,7 +437,67 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
     /// pseudo-element is: the compound selector in it, and the offset behind it. Answers no for any other
     /// pseudo-element, and for one whose argument is not valid.
     /// </summary>
-    internal static bool TryReadSlotted(string selector, int start, out string argument, out int end)
+    internal static bool TryReadSlotted(string selector, int start, out string argument, out int end) =>
+        TryReadFunction(selector, start, "slotted", out argument, out end) && IsCompoundSelector(argument, depth: 0);
+
+    /// <summary>
+    /// Reads the <c>::part()</c> at <paramref name="start"/> of <paramref name="selector"/>, as
+    /// <see cref="TryReadSlotted"/> reads a <c>::slotted()</c>: the names in it, one or more identifiers, and
+    /// the offset behind it.
+    /// </summary>
+    internal static bool TryReadPart(string selector, int start, out string[] names, out int end)
+    {
+        names = [];
+        if (!TryReadFunction(selector, start, "part", out var argument, out end))
+            return false;
+
+        // Not split at the spaces: one can be the end of an escape, as in `\31 a`.
+        var found = new List<string>();
+        for (var index = 0; index < argument.Length;)
+        {
+            var nameEnd = ScanIdentifier(argument, index);
+            if (nameEnd == index)
+                return false;
+
+            found.Add(Unescape(argument[index..nameEnd]));
+            for (index = nameEnd; index < argument.Length && CssSyntax.IsWhitespace(argument[index]);)
+                index++;
+        }
+
+        names = [.. found];
+        return names.Length > 0;
+    }
+
+    /// <summary>
+    /// The end of the identifier at <paramref name="start"/> of <paramref name="text"/>, or
+    /// <paramref name="start"/> when none is there: <c>1a</c> and <c>-1a</c> are none (CSS Syntax 3 §4.3.9).
+    /// </summary>
+    private static int ScanIdentifier(string text, int start)
+    {
+        var first = text[start] == '-' ? start + 1 : start;
+        if (first >= text.Length ||
+            !(CssSyntax.IsNameStart(text[first]) || CssSyntax.IsValidEscape(text, first) || first > start && text[first] == '-'))
+        {
+            return start;
+        }
+
+        var end = first;
+        while (end < text.Length)
+        {
+            if (CssSyntax.IsValidEscape(text, end)) end = CssSyntax.ConsumeEscape(text, end);
+            else if (CssSyntax.IsNameCharacter(text[end])) end++;
+            else break;
+        }
+
+        return end;
+    }
+
+    /// <summary>Whether <paramref name="selector"/> ends in a <c>::slotted()</c> or <c>::part()</c>, and so is for another element than the one before that.</summary>
+    internal static bool IsForElementInside(string selector) =>
+        PseudoElementStart(selector) is >= 0 and var start &&
+        (TryReadSlotted(selector, start, out _, out _) || TryReadPart(selector, start, out _, out _));
+
+    private static bool TryReadFunction(string selector, int start, string name, out string argument, out int end)
     {
         argument = string.Empty;
         end = start;
@@ -420,7 +506,7 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
 
         var nameEnd = ScanPseudoName(selector, start + 2);
         if (nameEnd >= selector.Length || selector[nameEnd] != '(' ||
-            !Unescape(selector[(start + 2)..nameEnd]).Equals("slotted", StringComparison.OrdinalIgnoreCase))
+            !Unescape(selector[(start + 2)..nameEnd]).Equals(name, StringComparison.OrdinalIgnoreCase))
         {
             return false;
         }
@@ -431,8 +517,29 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
 
         argument = CssSyntax.TrimPreservingEscapes(selector[(nameEnd + 1)..close]);
         end = close + 1;
-        return IsCompoundSelector(argument, depth: 0);
+        return true;
     }
+
+    /// <summary>
+    /// Whether <paramref name="selector"/> is one compound of pseudo-classes that ask for the state an element
+    /// is in, and not for what it is or where: all that may stand behind a <c>::part()</c>, as a component
+    /// shows no more of itself (CSS Shadow Parts 1 §3).
+    /// </summary>
+    internal static bool AsksOnlyForState(string selector, int depth = 0) =>
+        SplitParts(CssSyntax.TrimPreservingEscapes(selector)) is [{ Combinator: '\0' } part] &&
+        part.Parsed is
+        {
+            IsInvalid: false, StripsPseudoElement: false, ScannedLeniently: false,
+            Type: null, Ids.Length: 0, Classes.Length: 0, Attributes.Length: 0,
+        } &&
+        !part.Compound.StartsWith('*') &&
+        Array.TrueForAll(part.Parsed.PseudoClasses, pseudo => pseudo.Name switch
+        {
+            "is" or "where" or "not" or "-webkit-any" => pseudo.Argument is not null && depth < MaxFollowedDepth &&
+                SplitList(pseudo.Argument).All(argument => AsksOnlyForState(argument, depth + 1)),
+            "root" or "scope" or "empty" or "has" or "host" or "host-context" => false,
+            _ => !pseudo.Name.EndsWith("-child", StringComparison.Ordinal) && !pseudo.Name.EndsWith("-of-type", StringComparison.Ordinal),
+        });
 
     /// <summary>
     /// The list <c>:is()</c> and <c>:where()</c> match against: <paramref name="list"/> without the
@@ -492,7 +599,8 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
     /// <remarks>
     /// From in there the host is featureless (CSS Scoping 1 §3.2.1): it has no name, class or attribute, and
     /// only <c>:host</c> and its kind say anything about it. So <c>:host(.wide)</c> matches it, and neither
-    /// <c>.wide</c> nor <c>:host.wide</c> nor <c>*</c> does.
+    /// <c>.wide</c> nor <c>:host.wide</c> nor <c>*</c> does. In an <c>@scope</c> whose root it is,
+    /// <c>:scope</c> does as well (CSS Cascade 6 §"scope-effects").
     /// </remarks>
     private bool MatchesHost(DomElement host, SelectorPart part, Context context) =>
         RelevanceToHost(part, depth: 0) == HostRelevance.About &&
@@ -501,7 +609,8 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
             // The argument is about the host as the tree around it sees it.
             "host" => pseudo.Argument is null || MatchesText(host, pseudo.Argument, default),
             "host-context" => pseudo.Argument is not null && MatchesAround(host, pseudo.Argument),
-            "has" => MatchesHas(host, pseudo.Argument!, context.Tree),
+            "scope" => context.IsScope(host),
+            "has" => MatchesHas(host, pseudo.Argument!, context),
             "not" => !MatchesAny(host, pseudo.Argument!, context),
             _ => MatchesAny(host, pseudo.Argument!, context),
         });
@@ -518,7 +627,10 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
         /// </summary>
         Beside,
 
-        /// <summary>It is about the host: <c>:host(.wide)</c>, <c>:not(:host(.wide))</c> or <c>:host:has(p)</c>.</summary>
+        /// <summary>
+        /// It is about the host: <c>:host(.wide)</c>, <c>:not(:host(.wide))</c> or <c>:host:has(p)</c>. So is
+        /// <c>:scope</c>, whatever that stands for: <c>:not(:scope)</c> matches a host that is not the scoping root.
+        /// </summary>
         About,
     }
 
@@ -542,7 +654,7 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
         {
             var relevance = pseudo switch
             {
-                { Name: "host" or "host-context" } => HostRelevance.About,
+                { Name: "host" or "host-context" or "scope" } => HostRelevance.About,
                 { Name: "has", Argument: not null } => HostRelevance.Beside,
                 { Name: "is" or "where" or "not" or "-webkit-any", Argument: { } list } when depth < MaxFollowedDepth =>
                     SplitList(list).Select(OfSelector).DefaultIfEmpty(HostRelevance.None).Max(),
@@ -567,16 +679,13 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
     /// </summary>
     private bool MatchesAround(DomElement host, string selector)
     {
-        for (DomElement? element = host; element is not null; element = Around(element))
+        for (DomElement? element = host; element is not null; element = CssTreeContexts.ParentInFlatTree(element))
         {
             if (MatchesText(element, selector, default))
                 return true;
         }
 
         return false;
-
-        static DomElement? Around(DomElement element) =>
-            DomSlotting.FindAssignedSlot(element) ?? element.ParentElement ?? (element.ParentNode as DomShadowRoot)?.Host;
     }
 
     private bool MatchesPseudoClasses(DomElement element, PseudoClass[] pseudos, Context context)
@@ -593,13 +702,13 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
                 "first-of-type" => IsFirstOfType(element, fromEnd: false),
                 "last-of-type" => IsFirstOfType(element, fromEnd: true),
                 "only-of-type" => IsFirstOfType(element, fromEnd: false) && IsFirstOfType(element, fromEnd: true),
-                "nth-child" => MatchesNth(element, pseudo.Nth, fromEnd: false, ofType: false),
-                "nth-last-child" => MatchesNth(element, pseudo.Nth, fromEnd: true, ofType: false),
-                "nth-of-type" => MatchesNth(element, pseudo.Nth, fromEnd: false, ofType: true),
-                "nth-last-of-type" => MatchesNth(element, pseudo.Nth, fromEnd: true, ofType: true),
+                "nth-child" => MatchesNth(element, pseudo.Nth, fromEnd: false, ofType: false, context),
+                "nth-last-child" => MatchesNth(element, pseudo.Nth, fromEnd: true, ofType: false, context),
+                "nth-of-type" => MatchesNth(element, pseudo.Nth, fromEnd: false, ofType: true, context),
+                "nth-last-of-type" => MatchesNth(element, pseudo.Nth, fromEnd: true, ofType: true, context),
                 "empty" => IsEmpty(element),
                 "root" => IsRoot(element),
-                "scope" => context.Scope is not null && ReferenceEquals(element, context.Scope),
+                "scope" => context.IsScope(element),
                 "not" => argument is null || !MatchesAny(element, argument, context),
                 "is" or "where" => argument is not null && MatchesAny(element, argument, context),
                 // The historical spellings of :is(). Only the -webkit- one is still accepted by a
@@ -611,7 +720,7 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
                 // querySelector one. Measured against a browser.
                 "-webkit-any" => argument is not null && MatchesAny(element, argument, context),
                 "matches" or "any" or "-moz-any" => false,
-                "has" => argument is not null && MatchesHas(element, argument, context.Tree),
+                "has" => argument is not null && MatchesHas(element, argument, context),
                 // For the host itself MatchesHost answers. Without the tree it stays the guess below.
                 "host" or "host-context" when context.Tree is not null => false,
                 "lang" => argument is not null && MatchesLanguage(element, argument),
@@ -623,8 +732,20 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
                 // attribute counted, so a control in a disabled fieldset styled as enabled.
                 "enabled" => CanBeDisabled(element) && !IsActuallyDisabled(element),
                 "disabled" => CanBeDisabled(element) && IsActuallyDisabled(element),
-                "checked" => IsCheckable(element) &&
-                    (stateProvider?.IsChecked(element) ?? element.HasAttribute("checked")),
+                // A checkbox drawn as neither is not :checked either, in Chromium, whatever its checkedness.
+                "checked" => IsCheckable(element) && IsChecked(element) && !IsIndeterminateCheckbox(element),
+                // Every element used to match this one and those below it, as a guess. Bootstrap fills a
+                // checkbox that is :indeterminate, so each unticked one was solid blue with a dash in it.
+                "indeterminate" => IsIndeterminate(element),
+                "default" => IsDefault(element),
+                // The two divide the HTML elements between them, and no other element matches either.
+                "read-write" => IsReadWrite(element),
+                "read-only" => IsHtmlElement(element) && !IsReadWrite(element),
+                "in-range" => IsConstraintValidationCandidate(element) && RangeOf(element) == RangeState.Within,
+                "out-of-range" => IsConstraintValidationCandidate(element) && RangeOf(element) == RangeState.Outside,
+                // Nothing plays here, and a video or an audio element is paused until it does.
+                "paused" => IsNamed(element, "audio", "video"),
+                "muted" => IsNamed(element, "audio", "video") && element.HasAttribute("muted"),
                 // HTML §4.10.16.3: the constraint-validation pseudo-classes match only elements
                 // that take part in constraint validation at all — so an element barred from it
                 // matches NEITHER :valid nor :invalid, which is why each arm tests the candidacy
@@ -655,8 +776,9 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
                 "visited" => CssVisitedLinkMatching.Active && IsLink(element) && IsVisitedLink(element),
                 // :any-link is the union of the two, and unlike :visited it is knowable: it
                 // is any element that IS a hyperlink. It used to fall through to the lenient
-                // default below and match every element, not just links.
-                "any-link" => IsNamed(element, "a", "area") && element.HasAttribute("href"),
+                // default below and match every element, not just links, and so did its older
+                // spelling.
+                "any-link" or "-webkit-any-link" => IsLink(element),
                 // The user-action pseudo-classes (Selectors 4 §9) match what the state
                 // provider says the user is doing to the element: a page someone is using
                 // has an element under the pointer, one pressed, one focused. Without a
@@ -679,6 +801,7 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
                 // popover was never `[popover]:not(:popover-open)` and every element was `:modal`.
                 "popover-open" => HasElementState(element, CssElementState.PopoverOpen),
                 "modal" => HasElementState(element, CssElementState.Modal),
+                "fullscreen" or "-webkit-full-screen" => HasElementState(element, CssElementState.Fullscreen),
                 // HTML §4.10.16.3: a control's validity, once the user has interacted with it --
                 // committed a change to it, or tried to submit its form.
                 "user-valid" => IsUserValidityCandidate(element)
@@ -689,11 +812,13 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
                     && HasConstraintViolation(element),
                 // An empty field showing its placeholder.
                 "placeholder-shown" => IsPlaceholderShown(element),
-                // Nothing here fills a form in for the user, so nothing is autofilled.
-                "autofill" => false,
-                // A recognized-but-unmodeled pseudo-class (e.g. :read-only,
-                // :any-link, :defined, most form-state pseudos) stays lenient —
-                // matching as it did before — so this is a strict narrowing.
+                // Nothing here fills a form in for the user, so nothing is autofilled. The older spelling
+                // used to fall through to the lenient default and match every element, so Bootstrap's
+                // `.form-control:-webkit-autofill ~ label` shrank the label of every empty field.
+                "autofill" or "-webkit-autofill" => false,
+                // A recognized-but-unmodeled pseudo-class (:defined, and :host in a sheet that came
+                // without its shadow tree) stays lenient — matching as it did before — so this is a
+                // strict narrowing.
                 // A genuinely UNKNOWN pseudo-class (e.g. :unknownpseudo) is an
                 // invalid selector: per the Selectors spec the whole rule must be
                 // ignored, so it must NOT match. Treating unknowns as match-all
@@ -734,7 +859,14 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
         "open" => ["open"],
         // On the element, a fieldset around it, or an option's optgroup.
         "enabled" or "disabled" => ["disabled"],
-        "checked" => ["checked", "type"],
+        "checked" => ["checked", "type", CssElementStateMarkup.AttributeName],
+        // Of a radio button also whether another of its group is checked, and which are in it.
+        "indeterminate" => ["checked", "type", "name", "form", "id", "value", CssElementStateMarkup.AttributeName],
+        // Of a submit button also which others the form has in front of it.
+        "default" => ["checked", "selected", "type", "form", "id", "command", "commandfor"],
+        "read-only" or "read-write" => ["type", "readonly", "disabled", "contenteditable"],
+        "in-range" or "out-of-range" => ["type", "min", "max", "value", "readonly", "disabled"],
+        "muted" => ["muted"],
         "required" or "optional" => ["required", "type"],
         // What bars a control from validation, its constraints, and its value; for a form or a fieldset
         // those of the controls in it, and for a select its options'.
@@ -744,19 +876,20 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
             "value", "checked", "selected", CssElementStateMarkup.AttributeName,
         ],
         "placeholder-shown" => ["placeholder", "type", "value"],
-        "link" or "visited" => ["href", "xlink:href"],
-        "any-link" => ["href"],
+        "link" or "visited" or "any-link" or "-webkit-any-link" => ["href", "xlink:href"],
         "lang" => ["lang", "xml:lang"],
         // A text field with dir="auto" takes its direction from its value.
         "dir" => ["dir", "value"],
         "hover" or "active" or "focus" or "focus-visible" or "focus-within" => [CssUserActionStateMarkup.AttributeName],
-        "target" or "popover-open" or "modal" => [CssElementStateMarkup.AttributeName],
+        "target" or "popover-open" or "modal" or "fullscreen" or "-webkit-full-screen" => [CssElementStateMarkup.AttributeName],
         // An element's place in the tree, or the selectors in the argument, which are read for themselves.
         "first-child" or "last-child" or "only-child" or "first-of-type" or "last-of-type" or "only-of-type"
             or "nth-child" or "nth-last-child" or "nth-of-type" or "nth-last-of-type"
             or "empty" or "root" or "scope" or "not" or "is" or "where" or "-webkit-any" or "has" => [],
-        // Never matches, as nothing fills a form in; and the four that are pseudo-elements.
-        "autofill" or "before" or "after" or "first-line" or "first-letter" => [],
+        // Every video and audio element, as nothing plays here.
+        "paused" => [],
+        // Never matches in either spelling, as nothing fills a form in; and the four that are pseudo-elements.
+        "autofill" or "-webkit-autofill" or "before" or "after" or "first-line" or "first-letter" => [],
         // A guess matches every element and an invalid or unmodeled name none, whatever their attributes.
         _ when ClassifyPseudoClass(name)
             is CssSelectorGapKind.Guessed or CssSelectorGapKind.Invalid or CssSelectorGapKind.NotModeled => [],
@@ -788,7 +921,9 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
 
     /// <summary>Whether the pseudo-class <paramref name="name"/> (lower-case), if the matcher does not model it, is guessed to match.</summary>
     private static bool IsGuessed(string name) =>
-        name.StartsWith('-') ? !IsForeignPseudoClass(name) : RecognizedPseudoClasses.Contains(name);
+        name.StartsWith('-')
+            ? !IsForeignPseudoClass(name) && !NeverMatchedPseudoClasses.Contains(name)
+            : RecognizedPseudoClasses.Contains(name);
 
     /// <summary>
     /// Whether the pseudo-class <paramref name="name"/> is one of Mozilla's or Microsoft's own. Chromium,
@@ -812,9 +947,9 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
         return false;
     }
 
-    private bool MatchesHas(DomElement element, string selectorList, DomShadowRoot? tree)
+    // The selectors are relative to the element, but :scope in one is the scoping root and not the element.
+    private bool MatchesHas(DomElement element, string selectorList, Context context)
     {
-        var context = new Context(element, tree);
         foreach (var selector in SplitList(selectorList))
         {
             var parts = SplitParts(selector);
@@ -865,7 +1000,7 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
         return candidates.Where(candidate => MatchesCompound(candidate, part, context));
     }
 
-    private bool MatchesNth(DomElement element, NthArgument? nth, bool fromEnd, bool ofType)
+    private bool MatchesNth(DomElement element, NthArgument? nth, bool fromEnd, bool ofType, Context context)
     {
         // `:nth-child(An+B of S)` only matches elements that themselves match S.
         if (nth is null || SiblingParent(element) is null || !IsCounted(element))
@@ -880,7 +1015,7 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
 
         return nth.Includes(position);
 
-        bool IsCounted(DomElement candidate) => nth.Of is null || MatchesAny(candidate, nth.Of, default);
+        bool IsCounted(DomElement candidate) => nth.Of is null || MatchesAny(candidate, nth.Of, context);
     }
 
     private static bool MatchesAttribute(DomElement element, AttributeFilter filter)
@@ -1662,9 +1797,16 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
         return false;
     }
 
-    /// <summary>An <c>a</c> or <c>area</c> that is a hyperlink, through <c>href</c> or SVG's <c>xlink:href</c>.</summary>
+    /// <summary>
+    /// Whether <paramref name="element"/> is a hyperlink: an <c>a</c> or <c>area</c> with an <c>href</c>, or an
+    /// SVG <c>a</c> with one in the XLink namespace, where the HTML parser puts the <c>xlink:href</c> of an SVG
+    /// element. On an HTML element that is an attribute like any other, and makes no link.
+    /// </summary>
     internal static bool IsLink(DomElement element) =>
-        IsNamed(element, "a", "area") && (element.HasAttribute("href") || element.HasAttribute("xlink:href"));
+        IsNamed(element, "a", "area") &&
+        (element.HasAttribute("href") ||
+         (element is { LocalName: "a", NamespaceUri: DomNamespaces.Svg } &&
+          element.GetAttributeNS(DomNamespaces.XLink, "href") is not null));
 
     /// <summary>
     /// Whether <paramref name="element"/> is in <paramref name="state"/>: as the state provider reports it,
@@ -1688,11 +1830,10 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
     private static readonly HashSet<string> RecognizedPseudoClasses = new(StringComparer.Ordinal)
     {
         // Structural
-        "root", "empty", "blank", "scope",
+        "root", "empty", "scope",
         "first-child", "last-child", "only-child",
         "first-of-type", "last-of-type", "only-of-type",
         "nth-child", "nth-last-child", "nth-of-type", "nth-last-of-type",
-        "nth-col", "nth-last-col",
         // Logical combinators
         // "matches"/"any" are deliberately absent: they have an explicit arm above, because
         // recognizing them here made them match every element.
@@ -1700,30 +1841,30 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
         // Linguistic / directionality
         "lang", "dir",
         // Location / link
-        "any-link", "link", "visited", "local-link",
-        "target", "target-within", "current", "past", "future",
+        "any-link", "-webkit-any-link", "link", "visited",
+        "target", "target-within",
         // User action
         "hover", "active", "focus", "focus-visible", "focus-within",
         // Input / form state
         "enabled", "disabled", "read-only", "read-write", "placeholder-shown",
         "default", "checked", "indeterminate", "valid", "invalid",
         "in-range", "out-of-range", "required", "optional",
-        "user-valid", "user-invalid", "autofill",
+        "user-valid", "user-invalid", "autofill", "-webkit-autofill",
         // Tree / element identity
-        "defined", "host", "host-context", "state",
+        "defined", "host", "host-context",
         // Display / media / top-layer
-        "fullscreen", "modal", "picture-in-picture", "popover-open",
-        "open", "closed", "playing", "paused", "seeking", "buffering",
-        "stalled", "muted", "volume-locked",
+        "fullscreen", "-webkit-full-screen", "modal", "popover-open", "open", "paused", "muted",
         // Legacy single-colon pseudo-elements (kept lenient where they end a compound; none is valid in
         // an argument, see IsValidArgument).
         "before", "after", "first-line", "first-letter",
     };
 
     // Pseudo-classes browsers know that need something no document has here, such as a view transition, a
-    // scroll marker, a WebXR session or a scrollbar drawn from ::-webkit-scrollbar rules. They match nothing,
-    // as an unknown name does, but they are valid: `:not(:active-view-transition)` matches every element and
-    // `:not(:bogus)` none.
+    // scroll marker, a WebXR session, a scrollbar drawn from ::-webkit-scrollbar rules, a video that plays, a
+    // subtitle, or a state a custom element's script put it in. They match nothing, as an unknown name does,
+    // but they are valid: `:not(:active-view-transition)` matches every element and `:not(:bogus)` none.
+    // The specs have a few more names, such as `:blank` and `:local-link`, that no browser knows. Those are
+    // unknown here as well.
     private static readonly HashSet<string> NeverMatchedPseudoClasses = new(StringComparer.Ordinal)
     {
         "active-view-transition", "active-view-transition-type",
@@ -1732,6 +1873,10 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
         "navigation-source", "granted", "unbounded", "xr-overlay",
         "horizontal", "vertical", "start", "end", "increment", "decrement",
         "single-button", "double-button", "no-button", "corner-present", "window-inactive",
+        "picture-in-picture", "playing", "seeking", "buffering", "stalled", "volume-locked",
+        "current", "past", "future", "state",
+        "-webkit-full-screen-ancestor", "-webkit-full-page-media", "-webkit-drag",
+        "-internal-autofill-selected", "-internal-autofill-previewed",
     };
 
     /// <summary>A compound of a selector, and the combinator before it.</summary>
@@ -1758,9 +1903,8 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
     {
         private SelectorPart[]? _parts;
 
-        /// <param name="tree">The shadow tree whose style sheet the selector is in, if any.</param>
-        internal bool Matches(CssSelectorMatcher matcher, DomElement element, DomShadowRoot? tree) => matcher.MatchesParts(
-            element, _parts ??= SplitParts(CssSyntax.TrimPreservingEscapes(selector)), new Context(Scope: null, tree));
+        internal bool Matches(CssSelectorMatcher matcher, DomElement element, Context context) => matcher.MatchesParts(
+            element, _parts ??= SplitParts(CssSyntax.TrimPreservingEscapes(selector)), context);
     }
 
     /// <param name="CaseInsensitive">The selector's <c>i</c> (true) or <c>s</c> (false) flag

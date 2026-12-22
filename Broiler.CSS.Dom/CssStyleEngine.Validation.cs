@@ -19,6 +19,7 @@ public sealed partial class CssStyleEngine
     /// previously cascaded valid value wins (CSS Syntax §4 / CSS 2.1 §4.1.8). Only
     /// properties with a closed set of keyword values are validated; everything
     /// else accepts any non-empty value, and a custom property an empty one too.
+    /// Nothing is valid for <c>-ms-</c>, <c>-moz-</c> and <c>-o-writing-mode</c>.
     /// The supplied value must already have its <c>!important</c> flag stripped (the
     /// engine tracks importance separately).
     /// </summary>
@@ -31,6 +32,16 @@ public sealed partial class CssStyleEngine
     {
         if (string.IsNullOrWhiteSpace(value))
             return value is not null && IsCustomProperty(property);
+
+        // Chromium ignores these names, whatever they are given. Here they would count for writing-mode, as
+        // the cascade and its consumers file each prefixed name under the plain one: pages carry
+        // `-ms-writing-mode: tb-rl` for old Internet Explorer next to the standard property. Every
+        // declaration is asked, and few start like that.
+        if (property.StartsWith('-') && (IsKeyword(property, "-ms-writing-mode") ||
+            IsKeyword(property, "-moz-writing-mode") || IsKeyword(property, "-o-writing-mode")))
+        {
+            return false;
+        }
 
         var v = value.Trim().ToLowerInvariant();
 
@@ -179,6 +190,13 @@ public sealed partial class CssStyleEngine
             case "box-sizing":
                 return v is "content-box" or "border-box";
 
+            case "writing-mode":
+                return CssWritingMode.Normalize(v) is not null;
+
+            case "-webkit-writing-mode":
+                // By this name Chromium takes neither the legacy keywords nor the sideways ones.
+                return v is "horizontal-tb" or "vertical-rl" or "vertical-lr";
+
             case "cursor":
                 return v is "auto" or "default" or "none" or "context-menu"
                     or "help" or "pointer" or "progress" or "wait"
@@ -219,8 +237,20 @@ public sealed partial class CssStyleEngine
             case "background":
                 return IsAcceptableBackgroundShorthand(v);
 
+            // Not yet width and height, which take any value. These two win over them if they come later, so
+            // that an invalid one took the place of a valid width.
+            case "inline-size":
+            case "block-size":
+                return IsSizeValue(v);
+
             case "container":
                 return IsContainerShorthand(v);
+
+            case "container-name":
+                return IsContainerNameList(RestoreEscapedSpace(v));
+
+            case "container-type":
+                return IsContainerTypeValue(v);
 
             case "color":
             case "background-color":
@@ -339,9 +369,41 @@ public sealed partial class CssStyleEngine
     }
 
     /// <summary>
+    /// CSS Sizing 4: <c>auto | &lt;length-percentage [0,∞]&gt; | min-content | max-content | fit-content |
+    /// stretch</c>, and the older names that Chromium has for the last four. A function passes if the engine does
+    /// not know it, such as <c>calc-size()</c> and <c>anchor-size()</c>.
+    /// </summary>
+    private static bool IsSizeValue(string value)
+    {
+        if (value is "auto" or "min-content" or "max-content" or "fit-content" or "stretch"
+            or "-webkit-min-content" or "-webkit-max-content" or "-webkit-fit-content" or "-webkit-fill-available")
+        {
+            return true;
+        }
+
+        return KindOf(value) switch
+        {
+            PartKind.Zero or PartKind.Length or PartKind.Percentage => !IsNegative(value),
+            PartKind.Number => CssDocumentMode.QuirksMode && !IsNegative(value),
+            PartKind.Unknown => IsFunctionToken(value) || (!IsNegative(value) && HasUnitForLayout(value)),
+            _ => false,
+        };
+    }
+
+    /// <summary>
+    /// Whether <paramref name="value"/> is a number with one of the units that <see cref="CssLengthParser"/>
+    /// does not know: those of a container's size and of some measures of a font.
+    /// </summary>
+    private static bool HasUnitForLayout(string value) =>
+        Array.Exists(UnitsForLayout, unit => value.EndsWith(unit, StringComparison.Ordinal) &&
+            CssValueParser.TryParseNumeric(value[..^unit.Length], out var number) && number.Unit == CssUnit.None);
+
+    private static readonly string[] UnitsForLayout =
+        ["cqw", "cqh", "cqi", "cqb", "cqmin", "cqmax", "cap", "rcap", "rex", "rch", "ric"];
+
+    /// <summary>
     /// CSS Conditional 5 §container-shorthand:
-    /// <c>&lt;'container-name'&gt; [ / &lt;'container-type'&gt; ]?</c>. Only the shorthand is checked: of the
-    /// two longhands, any value is still accepted.
+    /// <c>&lt;'container-name'&gt; [ / &lt;'container-type'&gt; ]?</c>.
     /// </summary>
     private static bool IsContainerShorthand(string value)
     {
@@ -641,7 +703,7 @@ public sealed partial class CssStyleEngine
                     break;
 
                 var openParen = open + name.Length;
-                var closeParen = FindMatchingClosingParen(value, openParen);
+                var closeParen = CssSyntax.FindMatching(value, openParen, '(', ')');
                 if (closeParen < 0)
                     break;
 

@@ -71,6 +71,12 @@ public class CascadeInvalidationSetTests
         Assert.False(set.AffectsStyle("data-probe", null, "1"));
         Assert.False(Set(".note::before{color:red}").AffectsStyle("slot", null, "tab"));
 
+        var parts = Set("x-tabs::PART(label):hover{color:red}");
+        Assert.False(parts.IsConservative);
+        Assert.True(parts.AffectsStyle("part", null, "label"));
+        Assert.True(parts.AffectsStyle("exportparts", null, "label"));
+        Assert.False(parts.AffectsStyle("slot", null, "tab"));
+
         // It looks outward from the host, and the host may be in a slot itself.
         Assert.True(Set(":host-context(.dark){color:red}").AffectsStyle("slot", null, "tab"));
     }
@@ -105,6 +111,9 @@ public class CascadeInvalidationSetTests
     [InlineData("a:link{color:red}", "xlink:href")]
     [InlineData("a:visited{color:red}", "href")]
     [InlineData("a:any-link{color:red}", "href")]
+    [InlineData("a:any-link{color:red}", "xlink:href")]
+    [InlineData("a:-webkit-any-link{color:red}", "href")]
+    [InlineData("a:-webkit-any-link{color:red}", "xlink:href")]
     [InlineData("details:open{color:red}", "open")]
     [InlineData("p:lang(en){color:red}", "lang")]
     [InlineData("p:lang(en){color:red}", "xml:lang")]
@@ -144,7 +153,7 @@ public class CascadeInvalidationSetTests
     // ...and these the same for every element: the matcher guesses that the first two match and
     // knows that the others do not. Nearly every real sheet has a vendor's pseudo-class in it, so
     // giving up the whole set over one would leave nothing to elide.
-    [InlineData("input:-webkit-autofill, input:read-only, button:-moz-focusring, p:bogus{color:red}")]
+    [InlineData("p:-webkit-whatever, x-tabs:defined, input:-webkit-autofill, button:-moz-focusring, p:bogus{color:red}")]
     public void A_pseudo_class_no_attribute_decides_files_nothing(string css)
     {
         var set = Set(css);
@@ -181,6 +190,7 @@ public class CascadeInvalidationSetTests
         // Each is what a control or another element is like when an attribute of it matters.
         ObserveWrites(names, seen, "p");
         ObserveWrites(names, seen, "a");
+        ObserveWrites(names, seen, "svg:a");
         ObserveWrites(names, seen, "details");
         ObserveWrites(names, seen, "input", ("dir", "auto"));
         ObserveWrites(names, seen, "input", ("placeholder", "name"));
@@ -191,6 +201,14 @@ public class CascadeInvalidationSetTests
         ObserveWrites(names, seen, "input", (CssElementStateMarkup.AttributeName, interacted), ("type", "number"), ("value", "5"));
         ObserveWrites(names, seen, "input", (CssElementStateMarkup.AttributeName, interacted), ("type", "checkbox"), ("required", ""), ("checked", ""));
         ObserveWrites(names, seen, "select", (CssElementStateMarkup.AttributeName, interacted), ("required", ""));
+        ObserveWrites(names, seen, "input", ("type", "number"), ("value", "5"), ("min", "1"), ("max", "8"));
+        ObserveWrites(names, seen, "input", ("type", "number"), ("value", "5"), ("min", "8"));
+        ObserveWrites(names, seen, "input", ("type", "radio"), ("name", "x"));
+        ObserveWrites(names, seen, "input", ("type", "radio"), ("name", "x"), ("form", ""));
+        ObserveWrites(names, seen, "button");
+        ObserveWrites(names, seen, "button", ("form", "x"));
+        ObserveWrites(names, seen, "progress");
+        ObserveWrites(names, seen, "video");
 
         foreach (var name in names)
         {
@@ -212,15 +230,16 @@ public class CascadeInvalidationSetTests
         ("pattern", ["x"]), ("min", ["9"]), ("max", ["1"]), ("minlength", ["9"]), ("maxlength", ["1"]),
         ("href", ["#"]), ("xlink:href", ["#"]), ("open", [""]), ("lang", ["en"]), ("xml:lang", ["en"]), ("dir", ["rtl"]),
         (CssUserActionStateMarkup.AttributeName, ["hover active focus focus-visible focus-within"]),
-        (CssElementStateMarkup.AttributeName, ["target user-interacted user-edited popover-open modal"]),
+        (CssElementStateMarkup.AttributeName, ["target user-interacted user-edited popover-open modal indeterminate fullscreen"]),
+        ("name", ["y"]), ("form", ["", "x"]), ("command", ["x"]), ("commandfor", ["x"]), ("muted", [""]),
         ("class", ["x"]), ("id", ["x"]), ("style", ["color:red"]), ("title", ["x"]), ("hidden", [""]),
         ("multiple", [""]), ("contenteditable", ["true"]), ("popover", [""]), ("data-probe", ["1"]),
     ];
 
     /// <summary>
     /// Writes every attribute on every element of a form holding a fieldset that holds
-    /// <paramref name="subject"/>, and files in <paramref name="seen"/> each one under the
-    /// pseudo-classes that then match other elements than before.
+    /// <paramref name="subject"/> and a checked radio button of another form, and files in
+    /// <paramref name="seen"/> each one under the pseudo-classes that then match other elements than before.
     /// </summary>
     private static void ObserveWrites(
         string[] names, Dictionary<string, SortedSet<string>> seen, string subject, params (string Name, string Value)[] attributes)
@@ -228,17 +247,23 @@ public class CascadeInvalidationSetTests
         var document = new DomDocument();
         var form = document.CreateElement("form");
         var fieldset = document.CreateElement("fieldset");
-        var element = document.CreateElement(subject);
+        var element = subject.StartsWith("svg:", StringComparison.Ordinal)
+            ? document.CreateElementNS(DomNamespaces.Svg, subject)
+            : document.CreateElement(subject);
         var option = document.CreateElement("option");
+        var radio = document.CreateElement("input");
         document.AppendChild(form);
         form.AppendChild(fieldset);
         fieldset.AppendChild(element);
         element.AppendChild(option);
+        fieldset.AppendChild(radio);
+        foreach (var (name, value) in new[] { ("type", "radio"), ("name", "x"), ("form", "x"), ("checked", "") })
+            radio.SetAttribute(name, value);
         option.SetAttribute("value", "x");
         foreach (var (name, value) in attributes)
             element.SetAttribute(name, value);
 
-        DomElement[] elements = [form, fieldset, element, option];
+        DomElement[] elements = [form, fieldset, element, option, radio];
         var selectors = Array.ConvertAll(names, Selector);
         var before = Answers(selectors, elements);
         foreach (var target in elements)
@@ -268,6 +293,8 @@ public class CascadeInvalidationSetTests
             element.RemoveAttributeByQualifiedName(name);
         else if (name.StartsWith("xml:", StringComparison.Ordinal))
             element.SetAttributeNS(DomNamespaces.Xml, name, value);
+        else if (name.StartsWith("xlink:", StringComparison.Ordinal))
+            element.SetAttributeNS(DomNamespaces.XLink, name, value);
         else
             element.SetAttribute(name, value);
     }
@@ -320,11 +347,35 @@ public class CascadeInvalidationSetTests
     [InlineData("div:has(.target){color:red}")]
     [InlineData("@media screen{.target{color:red}}")]
     [InlineData("@supports (display:grid){@media print{.target{color:red}}}")]
+    // Where the rules of an @scope apply is up to its prelude.
+    [InlineData("@scope (.target){p{color:red}}")]
+    [InlineData("@scope (main) to (.a, > .target){p{color:red}}")]
+    [InlineData("@media print{div{@scope (&.target){color:red}}}")]
     public void A_class_named_anywhere_in_a_selector_affects_style(string css)
     {
         var set = Set(css);
 
         Assert.True(set.AffectsStyle("class", "", "target"));
+
+        // By name, and not because the set gave up.
+        Assert.False(set.IsConservative);
+        Assert.False(set.AffectsStyle("class", "", "to"));
+    }
+
+    [Fact]
+    public void The_prelude_of_a_scope_is_read_like_any_selector()
+    {
+        var set = Set("@scope (#main [data-k=\".x\"]:lang(en)) to (:empty){p{color:red}}");
+
+        Assert.False(set.IsConservative);
+        Assert.True(set.AffectsStyle("id", null, "main"));
+        Assert.True(set.AffectsStyle("data-k", "2", "3"));
+        Assert.True(set.AffectsStyle("lang", null, "en"));
+        Assert.True(set.NamesPseudoClass("empty"));
+        Assert.Equal(0, set.ClassNameCount);
+
+        // What it cannot read makes it give up here too.
+        Assert.True(Set("@scope (.a\\.b){p{color:red}}").IsConservative);
     }
 
     [Fact]

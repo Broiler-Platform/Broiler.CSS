@@ -146,10 +146,143 @@ public sealed class CssDeclarationValidatorTests
     [InlineData("container", "\"main\" / size", false)]
     [InlineData("container", "main, side / size", false)]
     [InlineData("container", "main(side) / size", false)]
+    // Each of its longhands is checked by itself too.
+    [InlineData("container-name", "main", true)]
+    [InlineData("container-name", "Side --main", true)]
+    [InlineData("container-name", "None", true)]
+    [InlineData("container-name", "size", true)]                          // a name like any other
+    [InlineData("container-name", "a\\ b", true)]
+    [InlineData("container-name", "main\\ ", true)]                       // the name `main `
+    [InlineData("container-name", "n\\6fne", true)]
+    [InlineData("container-name", "revert-layer", true)]
+    [InlineData("container-name", "var(--name) none", true)]              // checked once it has its value
+    [InlineData("container-name", "main none", false)]
+    [InlineData("container-name", "none none", false)]
+    [InlineData("container-name", "main n\\6fne", false)]
+    [InlineData("container-name", "main inherit", false)]
+    [InlineData("container-name", "Default", false)]
+    [InlineData("container-name", "main and", false)]
+    [InlineData("container-name", "5", false)]
+    [InlineData("container-name", "\"main\"", false)]
+    [InlineData("container-name", "main, side", false)]
+    [InlineData("container-name", "main / size", false)]
+    [InlineData("container-type", "normal", true)]
+    [InlineData("container-type", "Inline-Size", true)]
+    [InlineData("container-type", "scroll-state", true)]
+    [InlineData("container-type", "inline-size scroll-state", true)]
+    [InlineData("container-type", "anchored scroll-state size", true)]
+    [InlineData("container-type", "unset", true)]
+    [InlineData("container-type", "size var(--type)", true)]
+    [InlineData("container-type", "foo", false)]
+    [InlineData("container-type", "none", false)]
+    [InlineData("container-type", "block-size", false)]
+    [InlineData("container-type", "size inline-size", false)]
+    [InlineData("container-type", "size size", false)]
+    [InlineData("container-type", "normal scroll-state", false)]
+    [InlineData("container-type", "size, scroll-state", false)]
+    [InlineData("container-type", "size inherit", false)]
+    // writing-mode has the legacy keywords of SVG 1.1 too, and -webkit-writing-mode neither those nor the
+    // sideways ones. Chromium ignores the other prefixes, so nothing is valid for them.
+    [InlineData("writing-mode", "sideways-lr", true)]
+    [InlineData("writing-mode", "TB-RL", true)]
+    [InlineData("writing-mode", "lr", true)]
+    [InlineData("writing-mode", "revert-layer", true)]
+    [InlineData("writing-mode", "var(--mode)", true)]
+    [InlineData("writing-mode", "bogus", false)]
+    [InlineData("writing-mode", "tb-lr", false)]
+    [InlineData("writing-mode", "vertical-rl vertical-lr", false)]
+    [InlineData("-webkit-writing-mode", "vertical-lr", true)]
+    [InlineData("-webkit-writing-mode", "inherit", true)]
+    [InlineData("-webkit-writing-mode", "sideways-lr", false)]
+    [InlineData("-webkit-writing-mode", "tb-rl", false)]
+    [InlineData("-ms-writing-mode", "tb-rl", false)]
+    [InlineData("-MS-WRITING-MODE", "vertical-rl", false)]
+    [InlineData("-ms-writing-mode", "inherit", false)]
+    [InlineData("-ms-writing-mode", "var(--mode)", false)]
+    [InlineData("-moz-writing-mode", "vertical-rl", false)]
+    [InlineData("-o-writing-mode", "vertical-rl", false)]
+    [InlineData("--ms-writing-mode", "tb-rl", true)]                      // a custom property like any other
     public void IsAcceptableDeclarationValue_Matches_The_Cascade_Table(
         string property, string value, bool expected)
     {
         Assert.Equal(expected, CssDeclarationValidator.IsAcceptableDeclarationValue(property, value));
+    }
+
+    // A logical size can win over a physical one that comes before it, so it has to be a size. The answers are
+    // those of CSS.supports() in Chromium 159.
+    [Theory]
+    [InlineData("auto", true)]
+    [InlineData("Min-Content", true)]
+    [InlineData("max-content", true)]
+    [InlineData("fit-content", true)]
+    [InlineData("stretch", true)]
+    [InlineData("-webkit-fill-available", true)]
+    [InlineData("-webkit-fit-content", true)]
+    [InlineData("-moz-available", false)]
+    [InlineData("-moz-fit-content", false)]
+    [InlineData("fill-available", false)]
+    [InlineData("-webkit-stretch", false)]
+    [InlineData("none", false)]
+    [InlineData("normal", false)]
+    [InlineData("medium", false)]
+    [InlineData("red", false)]
+    [InlineData("bogus", false)]
+    [InlineData("\"10px\"", false)]
+    [InlineData("auto auto", false)]
+    [InlineData("10px 20px", false)]
+    [InlineData("10 px", false)]
+    // Lengths and percentages, but none below zero.
+    [InlineData("0", true)]
+    [InlineData("-0px", true)]
+    [InlineData("1e2px", true)]
+    [InlineData("50%", true)]
+    [InlineData("10DVH", true)]
+    [InlineData("10", false)]
+    [InlineData("-5px", false)]
+    [InlineData("-5%", false)]
+    [InlineData("10deg", false)]
+    [InlineData("1fr", false)]
+    [InlineData("10xp", false)]
+    // Units that only layout can resolve.
+    [InlineData("10cqw", true)]
+    [InlineData("1.5cqmin", true)]
+    [InlineData("2rcap", true)]
+    [InlineData("-10cqw", false)]
+    [InlineData("cqw", false)]
+    [InlineData("10xcqw", false)]
+    // A calculation is brought into range, and a function that the engine does not know passes.
+    [InlineData("calc(-10px)", true)]
+    [InlineData("calc(10px + 5%)", true)]
+    [InlineData("calc(1)", false)]
+    [InlineData("min(10px, 5%)", true)]
+    [InlineData("calc-size(auto, size * 2)", true)]
+    [InlineData("anchor-size(--a width)", true)]
+    [InlineData("calc-size(auto, size) 10px", false)]
+    [InlineData("url(a.png)", false)]
+    [InlineData("var(--w)", true)]
+    [InlineData("inherit", true)]
+    public void A_Logical_Size_Has_To_Be_A_Size(string value, bool acceptable)
+    {
+        Assert.Equal(acceptable, CssDeclarationValidator.IsAcceptableDeclarationValue("inline-size", value));
+        Assert.Equal(acceptable, CssDeclarationValidator.IsAcceptableDeclarationValue("block-size", value));
+        Assert.Equal(acceptable, CssStyleEngine.EvaluatesSupportsCondition($"(inline-size: {value})"));
+    }
+
+    // In quirks mode a length needs no unit.
+    [Fact]
+    public void A_Logical_Size_Is_Read_In_Quirks_Mode_Without_A_Unit()
+    {
+        var before = CssDocumentMode.QuirksMode;
+        try
+        {
+            CssDocumentMode.QuirksMode = true;
+            Assert.True(CssDeclarationValidator.IsAcceptableDeclarationValue("inline-size", "10"));
+            Assert.False(CssDeclarationValidator.IsAcceptableDeclarationValue("inline-size", "-10"));
+        }
+        finally
+        {
+            CssDocumentMode.QuirksMode = before;
+        }
     }
 
     [Fact]

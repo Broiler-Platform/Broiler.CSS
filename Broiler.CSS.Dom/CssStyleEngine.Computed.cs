@@ -26,7 +26,11 @@ public sealed partial class CssStyleEngine
         public bool IsUniversal { get; init; } = true;
     }
 
-    private Dictionary<string, CustomPropertyRegistration>? _registrations;
+    // The @property registrations for _sheetGeneration, one set per render mode, like the rule indexes and for
+    // the same reason: one in an @media or @supports group counts only where the group applies. A change to a
+    // document leaves them alone. Guarded by _sync; a set does not change once it is built.
+    private readonly Dictionary<RenderMode, Dictionary<string, CustomPropertyRegistration>> _registrations = [];
+    private int _registrationsGeneration = -1;
 
     private static readonly Regex LengthAttrFunctionPattern = LengthAttrRegex();
 
@@ -34,40 +38,36 @@ public sealed partial class CssStyleEngine
 
     private Dictionary<string, CustomPropertyRegistration> CollectCustomPropertyRegistrations()
     {
-        // Snapshot the memo, the sheet list and the cache generation together (see the _sync note in
-        // the primary partial): _sheets is mutated from other threads, so a live foreach here can
-        // corrupt/abort under the same race as the cascade. Compute outside the lock, then publish
-        // with a double-checked store so a concurrent computation's instance is reused rather than
-        // replaced — callers get a stable identity for a given generation. A collection that raced
-        // an InvalidateAll was built from the old sheets, so it is returned without being published:
-        // storing it would undo the reset InvalidateAll just made.
-        StyleSheetEntry[] sheetsSnapshot;
-        int generation;
+        // Which properties are registered does not depend on whether :visited matches.
+        var mode = RenderMode.Current with { VisitedLinks = false };
+
+        // Collected under the lock, like the rule index: _sheets is mutated from other threads, and nothing
+        // here calls back into the host.
         lock (_sync)
         {
-            if (_registrations is not null)
-                return _registrations;
-            sheetsSnapshot = [.. _sheets];
-            generation = _cacheGeneration;
-        }
+            if (_registrationsGeneration != _sheetGeneration)
+            {
+                _registrations.Clear();
+                _registrationsGeneration = _sheetGeneration;
+            }
 
-        var registrations = new Dictionary<string, CustomPropertyRegistration>(StringComparer.OrdinalIgnoreCase);
-        foreach (var entry in sheetsSnapshot)
-        {
-            // An @property in a shadow tree registers nothing, as in browsers.
-            if (entry.Tree is null)
-                CollectPropertyRules(entry.Sheet.Rules, registrations);
-        }
+            if (_registrations.TryGetValue(mode, out var current))
+                return current;
 
-        lock (_sync)
-        {
-            if (generation != _cacheGeneration)
-                return registrations;
-            return _registrations ??= registrations;
+            var registrations = new Dictionary<string, CustomPropertyRegistration>(StringComparer.OrdinalIgnoreCase);
+            foreach (var entry in _sheets)
+            {
+                // An @property in a shadow tree registers nothing, as in browsers.
+                if (entry.Tree is not DomShadowRoot)
+                    CollectPropertyRules(entry.Sheet.Rules, registrations);
+            }
+
+            _registrations[mode] = registrations;
+            return registrations;
         }
     }
 
-    private static void CollectPropertyRules(IReadOnlyList<CssRule> rules, Dictionary<string, CustomPropertyRegistration> registrations)
+    private void CollectPropertyRules(IReadOnlyList<CssRule> rules, Dictionary<string, CustomPropertyRegistration> registrations)
     {
         foreach (var rule in rules)
         {
@@ -93,7 +93,7 @@ public sealed partial class CssStyleEngine
                 }
             }
 
-            if (atRule.Rules.Count > 0)
+            if (atRule.Rules.Count > 0 && GroupMayApply(atRule, MediaApplies, SupportsApplies))
                 CollectPropertyRules(atRule.Rules, registrations);
         }
     }
@@ -161,7 +161,7 @@ public sealed partial class CssStyleEngine
         var chain = new List<DomElement>();
         var seen = new HashSet<DomElement>(ReferenceEqualityComparer.Instance);
         IReadOnlyDictionary<string, string>? inherited = null;
-        for (var current = element; current is not null && seen.Add(current); current = current.ParentElement)
+        for (var current = element; current is not null && seen.Add(current); current = ParentOf(current))
         {
             if (_customPropertyCache.TryGetValue((current, mode), out var known))
             {
@@ -236,7 +236,7 @@ public sealed partial class CssStyleEngine
             if (ContainsSubstitutionFunction(kv.Value))
             {
                 (pending ??= new(StringComparer.OrdinalIgnoreCase)).Add(kv.Key,
-                    new PendingCustomProperty(kv.Key, kv.Value, declared.Reverting?.GetValueOrDefault(kv.Key)));
+                    new PendingCustomProperty(kv.Key, kv.Value, declared.Slots?.GetValueOrDefault(kv.Key)?.RollBack()));
             }
             else
             {
@@ -267,7 +267,7 @@ public sealed partial class CssStyleEngine
     }
 
     /// <summary>A declared custom property that has a <c>var()</c> or an <c>env()</c> to substitute.</summary>
-    /// <param name="slot">Its slot in the cascade, if it may come to a revert keyword.</param>
+    /// <param name="slot">The slot in the cascade that has the value, if it may come to a revert keyword.</param>
     private sealed class PendingCustomProperty(string name, string value, CascadeSlot? slot)
     {
         public string Name => name;
@@ -289,7 +289,7 @@ public sealed partial class CssStyleEngine
         /// </summary>
         public bool RollBack(string substituted)
         {
-            if (slot?.RollBack(substituted) is not { } lower)
+            if (slot?.NextLower(substituted) is not { } lower)
                 return false;
 
             slot = lower;
@@ -594,6 +594,56 @@ public sealed partial class CssStyleEngine
         HasExplicitSpecifiedSize(computed.GetValueOrDefault(physicalProperty)) ||
         HasExplicitSpecifiedSize(computed.GetValueOrDefault(logicalProperty));
 
+    /// <summary>
+    /// Leaves one name for a size in <paramref name="map"/> that is declared by two. A <c>width</c> and an
+    /// <c>inline-size</c> are the same property in a horizontal writing mode, and so are three more pairs. The
+    /// physical name gets the value that wins in the <paramref name="cascade"/>, and the logical one goes.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// A logical size alone keeps its name, as the renderer asks for what is declared. The exception is one
+    /// that inherits. It has what <paramref name="parent"/>, the element it inherits from, has on the same
+    /// axis, and by the parent's writing mode that can be its other logical size.
+    /// </para>
+    /// <para>All of this is as in Chromium, where the logical names stand for the physical ones.</para>
+    /// </remarks>
+    private void MergeSizes(
+        Dictionary<string, string> map,
+        CascadedDeclarations cascade,
+        IReadOnlyDictionary<string, string> customProperties,
+        DomElement? parent)
+    {
+        // Which names belong together is up to the writing mode. Few elements need to know.
+        if (cascade.Slots is null && !Inherits("inline-size") && !Inherits("block-size"))
+            return;
+
+        var inlineAxis = InlineAxisIn(map.GetValueOrDefault("writing-mode"));
+        if (inlineAxis == ContainerAxes.None)
+            inlineAxis = InheritedInlineAxis(parent);
+
+        var vertical = inlineAxis == ContainerAxes.Height;
+        Merge("width", vertical ? "block-size" : "inline-size");
+        Merge("height", vertical ? "inline-size" : "block-size");
+
+        bool Inherits(string logical) => IsKeyword(map.GetValueOrDefault(logical), "inherit");
+
+        void Merge(string physical, string logical)
+        {
+            if (!map.ContainsKey(logical) || (!map.ContainsKey(physical) && !Inherits(logical)))
+                return;
+
+            // By the logical name, for which a value is checked again once a var() is substituted.
+            var value = cascade.ValueOf(physical, logical, out var slot)!;
+            map[physical] = slot is null
+                ? ResolveLonghand(logical, value, customProperties)
+                : ResolveSlot(logical, slot, customProperties);
+            map.Remove(logical);
+        }
+    }
+
+    /// <summary>
+    /// Gives each size under both its names. Only one of them has a value by now: see <see cref="MergeSizes"/>.
+    /// </summary>
     private static void ApplyLogicalSizeAliases(Dictionary<string, string> computed)
     {
         string writingMode = computed.GetValueOrDefault("writing-mode") ?? "horizontal-tb";

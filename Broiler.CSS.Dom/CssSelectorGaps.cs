@@ -9,14 +9,14 @@ public enum CssSelectorGapKind
 {
     /// <summary>
     /// A pseudo-class the specs define and the matcher does not implement, or a vendor-prefixed one
-    /// (<c>:read-only</c>, <c>:-webkit-autofill</c>): it matches EVERY element, so its rule applies
+    /// (<c>:defined</c>, <c>:-webkit-whatever</c>): it matches EVERY element, so its rule applies
     /// where a browser would apply it only to some.
     /// </summary>
     Guessed,
 
     /// <summary>
-    /// A pseudo-class no spec defines, one browsers removed, or one of Mozilla's or Microsoft's own
-    /// (<c>:bogus</c>, <c>:matches()</c>, <c>:-moz-focusring</c>, <c>:-ms-input-placeholder</c>), or one
+    /// A pseudo-class no spec defines, one browsers removed or never had, or one of Mozilla's or Microsoft's own
+    /// (<c>:bogus</c>, <c>:matches()</c>, <c>:blank</c>, <c>:-moz-focusring</c>, <c>:-ms-input-placeholder</c>), or one
     /// its argument makes invalid (<c>:host(::before)</c>): it matches nothing. A browser drops the whole
     /// rule; the cascade here drops only the selector it is in, so the rest of a selector list still applies.
     /// </summary>
@@ -24,29 +24,32 @@ public enum CssSelectorGapKind
 
     /// <summary>
     /// A pseudo-class that needs a user, a script, a history or a URL (<c>:hover</c>, <c>:focus</c>,
-    /// <c>:visited</c>, <c>:target</c>, <c>:user-invalid</c>, <c>:popover-open</c>, <c>:modal</c>, …):
-    /// nothing is hovered, focused, visited, targeted, interacted with, shown as a popover or opened as a
-    /// modal dialog in a still render, so it matches nothing — as in a browser nobody has touched, on a URL
-    /// with no fragment. Where a page is being used, the matcher's state provider
-    /// reports what is hovered, pressed and focused (<see cref="ICssSelectorStateProvider.GetUserActionState"/>)
+    /// <c>:visited</c>, <c>:target</c>, <c>:user-invalid</c>, <c>:popover-open</c>, <c>:modal</c>,
+    /// <c>:fullscreen</c>, …): nothing is hovered, focused, visited, targeted, interacted with, shown as a
+    /// popover or on the full screen, or opened as a modal dialog in a still render, so it matches nothing — as
+    /// in a browser nobody has touched, on a URL with no fragment. Where a page is being used, the matcher's
+    /// state provider reports what is hovered, pressed and focused
+    /// (<see cref="ICssSelectorStateProvider.GetUserActionState"/>)
     /// and which element is the target, which controls the user has interacted with and which links are
     /// visited (<see cref="ICssSelectorStateProvider.GetElementState"/>), or without one the document's
     /// markup does (<see cref="CssUserActionStateMarkup"/>, <see cref="CssElementStateMarkup"/>), and
-    /// these pseudo-classes match that. <c>:autofill</c> stays here: nothing fills a form in.
+    /// these pseudo-classes match that. <c>:autofill</c> and its older spelling <c>:-webkit-autofill</c>
+    /// stay here: nothing fills a form in.
     /// </summary>
     Interactive,
 
     /// <summary>
     /// A pseudo-class the matcher answers "no" for, where a browser could match it:
-    /// <c>:active-view-transition</c>, <c>:target-current</c>, <c>:window-inactive</c> and the like, which need
-    /// something no document has here, and <c>:target-within</c>, which no browser implements.
+    /// <c>:active-view-transition</c>, <c>:target-current</c>, <c>:window-inactive</c>, <c>:playing</c>,
+    /// <c>:state()</c> and the like, which need something no document has here, and <c>:target-within</c>, which
+    /// no browser implements.
     /// </summary>
     NotModeled,
 
     /// <summary>
-    /// A pseudo-element the cascade does not style (<c>::placeholder</c>, <c>::-webkit-scrollbar</c>,
-    /// <c>::part()</c>, or a supported one followed by more, such as <c>::before:hover</c> or
-    /// <c>::before::marker</c>): its rule reaches nothing. One in the list of an <c>:is()</c> or
+    /// A pseudo-element the cascade does not style (<c>::placeholder</c>, <c>::-webkit-scrollbar</c>, or a
+    /// supported one followed by more, such as <c>::before:hover</c> or <c>::before::marker</c>): its rule
+    /// reaches nothing. One in the list of an <c>:is()</c> or
     /// <c>:where()</c> only takes its own selector out of the list, as in a browser:
     /// <c>:is(.btn, .btn::before)</c> matches <c>.btn</c>.
     /// </summary>
@@ -77,7 +80,7 @@ public sealed partial class CssSelectorMatcher
     /// <c>:-webkit-any()</c> and the <c>of S</c> of the <c>:nth-*()</c> pseudo-classes are looked into.
     /// A pseudo-element is judged as the cascade judges it: by all of the selector from the first one on
     /// that is not in an argument or an attribute's value, which must be one
-    /// <see cref="CssStyleEngine.NormalizePseudoElement"/> knows. <c>::slotted()</c> is no pseudo-element, and
+    /// <see cref="CssStyleEngine.NormalizePseudoElement"/> knows. <c>::slotted()</c> and <c>::part()</c> are none, and
     /// looked into like the pseudo-classes above. The legacy single-colon
     /// <c>:before</c>, <c>:after</c>, <c>:first-line</c> and <c>:first-letter</c> are pseudo-elements
     /// the cascade styles where nothing follows them. None is valid in an argument, in either spelling,
@@ -85,8 +88,8 @@ public sealed partial class CssSelectorMatcher
     /// namespace prefix, the column combinator) are not.
     /// </para>
     /// <para>
-    /// <c>:host</c> and <c>:host-context()</c> are a guess only in a sheet the engine was given without the shadow
-    /// tree it belongs to (<see cref="CssStyleEngine.AddStyleSheet(CssStyleSheet, DomShadowRoot)"/>). The text
+    /// <c>:host</c> and <c>:host-context()</c> are a guess only in a sheet the engine was given without the
+    /// tree it belongs to (<see cref="CssStyleEngine.AddStyleSheet(CssStyleSheet, DomNode)"/>). The text
     /// does not tell, so they are reported.
     /// </para>
     /// </remarks>
@@ -117,7 +120,7 @@ public sealed partial class CssSelectorMatcher
                 var name = pseudo.Name.ToLowerInvariant();
                 if (ClassifyPseudoClass(name) is { } kind)
                 {
-                    if (kind == CssSelectorGapKind.Guessed && MakesSelectorInvalid(pseudo, depth))
+                    if (kind is CssSelectorGapKind.Guessed or CssSelectorGapKind.NotModeled && MakesSelectorInvalid(pseudo, depth))
                         kind = CssSelectorGapKind.Invalid;
                     var text = pseudo.Argument is null ? ":" + pseudo.WrittenName : $":{pseudo.WrittenName}({pseudo.Argument})";
                     gaps.Add(new CssSelectorGap(text, kind));
@@ -135,6 +138,8 @@ public sealed partial class CssSelectorMatcher
             if (TryReadSlotted(text, 0, out var slotted, out var end) &&
                 CssStyleEngine.TryReadBehindSlotted(text[end..], out _))
                 DescribeGaps(slotted, gaps, depth + 1);
+            else if (TryReadPart(text, 0, out _, out end) && CssStyleEngine.TryReadBehindPart(text[end..], out var state, out _))
+                DescribeGaps(state, gaps, depth + 1);
             else if (CssStyleEngine.NormalizePseudoElement(text) is null)
                 gaps.Add(new CssSelectorGap(text, CssSelectorGapKind.UnstyledPseudoElement));
         }
@@ -181,12 +186,15 @@ public sealed partial class CssSelectorMatcher
             or "nth-child" or "nth-last-child" or "nth-of-type" or "nth-last-of-type"
             or "empty" or "root" or "scope" or "not" or "is" or "where" or "-webkit-any" or "has"
             or "lang" or "dir" or "open" or "enabled" or "disabled" or "checked" or "valid" or "invalid"
-            or "required" or "optional" or "link" or "any-link" or "placeholder-shown" => null,
+            or "required" or "optional" or "link" or "any-link" or "-webkit-any-link" or "placeholder-shown"
+            or "indeterminate" or "default" or "read-only" or "read-write" or "in-range" or "out-of-range"
+            or "paused" or "muted" => null,
         // The legacy single-colon pseudo-elements: the cascade styles them as pseudo-elements.
         "before" or "after" or "first-line" or "first-letter" => null,
         "matches" or "any" or "-moz-any" => CssSelectorGapKind.Invalid,
         "hover" or "active" or "focus" or "focus-visible" or "focus-within" or "visited" or "target"
-            or "autofill" or "user-valid" or "user-invalid" or "popover-open" or "modal" => CssSelectorGapKind.Interactive,
+            or "autofill" or "-webkit-autofill" or "user-valid" or "user-invalid" or "popover-open" or "modal"
+            or "fullscreen" or "-webkit-full-screen" => CssSelectorGapKind.Interactive,
         "target-within" => CssSelectorGapKind.NotModeled,
         _ when NeverMatchedPseudoClasses.Contains(name) => CssSelectorGapKind.NotModeled,
         _ when IsGuessed(name) => CssSelectorGapKind.Guessed,

@@ -6,17 +6,32 @@ using Broiler.Dom;
 
 namespace Broiler.CSS.Dom;
 
-// What the form pseudo-classes ask of an element: :enabled and :disabled, :checked, :required and
-// :optional, :placeholder-shown, and the validity ones, which follow HTML's constraint validation.
+// What the form pseudo-classes ask of an element: :enabled and :disabled, :checked and :indeterminate,
+// :default, :read-only and :read-write, :required and :optional, :placeholder-shown, and the validity ones
+// with :in-range and :out-of-range, which follow HTML's constraint validation.
 public sealed partial class CssSelectorMatcher
 {
     private static bool IsFormControl(DomElement element) => IsNamed(element, "input", "button", "select", "textarea");
 
     /// <summary>The control's value: the provider's live one, or its markup's.</summary>
-    private string ValueOf(DomElement element) =>
-        stateProvider?.GetValue(element) ?? (IsNamed(element, "textarea")
-            ? element.TextContent
-            : element.GetAttribute("value") ?? string.Empty);
+    /// <remarks>
+    /// A number or a date that cannot be read as one is no value: <c>&lt;input type=number value=abc&gt;</c> is
+    /// empty (HTML's value sanitization). A live value is left alone, for what a user has typed so far.
+    /// </remarks>
+    private string ValueOf(DomElement element)
+    {
+        if (stateProvider?.GetValue(element) is { } live)
+            return live;
+
+        if (IsNamed(element, "textarea"))
+            return element.TextContent;
+
+        var value = element.GetAttribute("value") ?? string.Empty;
+        return IsNamed(element, "input") && element.GetAttribute("type") is { } type &&
+            IsNumericType(type) && !TryReadNumber(type, value, out _)
+                ? string.Empty
+                : value;
+    }
 
     /// <summary>
     /// The controls <c>:user-valid</c> and <c>:user-invalid</c> can match: an input, a text area or a
@@ -46,6 +61,143 @@ public sealed partial class CssSelectorMatcher
         AsciiEquals(type, "text") || AsciiEquals(type, "search") || AsciiEquals(type, "url")
             || AsciiEquals(type, "tel") || AsciiEquals(type, "email") || AsciiEquals(type, "password");
     private static bool IsCheckable(DomElement element) => IsNamed(element, "input") && element.GetAttribute("type") is { } type && (AsciiEquals(type, "checkbox") || AsciiEquals(type, "radio"));
+
+    /// <summary>A checkbox's or a radio button's checkedness: the provider's live one, or its markup's.</summary>
+    private bool IsChecked(DomElement element) => stateProvider?.IsChecked(element) ?? element.HasAttribute("checked");
+
+    /// <summary>
+    /// Whether a script has set the <c>indeterminate</c> property of a checkbox, which is then drawn as neither
+    /// checked nor unchecked. No markup does that.
+    /// </summary>
+    private bool IsIndeterminateCheckbox(DomElement element) =>
+        IsInputOfType(element, "checkbox") && HasElementState(element, CssElementState.Indeterminate);
+
+    private static bool IsInputOfType(DomElement element, string type) =>
+        IsNamed(element, "input") && element.GetAttribute("type") is { } actual && AsciiEquals(actual, type);
+
+    /// <summary>
+    /// <c>:indeterminate</c> (HTML §4.16.3): such a checkbox, a radio button while none of its group is checked,
+    /// and a progress bar without a value.
+    /// </summary>
+    private bool IsIndeterminate(DomElement element)
+    {
+        if (IsNamed(element, "progress"))
+            return !element.HasAttribute("value");
+
+        return IsIndeterminateCheckbox(element) ||
+            (IsInputOfType(element, "radio") && !IsChecked(element) && !IsAnotherOfItsGroupChecked(element));
+    }
+
+    /// <summary>
+    /// Whether the user has the choice between <paramref name="radio"/> and a radio button that is checked. The
+    /// group (HTML §4.10.5.1.16) are those with its name, in the same form or all in none, and in the same tree.
+    /// One without a name is in a group of its own.
+    /// </summary>
+    private bool IsAnotherOfItsGroupChecked(DomElement radio)
+    {
+        if (radio.GetAttribute("name") is not { Length: > 0 } name)
+            return false;
+
+        // The form comes last, as it takes the longest to find.
+        var form = FormOwnerOf(radio);
+        return radio.GetRootNode().Descendants().OfType<DomElement>().Any(other =>
+            IsInputOfType(other, "radio") && other.GetAttribute("name") == name && IsChecked(other) &&
+            ReferenceEquals(FormOwnerOf(other), form));
+    }
+
+    /// <summary>
+    /// HTML §4.10.17.3: the form <paramref name="control"/> belongs to. That is the one its <c>form</c>
+    /// attribute names, wherever it is, and without the attribute the nearest one around it.
+    /// </summary>
+    private static DomElement? FormOwnerOf(DomElement control)
+    {
+        if (control.GetAttribute("form") is { } id)
+            return id.Length > 0 && ElementById(control.GetRootNode(), id) is { } named && IsNamed(named, "form") ? named : null;
+
+        var ancestor = control.ParentElement;
+        while (ancestor is not null && !IsNamed(ancestor, "form"))
+            ancestor = ancestor.ParentElement;
+        return ancestor;
+
+        // A document has an index of its ids, and a shadow tree has none.
+        static DomElement? ElementById(DomNode root, string id) => root is DomDocument document
+            ? document.GetElementById(id)
+            : root.Descendants().OfType<DomElement>().FirstOrDefault(element => element.Id == id);
+    }
+
+    /// <summary>
+    /// <c>:default</c> (HTML §4.16.3): what a form starts with, whatever the user has done since. That is a
+    /// checkbox or a radio button its markup checks, an option its markup selects, and the first submit
+    /// button of a form, which the Enter key presses, even a disabled one.
+    /// </summary>
+    private static bool IsDefault(DomElement element)
+    {
+        if (IsNamed(element, "option"))
+            return element.HasAttribute("selected");
+
+        if (IsCheckable(element))
+            return element.HasAttribute("checked");
+
+        return IsSubmitButton(element) && FormOwnerOf(element) is { } form &&
+            ReferenceEquals(element, element.GetRootNode().Descendants().OfType<DomElement>().First(other =>
+                IsSubmitButton(other) && ReferenceEquals(FormOwnerOf(other), form)));
+    }
+
+    private static bool IsSubmitButton(DomElement element)
+    {
+        if (!IsNamed(element, "button"))
+            return IsInputOfType(element, "submit") || IsInputOfType(element, "image");
+
+        return element.GetAttribute("type")?.ToLowerInvariant() switch
+        {
+            "submit" => true,
+            "button" or "reset" => false,
+            // Without one of these types it submits its form, unless it has a command to give.
+            _ => !element.HasAttribute("command") && !element.HasAttribute("commandfor"),
+        };
+    }
+
+    /// <summary>
+    /// <c>:read-write</c> (HTML §4.16.3): a text field that is neither read-only nor disabled, and any other
+    /// element whose content the user can edit.
+    /// </summary>
+    private static bool IsReadWrite(DomElement element)
+    {
+        if (!IsHtmlElement(element))
+            return false;
+
+        return IsNamed(element, "input", "textarea")
+            ? !IgnoresReadOnlyAttribute(element) && !element.HasAttribute("readonly") && !IsActuallyDisabled(element)
+            : IsEditable(element);
+    }
+
+    /// <summary>The <c>input</c> types without a text to edit, which <c>readonly</c> does not apply to.</summary>
+    private static bool IgnoresReadOnlyAttribute(DomElement element) =>
+        IsNamed(element, "input") && element.GetAttribute("type")?.ToLowerInvariant() is
+            "checkbox" or "radio" or "range" or "color" or "file" or "hidden" or "submit" or "image" or "reset" or "button";
+
+    /// <summary>
+    /// Whether <paramref name="element"/> is in an area the user can edit: the nearest <c>contenteditable</c> on
+    /// it or on an HTML element around it says yes. A value that is none leaves it to the next.
+    /// </summary>
+    private static bool IsEditable(DomElement element)
+    {
+        for (var node = element; node is not null && IsHtmlElement(node); node = node.ParentElement)
+        {
+            switch (node.GetAttribute("contenteditable")?.ToLowerInvariant())
+            {
+                case "" or "true" or "plaintext-only":
+                    return true;
+                case "false":
+                    return false;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool IsHtmlElement(DomElement element) =>
+        element.NamespaceUri is null or "http://www.w3.org/1999/xhtml";
 
     // ───────────────── HTML §4.10.16: constraint validation ─────────────────
     //
@@ -208,7 +360,11 @@ public sealed partial class CssSelectorMatcher
         if (element.GetAttribute("pattern") is { Length: > 0 } pattern && !MatchesPatternAttribute(value, pattern))
             return true;
 
-        return IsOutOfRange(element, type, value);
+        // Only a live value gets here that is no number: something a user has not finished typing.
+        if (AsciiEquals(type, "number") && !TryReadNumber(type, value, out _))
+            return true;
+
+        return RangeOf(element) == RangeState.Outside;
     }
 
     /// <summary>
@@ -242,7 +398,7 @@ public sealed partial class CssSelectorMatcher
             if (AsciiEquals(type, "radio"))
                 return false;
             if (AsciiEquals(type, "checkbox"))
-                return !(stateProvider?.IsChecked(element) ?? element.HasAttribute("checked"));
+                return !IsChecked(element);
         }
 
         return ValueOf(element).Length == 0;
@@ -286,24 +442,110 @@ public sealed partial class CssSelectorMatcher
         }
     }
 
-    /// <summary>The <c>min</c>/<c>max</c> underflow/overflow violations, for the numeric input
-    /// types whose values this static matcher can compare.</summary>
-    private static bool IsOutOfRange(DomElement element, string type, string value)
+    /// <summary>Where the value of a control is as to its <c>min</c> and <c>max</c>.</summary>
+    private enum RangeState
     {
-        if (!AsciiEquals(type, "number") && !AsciiEquals(type, "range"))
+        /// <summary>It has no limits.</summary>
+        Unlimited,
+
+        /// <summary>It is within them: <c>:in-range</c>.</summary>
+        Within,
+
+        /// <summary>It is too small or too large: <c>:out-of-range</c>, and a constraint violation.</summary>
+        Outside,
+    }
+
+    private RangeState RangeOf(DomElement element)
+    {
+        if (!IsNamed(element, "input") || element.GetAttribute("type") is not { } type)
+            return RangeState.Unlimited;
+
+        // A slider is always set to a value within its limits, and has some without the attributes.
+        if (AsciiEquals(type, "range"))
+            return RangeState.Within;
+
+        if (!IsNumericType(type))
+            return RangeState.Unlimited;
+
+        // As Chromium has it, an empty field is in range even without limits.
+        if (!TryReadNumber(type, ValueOf(element), out var value))
+            return RangeState.Within;
+
+        var hasMinimum = TryReadNumber(type, element.GetAttribute("min"), out var minimum);
+        var hasMaximum = TryReadNumber(type, element.GetAttribute("max"), out var maximum);
+        if (!hasMinimum && !hasMaximum)
+            return RangeState.Unlimited;
+
+        var isLargeEnough = !hasMinimum || value >= minimum;
+        var isSmallEnough = !hasMaximum || value <= maximum;
+
+        // From 22:00 to 02:00 is over midnight.
+        var isWithin = hasMinimum && hasMaximum && maximum < minimum && AsciiEquals(type, "time")
+            ? isLargeEnough || isSmallEnough
+            : isLargeEnough && isSmallEnough;
+        return isWithin ? RangeState.Within : RangeState.Outside;
+    }
+
+    /// <summary>The <c>input</c> types whose value is empty or a number, a date or a time.</summary>
+    private static bool IsNumericType(string type) => type.ToLowerInvariant() is
+        "number" or "date" or "month" or "week" or "time" or "datetime-local";
+
+    private static readonly string[] TimeFormats = ["HH:mm", "HH:mm:ss", "HH:mm:ss.f", "HH:mm:ss.ff", "HH:mm:ss.fff"];
+
+    private static readonly string[] DateAndTimeFormats =
+        [.. TimeFormats.SelectMany(time => new[] { "yyyy-MM-dd'T'" + time, "yyyy-MM-dd' '" + time })];
+
+    /// <summary>
+    /// Reads a value or a limit of an <c>input</c> of the numeric <paramref name="type"/> as a number that can be
+    /// compared with others of the type. What HTML does not allow there is none (§2.3.4.3, §2.3.5): no space, no
+    /// plus sign and no single-digit month. A year has four digits here.
+    /// </summary>
+    private static bool TryReadNumber(string type, string? text, out double number)
+    {
+        number = 0;
+        if (string.IsNullOrEmpty(text))
             return false;
 
-        if (!double.TryParse(value, NumberStyles.Float, CultureInfo.InvariantCulture, out double number))
-            return AsciiEquals(type, "number");   // a non-numeric `type=number` value is a type mismatch
+        string[] formats;
+        switch (type.ToLowerInvariant())
+        {
+            case "number":
+                return (char.IsAsciiDigit(text[0]) || text[0] is '-' or '.') && text[^1] != '.' &&
+                    double.TryParse(text, NumberStyles.AllowLeadingSign | NumberStyles.AllowDecimalPoint | NumberStyles.AllowExponent,
+                        CultureInfo.InvariantCulture, out number) &&
+                    double.IsFinite(number);
 
-        if (element.GetAttribute("min") is { } min
-            && double.TryParse(min, NumberStyles.Float, CultureInfo.InvariantCulture, out double minimum)
-            && number < minimum)
-            return true;
+            case "week":
+                if (text.Length != 8 || !text.AsSpan(4, 2).SequenceEqual("-W") ||
+                    !int.TryParse(text.AsSpan(0, 4), NumberStyles.None, CultureInfo.InvariantCulture, out var year) ||
+                    !int.TryParse(text.AsSpan(6), NumberStyles.None, CultureInfo.InvariantCulture, out var week) ||
+                    year < 1 || week < 1 || week > ISOWeek.GetWeeksInYear(year))
+                {
+                    return false;
+                }
 
-        return element.GetAttribute("max") is { } max
-            && double.TryParse(max, NumberStyles.Float, CultureInfo.InvariantCulture, out double maximum)
-            && number > maximum;
+                number = year * 100 + week;
+                return true;
+
+            case "date":
+                formats = ["yyyy-MM-dd"];
+                break;
+            case "month":
+                formats = ["yyyy-MM"];
+                break;
+            case "time":
+                formats = TimeFormats;
+                break;
+            default:
+                formats = DateAndTimeFormats;
+                break;
+        }
+
+        if (!DateTime.TryParseExact(text, formats, CultureInfo.InvariantCulture, DateTimeStyles.NoCurrentDateDefault, out var time))
+            return false;
+
+        number = time.Ticks;
+        return true;
     }
 
     /// <summary>HTML's <c>type=email</c> value sanity check — one <c>@</c> with a non-empty local

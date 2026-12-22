@@ -58,6 +58,8 @@ public sealed class CssViewportUnitTests
     [InlineData("vertical-lr")]
     [InlineData("sideways-rl")]
     [InlineData("sideways-lr")]
+    [InlineData("tb")]     // legacy keywords for vertical-rl
+    [InlineData("tb-rl")]
     public void Logical_Viewport_Units_Swap_Axes_In_Vertical_Writing_Modes(string writingMode)
     {
         Assert.Equal(800, Parse("100vb", writingMode), 6);  // block axis = width

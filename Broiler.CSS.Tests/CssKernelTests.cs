@@ -151,7 +151,8 @@ public sealed class CssKernelTests
     [InlineData("::slotted(*)", CssSelectorKeyKind.Universal, "")]
     [InlineData("slot::slotted(p, b)", CssSelectorKeyKind.Universal, "")]
     [InlineData(":host(.wide)", CssSelectorKeyKind.Universal, "")]
-    [InlineData("x-button::part(label)", CssSelectorKeyKind.Type, "x-button")]
+    [InlineData("x-button::part(label)", CssSelectorKeyKind.Universal, "")]
+    [InlineData(".bar #x::PART(label):hover", CssSelectorKeyKind.Universal, "")]
     public void A_Slotted_Rule_Is_Keyed_On_What_Is_In_The_Slot(string selector, CssSelectorKeyKind kind, string name)
     {
         var key = CssSelectorParser.GetKey(selector);
@@ -363,6 +364,17 @@ public sealed class CssKernelTests
         Assert.Equal([("CSS1004", media.Range), ("CSS1002", style.Range)], CodesAndRanges(sheet));
     }
 
+    [Fact]
+    public void Unclosed_Layer_Block_With_An_Invalid_Name_Ends_Where_The_Text_Does()
+    {
+        const string css = "@layer 1bad { a { order: 12";
+        var sheet = new CssParser().ParseStyleSheet(css);
+
+        Assert.Empty(sheet.Rules);
+        var all = new CssSourceRange(0, css.Length);
+        Assert.Equal([("CSS1004", all), ("CSS1006", all)], CodesAndRanges(sheet));
+    }
+
     private static IEnumerable<(string, CssSourceRange)> CodesAndRanges(CssStyleSheet sheet) =>
         sheet.Diagnostics.Select(static diagnostic => (diagnostic.Code, diagnostic.Range));
 
@@ -414,6 +426,15 @@ public sealed class CssKernelTests
         var declaration = Assert.Single(rule.Declarations.Declarations);
         Assert.Equal(expected, declaration.Value.Text);
         Assert.False(declaration.Important);
+    }
+
+    [Fact]
+    public void So_Does_Its_Initial_Value()
+    {
+        var sheet = new CssParser().ParseStyleSheet("@property --p { syntax: \"*\"; inherits: false; Initial-Value: f(1");
+
+        var property = Assert.IsType<CssAtRule>(Assert.Single(sheet.Rules));
+        Assert.Equal("f(1", property.Declarations!.GetPropertyValue("initial-value"));
     }
 
     // What is closed at the end takes no room in the source.
@@ -553,6 +574,45 @@ public sealed class CssKernelTests
         Assert.Equal("CSS1005", sheet.Diagnostics[0].Code);
         var styleRule = Assert.IsType<CssStyleRule>(Assert.Single(sheet.Rules));
         Assert.Equal("blue", styleRule.Declarations.GetPropertyValue("color"));
+    }
+
+    /// <summary>
+    /// An <c>@layer</c> block takes the name of one layer or none (CSS Cascade 5). With anything else nothing
+    /// of it is left, whatever is in it, and the rest is parsed as if it were not there: an <c>@import</c>
+    /// after it is in time, and the declarations around it in a style rule stay together.
+    /// </summary>
+    [Theory]
+    [InlineData("@layer a, b { @property --x { syntax: \"*\" } @font-face { font-family: F } .x { nonsense } }", "")]
+    [InlineData("@layer 1bad { } @import url(b.css);", "@import url(b.css);")]
+    [InlineData("@layer a . b { } .x { width: 1px }", ".x { width: 1px; }")]
+    [InlineData("@media all { @layer a, { } .x { width: 1px } }", "@media all { .x { width: 1px; } }")]
+    [InlineData(
+        ".x { .y { width: 1px } color: red; @layer a b { @media all { width: 2px } } width: 3px }",
+        ".x { } .x .y { width: 1px; } .x { color: red; width: 3px; }")]
+    public void Parser_Diagnoses_And_Ignores_A_Layer_Block_With_An_Invalid_Name(string css, string expected)
+    {
+        var sheet = new CssParser().ParseStyleSheet(css);
+
+        Assert.Equal(expected, OneLine(sheet));
+        var diagnostic = Assert.Single(sheet.Diagnostics);
+        Assert.Equal("CSS1006", diagnostic.Code);
+        Assert.Equal(CssDiagnosticSeverity.Warning, diagnostic.Severity);
+
+        var without = new CssParser().ParseStyleSheet(css.Remove(diagnostic.Range.Start, diagnostic.Range.Length));
+        Assert.Equal(expected, OneLine(without));
+        Assert.Empty(without.Diagnostics);
+    }
+
+    [Theory]
+    [InlineData("@layer { }")]
+    [InlineData("@layer a.b { }")]
+    [InlineData(@"@layer a\,b { }")]
+    public void Parser_Keeps_A_Layer_Block_With_One_Name_Or_None(string css)
+    {
+        var sheet = new CssParser().ParseStyleSheet(css);
+
+        Assert.Empty(sheet.Diagnostics);
+        Assert.Equal(css, OneLine(sheet));
     }
 
     // The rules as the serializer writes them, on one line.
@@ -757,12 +817,98 @@ public sealed class CssKernelTests
     [InlineData("@media all { .b { width: 2px } color: red } .c { width: 3px }", "@media all { .b { width: 2px; } } .c { width: 3px; }")]
     [InlineData("@keyframes k { color: red; from { width: 2px } to { width: 3px } }", "@keyframes k { to { width: 3px; } }")]
     [InlineData(".a { @keyframes k { color: red } }", ".a { } @keyframes k { color: red }")]
+    // A group in an @scope is a list of rules too, if there is no style rule around them.
+    [InlineData(
+        "@scope (.a) { @media all { color: red; .b { width: 2px } .c { width: 3px } } }",
+        "@scope (.a) { @media all { .c { width: 3px; } } }")]
     public void A_Declaration_In_A_List_Of_Rules_Is_Dropped_With_The_Rule_After_It(string css, string expected)
     {
         var sheet = new CssParser().ParseStyleSheet(css);
 
         Assert.Equal("CSS1001", Assert.Single(sheet.Diagnostics).Code);
         Assert.Equal(expected, OneLine(sheet));
+    }
+
+    /// <summary>
+    /// A rule without a selector is invalid, and so is all that is in it, also if there is a comma where the
+    /// selectors belong. It matched nothing, but the rules nested in it were relative to nothing and so stood on
+    /// their own: <c>{ a { width: 1px } }</c> was for every <c>a</c>. The layers in it counted as well.
+    /// </summary>
+    [Theory]
+    [InlineData("{ a { width: 1px } }")]
+    [InlineData("{ width: 1px; & a { width: 1px } height: 1px }")]
+    [InlineData("{ @media all { a { width: 1px } } }")]
+    [InlineData("{ @layer b; }")]
+    [InlineData("{ @property --x { syntax: \"*\"; inherits: false } }")]
+    [InlineData("{ { a { width: 1px } } }")]
+    [InlineData("{ }")]
+    [InlineData(", { a { width: 1px } }")]
+    [InlineData(", /* c */ , { @layer b; }")]
+    public void A_Rule_Without_A_Selector_Is_Dropped_With_All_That_Is_In_It(string faulty)
+    {
+        foreach (var (css, expected) in new[]
+        {
+            ("#", ""),
+            ("p { top: 1px } /* c */ # i { left: 1px }", "p { top: 1px; } i { left: 1px; }"),
+            ("@media all { # p { top: 1px } } i { left: 1px }", "@media all { p { top: 1px; } } i { left: 1px; }"),
+            ("@layer a { @supports (top: 1px) { p { top: 1px } # } }", "@layer a { @supports (top: 1px) { p { top: 1px; } } }"),
+            ("@keyframes k { # to { top: 1px } }", "@keyframes k { to { top: 1px; } }"),
+        })
+        {
+            var source = css.Replace("#", faulty);
+            var sheet = new CssParser().ParseStyleSheet(source);
+
+            Assert.Equal(expected, OneLine(sheet));
+            var diagnostic = Assert.Single(sheet.Diagnostics);
+            Assert.Equal("CSS1001", diagnostic.Code);
+            Assert.Equal(faulty, source.Substring(diagnostic.Range.Start, diagnostic.Range.Length));
+        }
+
+        // The declarations around it stay together in a style rule, as they do around other invalid rules.
+        var nested = new CssParser().ParseStyleSheet($"p {{ top: 1px; {faulty} left: 1px }}");
+        Assert.Equal("p { top: 1px; left: 1px; }", OneLine(nested));
+        Assert.Empty(nested.Diagnostics);
+    }
+
+    /// <summary>
+    /// Old pages have <c>&lt;!--</c> and <c>--&gt;</c> around the content of a <c>&lt;style&gt;</c>, to hide it from
+    /// browsers that did not know the element. Between the rules of a sheet they are passed over (CSS Syntax 3,
+    /// "consume a stylesheet's contents"). They were taken for the start of a selector, and the rule was lost.
+    /// </summary>
+    [Theory]
+    [InlineData("<!-- a { top: 1px } p { top: 2px } -->", "a { top: 1px; } p { top: 2px; }")]
+    [InlineData("<!--a{top:1px}-->p{top:2px}<!--", "a { top: 1px; } p { top: 2px; }")]
+    [InlineData("<!--\r\n\ta { top: 1px }\r\n-->\r\n", "a { top: 1px; }")]
+    [InlineData("<!----> --> <!-- /* c */ --> /* <!-- */ a { top: 1px }", "a { top: 1px; }")]
+    [InlineData("<!-- @import url(a.css); --> @import url(b.css); a { top: 1px }", "@import url(a.css); @import url(b.css); a { top: 1px; }")]
+    [InlineData("<!-- @media all { a { top: 1px } } -->", "@media all { a { top: 1px; } }")]
+    [InlineData("<!-- @layer a; --> @layer b;", "@layer a; @layer b;")]
+    [InlineData("<!-- -->", "")]
+    public void A_Comment_Mark_Of_Html_Between_The_Rules_Of_A_Sheet_Is_Skipped(string css, string expected)
+    {
+        var sheet = new CssParser().ParseStyleSheet(css);
+
+        Assert.Empty(sheet.Diagnostics);
+        Assert.Equal(expected, OneLine(sheet));
+        // No mark is a part of a rule's source.
+        Assert.All(sheet.Rules, rule =>
+        {
+            var range = rule is CssStyleRule style ? style.Range : ((CssAtRule)rule).Range;
+            Assert.Matches("^[@ap]", css[range.Start..]);
+        });
+    }
+
+    /// <summary>An <c>@import</c> has to come before the other rules, but only before the valid ones.</summary>
+    [Theory]
+    [InlineData("{ a { width: 1px } }")]
+    [InlineData("a) { width: 1px }")]
+    [InlineData("a; b { width: 1px }")]
+    public void A_Rule_That_Is_Dropped_Does_Not_End_The_Imports(string dropped)
+    {
+        var sheet = new CssParser().ParseStyleSheet(dropped + " @import url(a.css); p { top: 1px } @import url(b.css);");
+
+        Assert.Equal("@import url(a.css); p { top: 1px; }", OneLine(sheet));
+        Assert.Equal(["CSS1001", "CSS1005"], sheet.Diagnostics.Select(static diagnostic => diagnostic.Code));
     }
 
     /// <summary>
@@ -787,7 +933,7 @@ public sealed class CssKernelTests
 
         Assert.Empty(sheet.Diagnostics);
         Assert.Equal(
-            ".btn { } @scope (.x) { :where(:scope) { color: red; } :where(:scope) > .y { width: 1px; } " +
+            ".btn { } @scope (.btn .x) { :where(:scope) { color: red; } :where(:scope) > .y { width: 1px; } " +
             ".y { width: 2px; } :scope { width: 3px; } @media all { :where(:scope) { color: blue; } } }",
             OneLine(sheet));
         var declarations = Assert.IsType<CssStyleRule>(Assert.IsType<CssAtRule>(sheet.Rules[1]).Rules[0]);
@@ -802,6 +948,145 @@ public sealed class CssKernelTests
 
         Assert.Equal(":where(:scope) { } @media all { :where(:scope) .y { color: red; } }", OneLine(sheet));
     }
+
+    /// <summary>
+    /// The <c>&lt;scope-start&gt;</c> of an <c>@scope</c> in a style rule is relative to that rule, like the
+    /// selector of a rule in its place. The <c>&lt;scope-end&gt;</c> is relative to the scoping root, for which
+    /// <c>&amp;</c> stands there (CSS Nesting 1 §"nesting-at-scope"). Each still says so without the style rule.
+    /// </summary>
+    [Theory]
+    [InlineData(".btn { @scope (.x) { } }", ".btn { } @scope (.btn .x) { }")]
+    [InlineData(".btn { @scope (> .x, &.y, .dark &) { } }", ".btn { } @scope (.btn > .x, .btn.y, .dark .btn) { }")]
+    [InlineData(".a, .b { @scope (.x) { } }", ".a, .b { } @scope (:is(.a, .b) .x) { }")]
+    [InlineData(".btn { &.x { @media all { @scope (&) { } } } }", ".btn { } .btn.x { } @media all { @scope (.btn.x) { } }")]
+    [InlineData(".btn { @scope (.x) to (.y, > .z, & + &) { } }", ".btn { } @scope (.btn .x) to (.y, > .z, :where(:scope) + :where(:scope)) { }")]
+    [InlineData(".btn { @scope to (.y) { } }", ".btn { } @scope to (.y) { }")]
+    [InlineData(".btn { @scope { } }", ".btn { } @scope { }")]
+    [InlineData(@".btn { @scope ([title=""&""] .\&) { } }", @".btn { } @scope (.btn [title=""&""] .\&) { }")]
+    // How daisyUI writes it
+    [InlineData(".join{@scope(&){& :where(:scope>:first-child){width:1px}}}",
+        ".join { } @scope (.join) { :where(:scope) :where(:scope>:first-child) { width: 1px; } }")]
+    // In no style rule `&` is for the scoping root around the @scope, and that of the document outside of any.
+    [InlineData("@scope (.x) to (.y) { }", "@scope (.x) to (.y) { }")]
+    [InlineData("@scope (& > .x) to (&.y) { }", "@scope (:where(:scope) > .x) to (:where(:scope).y) { }")]
+    [InlineData("@scope (.x) { @scope (& > .y, .z, > .w) { } }", "@scope (.x) { @scope (:where(:scope) > .y, .z, > .w) { } }")]
+    // One that does not fit the grammar stays what it is.
+    [InlineData(".btn { @scope () { } }", ".btn { } @scope () { }")]
+    [InlineData(".btn { @scope (.x,) { } }", ".btn { } @scope (.x,) { }")]
+    [InlineData(".btn { @scope (&) to(.y) { } }", ".btn { } @scope (&) to(.y) { }")]
+    public void The_Prelude_Of_A_Nested_Scope_Stands_Without_The_Style_Rule(string css, string expected)
+    {
+        var sheet = new CssParser().ParseStyleSheet(css);
+
+        Assert.Empty(sheet.Diagnostics);
+        Assert.Equal(expected, OneLine(sheet));
+        Assert.Equal(expected, OneLine(new CssParser().ParseStyleSheet(CssSerializer.Serialize(sheet))));
+    }
+
+    /// <summary>
+    /// The body of an <c>@scope</c> holds declarations outside of style rules as well (CSS Cascade 6
+    /// §"scoped-declarations"). They were dropped there with the rule after them.
+    /// </summary>
+    [Theory]
+    [InlineData("@scope (.x) { color: red }", "@scope (.x) { :where(:scope) { color: red; } }")]
+    [InlineData("@scope { color: red }", "@scope { :where(:scope) { color: red; } }")]
+    [InlineData(
+        "@scope (.x) { color: red; margin: 0; .y { width: 1px } color: blue; & { width: 2px } }",
+        "@scope (.x) { :where(:scope) { color: red; margin: 0; } .y { width: 1px; } :where(:scope) { color: blue; } :where(:scope) { width: 2px; } }")]
+    [InlineData(
+        "@media all { @scope (.x) { @scope (.y) { color: red } } }",
+        "@media all { @scope (.x) { @scope (.y) { :where(:scope) { color: red; } } } }")]
+    [InlineData("@scope (.x) { ; .y { width: 1px }; .z { width: 2px } }", "@scope (.x) { .y { width: 1px; } .z { width: 2px; } }")]
+    [InlineData(
+        "@scope (.x) { color: red; @keyframes k { to { width: 1px } } margin: 0; @layer a; padding: 0 }",
+        "@scope (.x) { :where(:scope) { color: red; } @keyframes k { to { width: 1px; } } :where(:scope) { margin: 0; } @layer a; :where(:scope) { padding: 0; } }")]
+    // What else is in it is not changed.
+    [InlineData(
+        "@scope (.x) { > .y, :scope { width: 1px } @media all { + .z { width: 2px } & { width: 3px } } }",
+        "@scope (.x) { > .y, :scope { width: 1px; } @media all { + .z { width: 2px; } :where(:scope) { width: 3px; } } }")]
+    [InlineData(
+        "@scope (.x) { @layer a, b; @keyframes k { from { width: 1px } 50% { width: 2px } } }",
+        "@scope (.x) { @layer a, b; @keyframes k { from { width: 1px; } 50% { width: 2px; } } }")]
+    // In a style rule @keyframes is not valid, and does not become so by an @scope in between.
+    [InlineData(
+        ".a { @scope (&) { @keyframes k { from { width: 1px } } } }",
+        ".a { } @scope (.a) { @keyframes k { :where(:scope) from { width: 1px; } } }")]
+    public void A_Scope_Holds_What_A_Style_Rule_Does(string css, string expected)
+    {
+        var sheet = new CssParser().ParseStyleSheet(css);
+
+        Assert.Empty(sheet.Diagnostics);
+        Assert.Equal(expected, OneLine(sheet));
+        Assert.Equal(expected, OneLine(new CssParser().ParseStyleSheet(CssSerializer.Serialize(sheet))));
+    }
+
+    /// <summary>
+    /// A rule in an <c>@scope</c> is relative to its scoping root without saying so, and what is nested in it
+    /// refers to that. So <c>&amp;</c> has to say so where it does not start the selector, and beside a
+    /// <c>:scope</c>, which makes the selector an absolute one. In a list each selector is relative for itself.
+    /// </summary>
+    [Theory]
+    [InlineData(".y", ".z", ".y .z")]
+    [InlineData(".y", "&.z", ".y.z")]
+    [InlineData("> .y", "> .z", "> .y > .z")]
+    [InlineData(":scope > .y", ".z", ":scope > .y .z")]
+    [InlineData("&", "&:hover", ":where(:scope):hover")]
+    [InlineData(".y", ".z &", ".z :is(:where(:scope) .y)")]
+    [InlineData("> .y", ":not(&)", ":not(:where(:scope) > .y)")]
+    [InlineData(".y", "& + &", ":where(:scope) .y + :is(:where(:scope) .y)")]
+    [InlineData(".y", ":scope", ":where(:scope) .y :scope")]
+    [InlineData(".y", "&:not(:scope)", ":where(:scope) .y:not(:scope)")]
+    [InlineData(".y:not(:scope)", ":scope", ".y:not(:scope) :scope")]
+    [InlineData("> .y, .dark :scope", ".z", ":is(:where(:scope) > .y, .dark :scope) .z")]
+    public void A_Rule_Nested_In_A_Scoped_One_Keeps_The_Scoping_Root(string parent, string nested, string expected)
+    {
+        var sheet = new CssParser().ParseStyleSheet($"@scope (.x) {{ {parent} {{ {nested} {{ width: 1px }} }} }}");
+
+        var rule = Assert.IsType<CssStyleRule>(Assert.IsType<CssAtRule>(Assert.Single(sheet.Rules)).Rules[^1]);
+        Assert.Equal(expected, Assert.Single(rule.Selectors.Selectors).Text);
+
+        // The <scope-start> of an @scope in its place is relative in the same way.
+        sheet = new CssParser().ParseStyleSheet($"@scope (.x) {{ {parent} {{ @scope ({nested}) {{ width: 1px }} }} }}");
+        Assert.Equal($"({expected})", Assert.IsType<CssAtRule>(Assert.IsType<CssAtRule>(Assert.Single(sheet.Rules)).Rules[^1]).Prelude);
+    }
+
+    /// <summary>
+    /// Outside of style rules a <c>&amp;</c> has no parent to stand for. It stays in the selector, which has the
+    /// text of a browser's <c>selectorText</c> then, and has no weight. What is nested refers to it as to any parent.
+    /// </summary>
+    [Theory]
+    [InlineData("& { width: 1px }", "& { width: 1px; }", 0)]
+    [InlineData("@media all { .x & > .y { width: 1px } }", "@media all { .x & > .y { width: 1px; } }", 2)]
+    [InlineData("& { .x { width: 1px } }", "& { } & .x { width: 1px; }", 1)]
+    [InlineData("& { > .x { width: 1px } .y & { width: 2px } }", "& { } & > .x { width: 1px; } .y & { width: 2px; }", 1)]
+    [InlineData("& { @media all { width: 1px } }", "& { } @media all { & { width: 1px; } }", 0)]
+    public void A_Nesting_Selector_Outside_Of_A_Style_Rule_Stays(string css, string expected, int classes)
+    {
+        var sheet = new CssParser().ParseStyleSheet(css);
+
+        Assert.Empty(sheet.Diagnostics);
+        Assert.Equal(expected, OneLine(sheet));
+        var last = sheet.Rules[^1] is CssAtRule group ? group.Rules[^1] : sheet.Rules[^1];
+        Assert.Equal(new CssSpecificity(0, classes, 0), Assert.Single(Assert.IsType<CssStyleRule>(last).Selectors.Selectors).Specificity);
+    }
+
+    [Theory]
+    [InlineData(".a", true)]
+    [InlineData("> :scope", true)]
+    [InlineData(" + :scope", true)]
+    [InlineData(".a .b::before:hover", true)]
+    [InlineData("[title=':scope']", true)]
+    [InlineData(@".a\:scope", true)]
+    [InlineData(":scope-x", true)]
+    [InlineData("::scope", true)]
+    [InlineData(":scope", false)]
+    [InlineData(".a:SCOPE.b", false)]
+    [InlineData(@":\73 cope .a", false)]
+    [InlineData(".a :not(.b, .c:where(:scope))", false)]
+    [InlineData("::part(x):is(:scope)", false)]
+    [InlineData(":is(:bogus(:scope), .a)", false)]
+    public void A_Selector_Is_Relative_To_The_Scoping_Root_Unless_It_Names_That(string selector, bool isRelative) =>
+        Assert.Equal(isRelative, CssSelectorParser.IsRelativeToScope(selector));
 
     [Fact]
     public void Declarations_After_A_Nested_Rule_Have_A_Source_Range_Of_Their_Own()

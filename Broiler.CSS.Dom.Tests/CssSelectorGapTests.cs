@@ -6,8 +6,8 @@ namespace Broiler.CSS.Dom.Tests;
 /// <see cref="CssSelectorMatcher.DescribeGaps"/> — which parts of a style rule's selector the cascade
 /// does not model as written, answered from the selector's text alone.
 /// <para>
-/// A page analysis needs this per rule, not per element: <c>input:read-only { background: #eee }</c>
-/// greys every field here, because a pseudo-class the matcher does not implement is a guess that
+/// A page analysis needs this per rule, not per element: <c>x-tabs:not(:defined) { display: none }</c>
+/// hides nothing here, because a pseudo-class the matcher does not implement is a guess that
 /// matches everything, and the question "which rules of this sheet are guesses" has to be answerable
 /// without a document to match against.
 /// </para>
@@ -24,21 +24,25 @@ public sealed class CssSelectorGapTests
     [InlineData("details[open] > summary, input:checked + label, :root")]
     [InlineData("p::before, p:after, li::marker, ::selection, dialog::backdrop")]
     [InlineData("a:any-link:has(> img)")]
+    [InlineData("a:-webkit-any-link, p:not(:-WebKit-Any-Link)")]
     [InlineData("input:placeholder-shown + label")]
+    [InlineData("[type=checkbox]:indeterminate, input:checked:default, :read-only:not(:read-write), :in-range ~ :out-of-range")]
+    [InlineData("video:paused:not(:muted)")]
     [InlineData("a[title=\"::x\"], a[title='::x']:before")]
     [InlineData("::slotted(p), .bar > slot[name=tab]::slotted(.note:not(b))::before")]
+    [InlineData("::part(label), .bar > x-tabs::part(label active):not(:checked)::before")]
     [InlineData("a[title=\"]:x\"], a:not([title=\"[\"]:first-child), a[title=']:x']:before")]
     public void A_Modeled_Selector_Has_No_Gaps(string selector) => Assert.Empty(Gaps(selector));
 
     [Theory]
-    [InlineData("input:-webkit-autofill", "Guessed :-webkit-autofill")]
-    [InlineData("input:read-only", "Guessed :read-only")]
+    [InlineData("p:-webkit-whatever", "Guessed :-webkit-whatever")]
+    [InlineData("x-tabs:not(:defined)", "Guessed :defined")]
     [InlineData(":host(.dark) p", "Guessed :host(.dark)")]
     [InlineData(":host(::before)", "Invalid :host(::before)")]
     [InlineData(":host(:before)", "Invalid :host(:before)")]
     [InlineData(":host(.a, .b)", "Invalid :host(.a, .b)")]
-    [InlineData("::slotted(p:read-only)", "Guessed :read-only")]
-    [InlineData("slot:read-only::slotted(p)", "Guessed :read-only")]
+    [InlineData("::slotted(p:defined)", "Guessed :defined")]
+    [InlineData("slot:defined::slotted(p)", "Guessed :defined")]
     [InlineData("::slotted(p b)", "UnstyledPseudoElement ::slotted(p b)")]
     [InlineData("::slotted(p)::first-line", "UnstyledPseudoElement ::slotted(p)::first-line")]
     [InlineData("::slotted(p):hover", "UnstyledPseudoElement ::slotted(p):hover")]
@@ -51,15 +55,26 @@ public sealed class CssSelectorGapTests
     [InlineData("a:visited", "Interactive :visited")]
     [InlineData("section:target", "Interactive :target")]
     [InlineData("input:user-invalid", "Interactive :user-invalid")]
+    [InlineData("video:fullscreen", "Interactive :fullscreen")]
+    [InlineData("video:-webkit-full-screen", "Interactive :-webkit-full-screen")]
+    [InlineData("input:autofill", "Interactive :autofill")]
+    [InlineData("input:-webkit-autofill ~ label", "Interactive :-webkit-autofill")]
     [InlineData("section:target-within", "NotModeled :target-within")]
     [InlineData("a:not(:active-view-transition)", "NotModeled :active-view-transition")]
+    [InlineData("video:playing", "NotModeled :playing")]
+    [InlineData("x-switch:state(checked)", "NotModeled :state(checked)")]
+    [InlineData("x-switch:state(:before)", "Invalid :state(:before)")]
+    [InlineData("input:-internal-autofill-selected", "NotModeled :-internal-autofill-selected")]
+    [InlineData("input:blank", "Invalid :blank")]
+    [InlineData("a:not(:local-link)", "Invalid :local-link")]
     [InlineData("input::placeholder", "UnstyledPseudoElement ::placeholder")]
     [InlineData("::-webkit-scrollbar-thumb", "UnstyledPseudoElement ::-webkit-scrollbar-thumb")]
     [InlineData("p::before:hover", "UnstyledPseudoElement ::before:hover")]
     [InlineData("p:before:hover", "UnstyledPseudoElement :before:hover")]
     [InlineData("li:marker", "Invalid :marker")]
     [InlineData("p::before:not([title=\"::x\"])", "UnstyledPseudoElement ::before:not([title=\"::x\"])")]
-    [InlineData("::part(label)::before", "UnstyledPseudoElement ::part(label)::before")]
+    [InlineData("::part(label):first-child", "UnstyledPseudoElement ::part(label):first-child")]
+    [InlineData("x-tabs::part(label):hover", "Interactive :hover")]
     [InlineData("::part(label)::placeholder", "UnstyledPseudoElement ::part(label)::placeholder")]
     [InlineData("li:before::marker", "UnstyledPseudoElement :before::marker")]
     [InlineData(":is(.btn, .btn::before).x", "UnstyledPseudoElement ::before")]
@@ -88,16 +103,16 @@ public sealed class CssSelectorGapTests
     public void Selector_Arguments_Are_Looked_Into_In_Source_Order()
     {
         Assert.Equal(
-            ["Guessed :read-only", "Interactive :focus", "Guessed :indeterminate", "Invalid :bogus"],
-            Gaps("input:not(:read-only):is(:focus, .x), li:nth-child(odd of :indeterminate), p:has(> :bogus)"));
+            ["Guessed :defined", "Interactive :focus", "Guessed :-webkit-whatever", "Invalid :bogus"],
+            Gaps("input:not(:defined):is(:focus, .x), li:nth-child(odd of :-webkit-whatever), p:has(> :bogus)"));
     }
 
     [Fact]
     public void Every_Selector_Of_A_List_Is_Reported()
     {
         Assert.Equal(
-            ["Invalid :-moz-focusring", "Guessed :-webkit-autofill"],
-            Gaps("button:-moz-focusring,\n[type=\"button\"]:-webkit-autofill"));
+            ["Invalid :-moz-focusring", "Guessed :defined"],
+            Gaps("button:-moz-focusring,\n[type=\"button\"]:defined"));
     }
 
     [Theory]
@@ -123,10 +138,10 @@ public sealed class CssSelectorGapTests
         var matcher = new CssSelectorMatcher();
 
         var names = CssSelectorMatcher.RecognizedPseudoClassNames
-            .Concat(["-webkit-any", "matches", "any", "-moz-any", "-moz-focusring", "-ms-input-placeholder", "-webkit-autofill", "bogus"])
+            .Concat(["-webkit-any", "matches", "any", "-moz-any", "-moz-focusring", "-ms-input-placeholder", "-webkit-whatever", "bogus"])
             .Distinct()
             .ToArray();
-        Assert.Contains("read-only", names);
+        Assert.Contains("defined", names);
 
         var disagreements = new List<string>();
         foreach (var name in names)

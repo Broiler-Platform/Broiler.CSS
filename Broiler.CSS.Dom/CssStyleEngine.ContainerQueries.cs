@@ -29,10 +29,11 @@ namespace Broiler.CSS.Dom;
 /// <para>
 /// The engine resolves a query container's size from the container's own declared
 /// <c>width</c>/<c>height</c> (explicit lengths and viewport units) rather than from layout, because
-/// the cascade runs before layout. Explicitly-sized containers (the common modal / dialog /
-/// fixed-width cases) evaluate correctly. For a size that needs layout (<c>auto</c>, a percentage) a
-/// size feature is <em>false</em>, and its negation therefore true: a browser, which has the size by
-/// then, applies one of the two as well.
+/// the cascade runs before layout. An <c>inline-size</c> or a <c>block-size</c> is another name for one of
+/// them, again by the container's writing mode, and where both are declared the later one in the cascade
+/// counts. Explicitly-sized containers (the common modal / dialog / fixed-width cases) evaluate correctly.
+/// For a size that needs layout (<c>auto</c>, a percentage) a size feature is <em>false</em>, and its
+/// negation therefore true: a browser, which has the size by then, applies one of the two as well.
 /// </para>
 /// <para>
 /// What the engine cannot judge is not false but <em>unknown</em>, which is null in the
@@ -152,15 +153,19 @@ public sealed partial class CssStyleEngine
     /// </summary>
     private DomElement? FindStyleQueryContainer(DomElement element, string? pseudoElement, string? name)
     {
-        var start = pseudoElement is not null ? element : element.ParentElement;
+        var start = InheritanceParent(element, pseudoElement);
         if (name is null)
             return start;
 
-        for (var ancestor = start; ancestor is not null; ancestor = ancestor.ParentElement)
+        for (var ancestor = start; ancestor is not null; ancestor = ParentOf(ancestor))
         {
-            var declared = GetCascadedDeclarationMap(ancestor, null, includeInlineStyle: true).Values;
-            if (ContainerNameMatches(declared.GetValueOrDefault("container-name"), name))
+            var cascade = GetCascadedDeclarationMap(ancestor, null, includeInlineStyle: true);
+            var names = ResolveContainerProperty(ancestor, cascade, "container-name", out var source);
+            if (ContainerNameMatches(names, name))
                 return ancestor;
+
+            // The elements in between inherit the same names.
+            ancestor = source;
         }
 
         return null;
@@ -172,7 +177,7 @@ public sealed partial class CssStyleEngine
     /// there is only a name.</summary>
     private static (string? Name, string Condition) SplitContainerName(string member)
     {
-        var text = CssSyntax.TrimPreservingEscapes(RestoreEscapedSpace(member));
+        var text = CssSyntax.TrimPreservingEscapes(member);
         if (text.Length == 0 || text[0] == '(')
             return (null, text);
 
@@ -191,8 +196,8 @@ public sealed partial class CssStyleEngine
         return (first, text[i..].TrimStart());
     }
 
-    /// <summary>The parser trims preludes and values without regard to an escape at their end, and leaves
-    /// <c>main\</c> of <c>main\ </c>. This puts the space back that the escape needs.</summary>
+    /// <summary>The parser trims a value without regard to an escape at its end, and leaves <c>main\</c> of
+    /// <c>main\ </c>. This puts the space back that the escape needs.</summary>
     private static string RestoreEscapedSpace(string text) => text.EndsWith('\\') ? text + " " : text;
 
     /// <summary>The index behind the word at <paramref name="start"/>, which ends before white space or a
@@ -214,8 +219,7 @@ public sealed partial class CssStyleEngine
     /// Whether a word is a <c>&lt;container-name&gt;</c>, in a query or in a declaration: an identifier
     /// other than <c>none</c>, <c>and</c>, <c>or</c>, <c>not</c>, <c>default</c> and the CSS-wide keywords,
     /// also if one of them is written with an escape. The segments of a layer's name are identifiers that
-    /// exclude the last two as well, but for <c>revert-rule</c>, a CSS-wide keyword that the engine does not
-    /// support.
+    /// exclude the CSS-wide keywords as well, but for <c>revert-rule</c>, which the engine does not support.
     /// </summary>
     private static bool IsContainerName(string word)
     {
@@ -224,6 +228,7 @@ public sealed partial class CssStyleEngine
 
         var name = RendererStyleQueries.UnescapeIdentifier(word);
         return !name.Equals("none", StringComparison.OrdinalIgnoreCase) &&
+            !name.Equals("default", StringComparison.OrdinalIgnoreCase) &&
             !name.Equals("revert-rule", StringComparison.OrdinalIgnoreCase);
     }
 
@@ -242,11 +247,22 @@ public sealed partial class CssStyleEngine
     }
 
     /// <summary>
-    /// An element that is a size container. A size is null if it needs layout. An <c>inline-size</c>
-    /// container has no block axis.
+    /// A size of a container as it is in a horizontal writing mode and as it is in a vertical one, each
+    /// null if it needs layout. The width and the height differ in the two only if the container declares a
+    /// logical size.
     /// </summary>
-    private sealed record ContainerBox(DomElement Element, double? Width, double? Height, bool HasBlockAxis)
+    private readonly record struct ContainerSize(double? Horizontal, double? Vertical);
+
+    /// <summary>
+    /// An element that is a size container. An <c>inline-size</c> container has no block axis.
+    /// </summary>
+    private sealed record ContainerBox(
+        DomElement Element, ContainerSize Width, ContainerSize Height, bool HasBlockAxis)
     {
+        public ContainerSize InlineSize => new(Width.Horizontal, Height.Vertical);
+
+        public ContainerSize BlockSize => new(Height.Horizontal, Width.Vertical);
+
         /// <summary>
         /// Which of the two sizes is on its inline axis, or <see cref="ContainerAxes.None"/> while that is up
         /// to an ancestor that no query has asked yet: see <see cref="InlineAxisOf"/>.
@@ -273,41 +289,126 @@ public sealed partial class CssStyleEngine
     /// <summary>
     /// Finds the query container for (<paramref name="element"/>, <paramref name="pseudoElement"/>):
     /// the nearest ancestor establishing a size container (<c>container-type: size</c> or
-    /// <c>inline-size</c>) whose <c>container-name</c> includes <paramref name="name"/> when one is
-    /// given. For a pseudo-element the search includes the originating element itself (the pseudo is
-    /// its child); for a real element it starts at the parent. Returns the container's resolved
-    /// content-box sizes, or <c>null</c> when none is found. A container that lacks one of the
-    /// <paramref name="needed"/> axes does not do.
+    /// <c>inline-size</c>, alone or with <c>scroll-state</c> and <c>anchored</c>) whose
+    /// <c>container-name</c> includes <paramref name="name"/> when one is given. For a pseudo-element the
+    /// search includes the originating element itself (the pseudo is its child); for a real element it
+    /// starts at the parent. Returns the container's resolved content-box sizes, or <c>null</c> when none
+    /// is found. A container that lacks one of the <paramref name="needed"/> axes does not do.
     /// </summary>
     private ContainerBox? FindQueryContainer(
         DomElement element, string? pseudoElement, string? name, ContainerAxes needed = ContainerAxes.None)
     {
-        var start = pseudoElement is not null ? element : element.ParentElement;
-        for (var ancestor = start; ancestor is not null; ancestor = ancestor.ParentElement)
+        var start = InheritanceParent(element, pseudoElement);
+        for (var ancestor = start; ancestor is not null; ancestor = ParentOf(ancestor))
         {
             var cascade = GetCascadedDeclarationMap(ancestor, null, includeInlineStyle: true);
-            var declared = cascade.Values;
-            var type = (declared.GetValueOrDefault("container-type") ?? "normal").Trim().ToLowerInvariant();
-            var hasBlockAxis = type == "size";
-            if (!hasBlockAxis && type != "inline-size")
-                continue;
-
-            if (name is not null && !ContainerNameMatches(declared.GetValueOrDefault("container-name"), name))
-                continue;
-
-            var container = cascade.Container ??= new ContainerBox(
-                ancestor,
-                ResolveContainerLength(declared.GetValueOrDefault("width")),
-                ResolveContainerLength(declared.GetValueOrDefault("height")),
-                hasBlockAxis)
-            {
-                InlineAxis = DeclaredInlineAxis(ancestor, declared),
-            };
-            if (!LacksAxis(container, needed))
+            if (AsQueryContainer(ancestor, cascade, name, needed, out var source) is { } container)
                 return container;
+
+            // The elements in between inherit what does not fit.
+            ancestor = source;
         }
 
         return null;
+    }
+
+    /// <summary>
+    /// <paramref name="element"/>, whose cascade is <paramref name="cascade"/>, as a container that
+    /// <see cref="FindQueryContainer"/> looks for, or null if it is none. What does not fit then comes from
+    /// <paramref name="source"/>. Not inlined: that search goes up the tree recursively, and would take more
+    /// room on the stack at every level.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private ContainerBox? AsQueryContainer(
+        DomElement element, CascadedDeclarations cascade, string? name, ContainerAxes needed, out DomElement source)
+    {
+        source = element;
+        var container = cascade.Container ??= CreateContainer(element, cascade, out source);
+        if (container is null)
+            return null;
+
+        // Another element can have an axis that this one lacks, even if it has the type from the same source:
+        // that is up to the writing mode.
+        source = element;
+        if (LacksAxis(container, needed))
+            return null;
+
+        return name is null ||
+            ContainerNameMatches(ResolveContainerProperty(element, cascade, "container-name", out source), name)
+            ? container
+            : null;
+    }
+
+    /// <summary>
+    /// The size container that <paramref name="element"/> is by its cascade, <paramref name="cascade"/>, or
+    /// null if its type, which comes from <paramref name="source"/>, makes it none.
+    /// </summary>
+    private ContainerBox? CreateContainer(DomElement element, CascadedDeclarations cascade, out DomElement source)
+    {
+        var type = ResolveContainerProperty(element, cascade, "container-type", out source);
+        var hasBlockAxis = HasKeyword(type, "size");
+        if (!hasBlockAxis && !HasKeyword(type, "inline-size"))
+            return null;
+
+        return new ContainerBox(
+            element,
+            SizeOf("width", horizontal: "inline-size", vertical: "block-size"),
+            SizeOf("height", horizontal: "block-size", vertical: "inline-size"),
+            hasBlockAxis)
+        {
+            InlineAxis = DeclaredInlineAxis(element, cascade),
+        };
+
+        // With the logical name that `physical` has in a horizontal writing mode, and that in a vertical one.
+        ContainerSize SizeOf(string physical, string horizontal, string vertical)
+        {
+            var size = Resolve(physical, horizontal);
+            return new ContainerSize(size, cascade.HasLogicalSize ? Resolve(physical, vertical) : size);
+        }
+
+        double? Resolve(string physical, string logical) => ResolveContainerLength(
+            cascade.ValueOf(physical, logical, out var slot) is { } value
+                ? Substitute(element, physical, value, slot: slot)
+                : null);
+    }
+
+    /// <summary>
+    /// The <c>container-name</c> or <c>container-type</c> that a query finds on <paramref name="element"/>,
+    /// whose cascade is <paramref name="cascade"/>: as <see cref="SubstitutedValueOf"/> has it, but the
+    /// parent's for <c>inherit</c>. Another CSS-wide keyword is returned as it is, which is neither a name
+    /// nor a size.
+    /// </summary>
+    /// <param name="source">
+    /// The element it comes from. A search that it does not fit goes on from there, as the elements in between
+    /// have the same: to follow <c>inherit</c> from each of them would make a deep tree slow.
+    /// </param>
+    private string? ResolveContainerProperty(
+        DomElement element, CascadedDeclarations cascade, string property, out DomElement source)
+    {
+        source = element;
+        while (true)
+        {
+            var value = SubstitutedValueOf(source, cascade, property);
+            if (!IsKeyword(value, "inherit") || ParentOf(source) is not { } parent)
+                return value;
+
+            source = parent;
+            cascade = GetCascadedDeclarationMap(parent, null, includeInlineStyle: true);
+        }
+    }
+
+    /// <summary>Whether <paramref name="keyword"/> is one of those in <paramref name="type"/>, the value of a
+    /// <c>container-type</c>.</summary>
+    private static bool HasKeyword(ReadOnlySpan<char> type, string keyword)
+    {
+        // Without separators it is split at white space.
+        foreach (var range in type.SplitAny([]))
+        {
+            if (type[range].Equals(keyword, StringComparison.OrdinalIgnoreCase))
+                return true;
+        }
+
+        return false;
     }
 
     /// <summary>
@@ -338,7 +439,7 @@ public sealed partial class CssStyleEngine
         // The answer can be kept here without a look at the generation: what makes it out of date drops the
         // container too.
         if (container.InlineAxis == ContainerAxes.None)
-            container.InlineAxis = InheritedInlineAxis(container.Element.ParentElement);
+            container.InlineAxis = InheritedInlineAxis(ParentOf(container.Element));
         return container.InlineAxis;
     }
 
@@ -367,7 +468,7 @@ public sealed partial class CssStyleEngine
             if (!_inheritedInlineAxes.TryGetValue(mode, out known))
                 _inheritedInlineAxes[mode] = known = [];
 
-            for (var current = parent; current is not null; current = current.ParentElement)
+            for (var current = parent; current is not null; current = ParentOf(current))
             {
                 if (known.TryGetValue(current, out var found))
                 {
@@ -390,7 +491,7 @@ public sealed partial class CssStyleEngine
             if (inSheets || InlineStyleOf(current)?.Contains("writing-mode", StringComparison.OrdinalIgnoreCase) == true)
             {
                 var cascade = GetCascadedDeclarationMap(current, null, includeInlineStyle: true);
-                if (DeclaredInlineAxis(current, cascade.Values) is not ContainerAxes.None and var declared)
+                if (DeclaredInlineAxis(current, cascade) is not ContainerAxes.None and var declared)
                     axis = declared;
             }
 
@@ -410,21 +511,19 @@ public sealed partial class CssStyleEngine
     /// <see cref="ContainerAxes.None"/> if it takes that of its parent: where it declares none, a keyword
     /// such as <c>unset</c>, or what is no writing mode, which a browser drops.
     /// </summary>
-    private ContainerAxes DeclaredInlineAxis(DomElement element, IReadOnlyDictionary<string, string> declared)
+    private ContainerAxes DeclaredInlineAxis(DomElement element, CascadedDeclarations cascade) =>
+        InlineAxisIn(SubstitutedValueOf(element, cascade, "writing-mode"));
+
+    /// <summary>
+    /// The inline axis in <paramref name="writingMode"/>, or <see cref="ContainerAxes.None"/> if that is not one
+    /// that an element has of its own.
+    /// </summary>
+    private static ContainerAxes InlineAxisIn(string? writingMode)
     {
-        if (!declared.TryGetValue("writing-mode", out var value))
-            return ContainerAxes.None;
-
-        if (ContainsSubstitutionFunction(value))
-        {
-            var customProperties = GetResolvedCustomProperties(element, CollectCustomPropertyRegistrations());
-            value = ResolveKnownCustomProperties(value, name => customProperties.GetValueOrDefault(name));
-        }
-
-        if (CssWritingMode.IsVertical(value))
+        if (CssWritingMode.IsVertical(writingMode))
             return ContainerAxes.Height;
 
-        return IsKeyword(value, "horizontal-tb") || IsKeyword(value, "initial")
+        return CssWritingMode.Normalize(writingMode) == "horizontal-tb" || IsKeyword(writingMode, "initial")
             ? ContainerAxes.Width
             : ContainerAxes.None;
     }
@@ -472,8 +571,8 @@ public sealed partial class CssStyleEngine
         return words;
     }
 
-    /// <summary>Resolves a container's declared <c>width</c>/<c>height</c> to a content-box pixel
-    /// length, or <c>null</c> when it needs layout (<c>auto</c>/percentage) or does not parse.</summary>
+    /// <summary>Resolves a size that a container declares to a content-box pixel length, or <c>null</c>
+    /// when it needs layout (<c>auto</c>/percentage) or does not parse.</summary>
     private double? ResolveContainerLength(string? value)
     {
         if (string.IsNullOrWhiteSpace(value))
@@ -891,26 +990,27 @@ public sealed partial class CssStyleEngine
     private bool TryGetAxisSize(string name, ref QueryContainers containers, out double? size)
     {
         size = null;
-        var container = containers.Size;
+        if (containers.Size is not { } container)
+            return false;
+
+        ContainerSize asked;
         switch (name)
         {
             case "width":
                 containers.Needed |= ContainerAxes.Width;
-                size = container?.Width;
-                return container is not null;
+                asked = container.Width;
+                break;
             case "height":
                 containers.Needed |= ContainerAxes.Height;
-                size = container?.Height;
-                return container is not null;
+                asked = container.Height;
+                break;
             case "inline-size":
-                if (container is not null)
-                    size = InlineAxisOf(container) == ContainerAxes.Width ? container.Width : container.Height;
-                return container is not null;
+                asked = container.InlineSize;
+                break;
             case "block-size":
                 containers.Needed |= ContainerAxes.Block;
-                if (container is not null)
-                    size = InlineAxisOf(container) == ContainerAxes.Width ? container.Height : container.Width;
-                return container is not null;
+                asked = container.BlockSize;
+                break;
             case "aspect-ratio" or "orientation":
                 // The engine does not evaluate these two. They take both axes though, which decides what
                 // container the rest of the query is asked of.
@@ -919,6 +1019,12 @@ public sealed partial class CssStyleEngine
             default:
                 return false;
         }
+
+        // The writing mode is looked for only where the answer is up to it.
+        size = asked.Horizontal == asked.Vertical || InlineAxisOf(container) == ContainerAxes.Width
+            ? asked.Horizontal
+            : asked.Vertical;
+        return true;
     }
 
     /// <summary>

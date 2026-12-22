@@ -41,6 +41,35 @@ public sealed class PositionTryRuleTests
         Assert.Equal("5px", rules["--a"]["right"]);
     }
 
+    /// <summary>
+    /// A <c>/*</c> in a string, an unquoted url or an escape opens no comment. It was taken for one, and
+    /// every rule up to the end of the next real comment was lost.
+    /// </summary>
+    [Theory]
+    [InlineData("a::before { content: \"a/*b\" }")]
+    [InlineData("a::before { content: 'a/*b' }")]
+    [InlineData("a::before { content: \"\\\"/*\" }")]
+    [InlineData("a { background: url(http://x.test/a/*b.png) }")]
+    [InlineData("a[title=\"/*\"] { top: 0 }")]
+    [InlineData(".a\\/*b { top: 0 }")]
+    public void Parse_CommentMarkThatIsText_HidesNoRule(string before)
+    {
+        var rules = PositionTryRule.Parse(
+            before + "\n@position-try --x { left: 1px }\n/* a real comment */");
+        Assert.Equal("1px", Assert.Contains("--x", rules)["left"]);
+    }
+
+    // A comment leaves a space. With nothing in its place, the first has no rule and the second the
+    // value "1px2px".
+    [Theory]
+    [InlineData("@position-try/**/--a { inset: 1px 2px }")]
+    [InlineData("@position-try --a/**/{ inset/**/:/**/1px/**/2px/**/}")]
+    public void Parse_CommentSeparatesWhatIsAroundIt(string css)
+    {
+        var rules = PositionTryRule.Parse(css);
+        Assert.Equal("1px 2px", Assert.Contains("--a", rules)["inset"]);
+    }
+
     [Fact]
     public void Parse_DeclarationNamesAreCaseInsensitive()
     {
@@ -70,6 +99,8 @@ public sealed class PositionTryRuleTests
     [InlineData("")]
     [InlineData("   ")]
     [InlineData(".x { color: red }")]
+    [InlineData("/* open @position-try --a { left: 1px }")]
+    [InlineData("@position-try --a/**/b { left: 1px }")]
     public void Parse_NoRules_ReturnsEmpty(string css)
     {
         Assert.Empty(PositionTryRule.Parse(css));

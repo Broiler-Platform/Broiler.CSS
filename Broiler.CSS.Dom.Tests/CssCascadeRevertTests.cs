@@ -244,6 +244,7 @@ public sealed class CssCascadeRevertTests
     [InlineData("", "@layer a { #i { margin: 9px } } #i { --empty: ; margin: var(--empty) revert }", "margin-right", "0px")]
     [InlineData("#i { margin: 1px }", "#i { margin: 9px } #i { margin: 5px var(--none, revert) }", "margin-right", "0px")]
     [InlineData("#i { margin: 1px }", "#i { margin: 9px } #i { --x: 5px; margin: var(--x) revert }", "margin-right", "0px")]
+    [InlineData("#i { margin-right: 1px }", "#i { --x: 5px; margin: var(--x) revert }", "margin-right", "0px")]
     [InlineData("#i { border: 3px solid rgb(1, 2, 3) }", "#i { border: var(--none, revert) }", "border-top-width", "3px")]
     [InlineData("#i { border: 3px solid rgb(1, 2, 3) }", "#i { border: var(--none, revert) }", "border-top-style", "solid")]
     [InlineData("#i { border: 3px solid rgb(1, 2, 3) }", "#i { border: var(--none, revert) }", "border-top-color", "rgb(1, 2, 3)")]
@@ -256,6 +257,37 @@ public sealed class CssCascadeRevertTests
     [InlineData("", "@layer a { #i { --x: 3px solid; border: var(--x) red } } #i { border: revert-layer }", "border-top-style", "solid")]
     public void A_Shorthand_With_A_Var_Goes_Back_As_A_Whole(string userAgent, string author, string property, string expected) =>
         Assert.Equal(expected, Compute(property, userAgent, "", author));
+
+    /// <summary>
+    /// A size has two names, which are one property in the cascade. So one goes back to the other. Which belong
+    /// together is up to the writing mode.
+    /// </summary>
+    [Theory]
+    [InlineData("#i { inline-size: 1px }", "#i { width: 9px } #i { width: revert }", "1px")]
+    [InlineData("#i { width: 1px }", "#i { width: 9px } #i { inline-size: revert }", "1px")]
+    [InlineData("#i { inline-size: 1px }", "#i { width: 9px } #i { width: var(--none, revert) }", "1px")]
+    [InlineData("", "@layer a { #i { inline-size: 3px } } #i { width: var(--none, revert-layer) }", "3px")]
+    [InlineData("", "@layer a { #i { width: 3px } } #i { inline-size: var(--none, revert-layer) }", "3px")]
+    [InlineData("", "#p { width: 5px } @layer a { #i { inline-size: inherit } } #i { inline-size: var(--none, revert-layer) }", "5px")]
+    [InlineData("#i { width: 1px }", "@layer a { #i { inline-size: 3px } } @layer b { #i { width: var(--none, revert) } } #i { inline-size: var(--none, revert-layer) }", "1px")]
+    [InlineData("#i { block-size: 1px; inline-size: 2px }", "#i { writing-mode: vertical-rl; width: 9px } #i { width: revert }", "1px")]
+    public void A_Size_Goes_Back_To_Its_Other_Name(string userAgent, string author, string expected) =>
+        Assert.Equal(expected, Compute("width", userAgent, "", author));
+
+    /// <summary>What a query asks of a container goes back as well: its type, its name and its size.</summary>
+    [Theory]
+    [InlineData("#p { container-type: inline-size; width: 100px }", "#p { container-type: normal } #p { container-type: revert }", "3")]
+    [InlineData("#p { container-type: inline-size; width: 100px }", "#p { container-type: normal } #p { container-type: var(--none, revert) }", "3")]
+    [InlineData("", "@layer a { #p { container-type: inline-size; width: 100px } } #p { container-type: var(--none, revert-layer) }", "3")]
+    [InlineData("", "#p { container-type: inline-size; width: 100px } #p { container-type: var(--none, revert-layer) }", "0")]
+    [InlineData("", "@layer a { #p { width: 100px } } #p { container-type: inline-size; width: var(--none, revert-layer) }", "3")]
+    [InlineData("", "@layer a { #p { width: 40px } } #p { container-type: inline-size; width: var(--none, revert-layer) }", "0")]
+    [InlineData("", "@layer a { #p { inline-size: 100px } } #p { container-type: inline-size; width: var(--none, revert-layer) }", "3")]
+    [InlineData("", "@layer a { #p { container: main / inline-size; width: 100px } } #p { container: var(--none, revert-layer) }", "4", "main")]
+    [InlineData("", "@layer a { #p { container: main / inline-size; width: 100px } } #p { container-name: var(--none, revert-layer) }", "4", "main")]
+    public void A_Container_Goes_Back(string userAgent, string author, string expected, string name = "none-other") =>
+        Assert.Equal(expected, Compute("order", userAgent, "", author +
+            $" @container (min-width: 50px) {{ #i {{ order: 3 }} }} @container {name} (min-width: 50px) {{ #i {{ order: 4 }} }}"));
 
     /// <summary>
     /// A custom property too, before those that refer to it have their values. 9 is that of a <c>var(--c, 9)</c>

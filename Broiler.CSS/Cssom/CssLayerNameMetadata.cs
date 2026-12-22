@@ -10,6 +10,8 @@ namespace Broiler.CSS.Cssom;
 /// </summary>
 public static class CssLayerNameMetadata
 {
+    // The CSS-wide keywords. `default` is not one of them: only a <custom-ident> excludes it, and the name of
+    // a layer is made of <ident>s.
     private static readonly HashSet<string> ReservedKeywords = new(StringComparer.OrdinalIgnoreCase)
     {
         "initial",
@@ -17,7 +19,6 @@ public static class CssLayerNameMetadata
         "unset",
         "revert",
         "revert-layer",
-        "default",
     };
 
     /// <summary>
@@ -29,7 +30,7 @@ public static class CssLayerNameMetadata
     /// Checks whether <paramref name="name"/> is a valid CSS Cascade 5 &lt;layer-name&gt;.
     /// A layer name consists of one or more CSS identifiers separated by dots ('.'),
     /// with no whitespace around the dots. None of the identifier segments may be a
-    /// CSS-wide keyword or 'default'.
+    /// CSS-wide keyword.
     /// </summary>
     public static bool IsValidLayerName(string? name)
     {
@@ -42,7 +43,7 @@ public static class CssLayerNameMetadata
 
     /// <summary>
     /// Checks whether <paramref name="ident"/> is a valid single layer-name identifier segment.
-    /// It must be a valid CSS identifier and not a CSS-wide keyword or 'default'.
+    /// It must be a valid CSS identifier and not a CSS-wide keyword.
     /// </summary>
     public static bool IsValidSegment(string? ident)
     {
@@ -66,41 +67,8 @@ public static class CssLayerNameMetadata
     /// keeps its backslash. Two segments are the same name if these texts are equal, case included.
     /// Returns an empty array if <paramref name="name"/> is not a valid layer name.
     /// </summary>
-    public static string[] GetSegments(string? name)
-    {
-        if (string.IsNullOrWhiteSpace(name))
-            return [];
-
-        var text = CssSyntax.TrimPreservingEscapes(name);
-        var segments = new List<string>();
-        var i = 0;
-        var n = text.Length;
-
-        while (i < n)
-        {
-            var start = i;
-            if (!TryConsumeIdent(text, ref i))
-                return [];
-
-            var unescaped = RendererStyleQueries.UnescapeIdentifier(text[start..i]);
-            if (ReservedKeywords.Contains(unescaped))
-                return [];
-
-            segments.Add(SerializeIdentifier(unescaped));
-
-            if (i >= n)
-                break;
-
-            if (text[i] != '.')
-                return [];
-
-            i++; // consume '.'
-            if (i >= n)
-                return []; // trailing '.'
-        }
-
-        return segments.Count > 0 ? segments.ToArray() : [];
-    }
+    public static string[] GetSegments(string? name) =>
+        TryReadSegments(name, out var segments) && !segments.Exists(ReservedKeywords.Contains) ? [.. segments] : [];
 
     /// <summary>
     /// Normalizes a layer name by joining its segments, as <see cref="GetSegments"/> writes them, with dots.
@@ -112,8 +80,13 @@ public static class CssLayerNameMetadata
 
     /// <summary>
     /// Parses an @layer statement prelude (e.g. "reset, base, framework.grid;") into individual layer names.
-    /// Returns the array of valid layer names, in declaration order.
+    /// Returns them in declaration order, or an empty array if the statement is invalid.
     /// </summary>
+    /// <remarks>
+    /// One malformed name, or none between two commas, makes the whole statement invalid. A reserved one is
+    /// only left out: Chromium 159 takes the CSS-wide keywords for names here, so the others in the statement
+    /// have their place there.
+    /// </remarks>
     public static string[] ParseStatementLayerNames(string? prelude)
     {
         if (string.IsNullOrWhiteSpace(prelude))
@@ -124,17 +97,35 @@ public static class CssLayerNameMetadata
 
         foreach (var part in CssSyntax.SplitTopLevel(cleaned, ','))
         {
-            var trimmed = part.Trim();
-            if (trimmed.Length == 0)
-                continue;
+            if (!TryReadSegments(part, out var segments))
+                return [];
 
-            if (IsValidLayerName(trimmed))
-            {
-                result.Add(trimmed);
-            }
+            if (!segments.Exists(ReservedKeywords.Contains))
+                result.Add(CssSyntax.TrimPreservingEscapes(part));
         }
 
         return result.ToArray();
+    }
+
+    // Reads identifiers joined by dots, which is the form of a layer name, whether or not one is reserved.
+    private static bool TryReadSegments(string? name, out List<string> segments)
+    {
+        segments = [];
+        var text = CssSyntax.TrimPreservingEscapes(name ?? string.Empty);
+        var i = 0;
+        while (true)
+        {
+            var start = i;
+            if (!TryConsumeIdent(text, ref i))
+                return false;
+
+            segments.Add(SerializeIdentifier(RendererStyleQueries.UnescapeIdentifier(text[start..i])));
+            if (i == text.Length)
+                return true;
+
+            if (text[i++] != '.')
+                return false;
+        }
     }
 
     private static bool TryConsumeIdent(string text, ref int i)

@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using Broiler.CSS.Cssom;
 
 namespace Broiler.CSS;
 
@@ -16,10 +17,21 @@ public sealed class CssParser
     // Where the source being parsed ends. The end closes whatever is still open there.
     private int _sourceEnd;
 
-    // What an @scope puts in the place of the parent selector. `&` and declarations in its body are
-    // for the scoping root, with no specificity, and not for the style rule that the @scope is nested
-    // in (CSS Cascade 6 §"scope-effects" and §"scoped-declarations").
+    // What `&` and declarations in the body of an @scope are for: the scoping root, with no specificity,
+    // and not the style rule that the @scope is nested in (CSS Cascade 6 §"scope-effects" and
+    // §"scoped-declarations").
     private const string ScopingRoot = ":where(:scope)";
+
+    // What a block is nested in. Parent is the selector of the nearest style rule: what `&` stands for, and
+    // what the selectors in the block are relative to. It is null at the top level and directly in an
+    // @scope, where selectors stay as they are written. That those of an @scope are relative to its scoping
+    // root is left to the cascade, and so it goes for a Parent in one.
+    private readonly record struct Nesting(string? Parent, bool InStyleRule, bool InScope)
+    {
+        public Nesting InRule(string selector) => this with { Parent = selector, InStyleRule = true };
+
+        public Nesting InScopeBody() => this with { Parent = null, InScope = true };
+    }
 
     public CssStyleSheet ParseStyleSheet(string? source)
     {
@@ -28,7 +40,7 @@ public sealed class CssParser
         _values = new Dictionary<string, CssValue>(StringComparer.Ordinal);
         var text = source ?? string.Empty;
         _sourceEnd = text.Length;
-        var rules = ParseRules(text, 0, parentSelector: null, isTopLevel: true);
+        var rules = ParseRules(text, 0, nesting: default, isTopLevel: true);
         _names = null;
         _values = null;
         return new CssStyleSheet(rules, _diagnostics);
@@ -43,10 +55,9 @@ public sealed class CssParser
     }
 
     // Parses a list of rules: a sheet, a conditional group (@media/@supports/...) outside any style
-    // rule, or @keyframes. The body of a style rule and of a group nested in one holds declarations
-    // too, and is ParseStyleRuleBlock's. <paramref name="parentSelector"/> is <see langword="null"/>
-    // and selectors are absolute, except for @keyframes in a style rule, where it is that rule's.
-    private List<CssRule> ParseRules(string text, int sourceOffset, string? parentSelector = null, bool isTopLevel = false)
+    // rule, or @keyframes. The body of a style rule, of a group nested in one and of an @scope holds
+    // declarations too, and is ParseStyleRuleBlock's.
+    private List<CssRule> ParseRules(string text, int sourceOffset, Nesting nesting, bool isTopLevel = false)
     {
         var rules = new List<CssRule>();
         var position = 0;
@@ -58,10 +69,18 @@ public sealed class CssParser
             if (position >= text.Length)
                 break;
 
+            // Between the rules of a sheet, but not of a block, HTML's comment marks are passed over
+            // (CSS Syntax 3, "consume a stylesheet's contents").
+            if (isTopLevel && TrySkipCommentMark(text, ref position))
+                continue;
+
             var ruleStart = position;
             if (text[position] == '@')
             {
-                var atRule = ParseAtRule(text, ref position, sourceOffset, parentSelector);
+                var atRule = ParseAtRule(text, ref position, sourceOffset, nesting);
+                if (atRule is null)
+                    continue;
+
                 if (atRule.Name.Equals("import", StringComparison.OrdinalIgnoreCase))
                 {
                     if (!allowImports || atRule.HasBlock)
@@ -85,8 +104,6 @@ public sealed class CssParser
                 rules.Add(atRule);
                 continue;
             }
-
-            allowImports = false;
 
             var (Index, Character) = FindTopLevelDelimiter(text, position, '{', ';');
             if (Index < 0)
@@ -133,12 +150,10 @@ public sealed class CssParser
                 continue;
             }
 
-            var selectorText = CssSyntax.TrimPreservingEscapes(CssSyntax.RemoveComments(text[position..Index]));
-            // Rules keep their absolute selector (parentSelector == null). Only @keyframes nested in a
-            // style rule, where it is not valid, has its selectors desugared relative to the parent.
-            var effectiveSelector = parentSelector is null
-                ? selectorText
-                : DesugarNestedSelector(selectorText, parentSelector);
+            var prelude = text[position..Index];
+            var selectorText = CssSyntax.TrimPreservingEscapes(CssSyntax.RemoveComments(prelude));
+            var effectiveSelector = ResolveSelector(selectorText, nesting);
+            var selectors = CssSelectorParser.Parse(effectiveSelector);
 
             var close = FindClosingBrace(text, Index);
             var ruleEnd = close + 1;
@@ -153,11 +168,38 @@ public sealed class CssParser
                 close = ruleEnd = text.Length;
             }
 
+            // Without a selector the rule is invalid, and all that is in it goes with it. The selectors in there
+            // would be relative to nothing, and `{ a { … } }` would be for every a.
+            if (selectors.Selectors.Count == 0)
+            {
+                AddDiagnostic(
+                    "CSS1001",
+                    "Rule without a selector was ignored.",
+                    CssDiagnosticSeverity.Error,
+                    sourceOffset + ruleStart,
+                    ruleEnd - ruleStart);
+                position = ruleEnd;
+                continue;
+            }
+
+            // The whole list of selectors is invalid. The matcher does not know that: it skips what it does not
+            // model, and `a), b` would be for every a and every b. In the list of an :is() or a :where() only the
+            // selector with the stray closer is invalid, which is not told apart here.
+            if (CssSyntax.HasStrayCloser(prelude))
+            {
+                ReportStrayCloser(sourceOffset + ruleStart, ruleEnd - ruleStart);
+                position = ruleEnd;
+                continue;
+            }
+
+            // Only a rule that is not dropped ends the @import rules (CSS Cascade 5 §"at-import").
+            allowImports = false;
+
             var blockStart = Index + 1;
             var (declarations, nestedRules) = ParseStyleRuleBlock(
-                text[blockStart..close], sourceOffset + blockStart, effectiveSelector);
+                text[blockStart..close], sourceOffset + blockStart, nesting.InRule(effectiveSelector));
             rules.Add(new CssStyleRule(
-                CssSelectorParser.Parse(effectiveSelector),
+                selectors,
                 declarations,
                 new CssSourceRange(sourceOffset + ruleStart, ruleEnd - ruleStart)));
             // CSS Nesting §: nested rules desugar to independent flattened rules placed
@@ -170,7 +212,8 @@ public sealed class CssParser
         return rules;
     }
 
-    private CssAtRule ParseAtRule(string text, ref int position, int sourceOffset, string? parentSelector = null)
+    // Parses an at-rule, or skips one that is invalid as a whole and returns null.
+    private CssAtRule? ParseAtRule(string text, ref int position, int sourceOffset, Nesting nesting)
     {
         var start = position++;
         var nameStart = position;
@@ -180,9 +223,22 @@ public sealed class CssParser
         }
         var name = text[nameStart..position].ToLowerInvariant();
         var delimiter = FindTopLevelDelimiter(text, position, '{', ';');
+        var preludeEnd = delimiter.Index < 0 ? text.Length : delimiter.Index;
+
+        // A stray closer is valid in no prelude. It makes a rule invalid, but in a list of media queries only the
+        // query it is in, and the others still count.
+        if (name is not ("media" or "import" or "custom-media") && CssSyntax.HasStrayCloser(text[position..preludeEnd]))
+        {
+            var ruleClose = delimiter.Character == '{' ? FindClosingBrace(text, preludeEnd) : preludeEnd;
+            position = ruleClose < 0 ? text.Length : Math.Min(ruleClose + 1, text.Length);
+            ReportStrayCloser(sourceOffset + start, position - start);
+            return null;
+        }
+
         if (delimiter.Index < 0)
         {
-            var prelude = CssSyntax.RemoveComments(CssSyntax.CloseOpenConstructs(text[position..])).Trim();
+            var prelude = CssSyntax.TrimPreservingEscapes(
+                CssSyntax.RemoveComments(CssSyntax.CloseOpenConstructs(text[position..])));
             AddDiagnostic(
                 "CSS1003",
                 $"Unterminated @{name} rule.",
@@ -199,7 +255,7 @@ public sealed class CssParser
                 new CssSourceRange(sourceOffset + start, text.Length - start));
         }
 
-        var preludeText = CssSyntax.RemoveComments(text[position..delimiter.Index]).Trim();
+        var preludeText = CssSyntax.TrimPreservingEscapes(CssSyntax.RemoveComments(text[position..delimiter.Index]));
         if (delimiter.Character == ';')
         {
             position = delimiter.Index + 1;
@@ -225,6 +281,21 @@ public sealed class CssParser
             close = ruleEnd = text.Length;
         }
 
+        // An @layer block takes the name of one layer or none (CSS Cascade 5). With any other prelude it is
+        // invalid, and so is all that is in it: style rules, layers, an @property or an @font-face.
+        if (name is "layer" &&
+            !CssLayerNameMetadata.IsAnonymous(preludeText) && !CssLayerNameMetadata.IsValidLayerName(preludeText))
+        {
+            AddDiagnostic(
+                "CSS1006",
+                "@layer block with an invalid name was ignored.",
+                CssDiagnosticSeverity.Warning,
+                sourceOffset + start,
+                ruleEnd - start);
+            position = ruleEnd;
+            return null;
+        }
+
         var blockStart = delimiter.Index + 1;
         var blockText = text[blockStart..close];
         CssDeclarationBlock? declarations = null;
@@ -233,14 +304,24 @@ public sealed class CssParser
         if (name is "font-face" or "page" or "property" or "counter-style" or "font-palette-values")
             declarations = ParseDeclarationBlock(blockText, sourceOffset + blockStart);
         else if (name is "keyframes" or "-webkit-keyframes")
-            nestedRules = ParseRules(blockText, sourceOffset + blockStart, parentSelector);
+            // An @scope around it changes nothing (CSS Cascade 6 §"scope-scope"). In a style rule it is not
+            // valid, and with selectors that are relative to one it has no keyframes.
+            nestedRules = ParseRules(blockText, sourceOffset + blockStart,
+                nesting.InStyleRule ? nesting.InRule(nesting.Parent ?? ScopingRoot) : default);
+        else if (name is "scope")
+        {
+            // CSS Cascade 6 §"scoped-declarations": the body of an @scope holds what that of a style rule
+            // does, whether or not it is nested in one.
+            preludeText = ResolveScopePrelude(text[position..delimiter.Index], nesting) ?? preludeText;
+            nestedRules = ParseStyleRuleBlock(
+                blockText, sourceOffset + blockStart, nesting.InScopeBody(), isGroup: true).NestedRules;
+        }
         else if (IsGroup(name))
             // CSS Nesting §"conditionals": a conditional group nested in a style rule holds what a style
             // rule does, declarations included, and carries the parent selector down for all of it.
-            nestedRules = parentSelector is null
-                ? ParseRules(blockText, sourceOffset + blockStart)
-                : ParseStyleRuleBlock(blockText, sourceOffset + blockStart,
-                    name is "scope" ? ScopingRoot : parentSelector, isGroup: true).NestedRules;
+            nestedRules = nesting.InStyleRule
+                ? ParseStyleRuleBlock(blockText, sourceOffset + blockStart, nesting, isGroup: true).NestedRules
+                : ParseRules(blockText, sourceOffset + blockStart, nesting);
 
         position = ruleEnd;
         return new CssAtRule(
@@ -275,8 +356,9 @@ public sealed class CssParser
         if (trimmed.Length == 0)
             return;
 
+        // A stray closer is valid in no value, and the declaration it is in is dropped.
         var colon = FindTopLevelColon(trimmed);
-        if (colon <= 0)
+        if (colon <= 0 || CssSyntax.HasStrayCloser(raw))
         {
             AddDiagnostic(
                 "CSS2001",
@@ -294,13 +376,14 @@ public sealed class CssParser
         if (hyphensEnd > 2)
             name = "--" + name[hyphensEnd..];
         // The end of the source closes what is open there, and an `!important` in that is no priority.
-        // A custom property keeps its text as it is written, as in Chromium. What it leaves open is
-        // closed where a var() puts it.
+        // A custom property keeps its text as it is written, as in Chromium, and so does the initial value
+        // that an @property gives it. What it leaves open is closed where a var() puts it.
+        var keepsText = isCustom || name.Equals("initial-value", StringComparison.OrdinalIgnoreCase);
         var closed = segmentOffset + raw.Length == _sourceEnd
             ? CssSyntax.RemoveComments(CssSyntax.CloseOpenConstructs(raw))
             : text;
         var isOpen = closed != text;
-        var valueText = (isOpen && !isCustom ? closed.TrimStart() : trimmed)[(colon + 1)..].Trim();
+        var valueText = (isOpen && !keepsText ? closed.TrimStart() : trimmed)[(colon + 1)..].Trim();
         var important = !isOpen && TryRemoveImportant(ref valueText, isCustom);
         // CSS2.1 §4.1.9: `!` may only introduce `important` in a declaration. Anything else
         // (`border: 5em solid red ! error`, one of Acid2's parser tests) makes the whole
@@ -346,15 +429,16 @@ public sealed class CssParser
     // style rules and nested conditional groups (@media/@supports/...), and so may the body of
     // such a group (<paramref name="isGroup"/>). Walks the block at top level, returning the
     // parent's own declarations plus the flattened, selector-desugared nested rules (in source
-    // order). <paramref name="parentSelector"/> is the enclosing rule's already-absolute
-    // selector, used to desugar each nested selector.
+    // order). <paramref name="nesting"/> has the enclosing rule's selector, used to desugar each
+    // nested selector.
     //
     // The parent's own declarations are those before its first nested style rule or group, and a group has
     // none. Each later run of them, and each in a group, becomes a "nested declarations rule"
     // (§"nested-declarations") in its place among the nested rules. That takes the parent selector as it
     // is: `&` would lose a pseudo-element, and give each selector of a list the weight of the heaviest.
+    // An @scope is such a group as well, with its scoping root for a parent.
     private (CssDeclarationBlock Declarations, List<CssRule> NestedRules) ParseStyleRuleBlock(
-        string text, int sourceOffset, string parentSelector, bool isGroup = false)
+        string text, int sourceOffset, Nesting nesting, bool isGroup = false)
     {
         var declarations = new List<CssDeclaration>();
         var nestedRules = new List<CssRule>();
@@ -375,7 +459,7 @@ public sealed class CssParser
                 return;
 
             nestedRules.Add(new CssStyleRule(
-                CssSelectorParser.Parse(parentSelector),
+                CssSelectorParser.Parse(nesting.Parent ?? ScopingRoot),
                 new CssDeclarationBlock(run),
                 new CssSourceRange(sourceOffset + runStart, text.AsSpan(runStart, runEnd - runStart).TrimEnd().Length)));
             run.Clear();
@@ -391,7 +475,10 @@ public sealed class CssParser
             // the parent selector so its inner rules desugar, and flatten it out as a sibling.
             if (text[position] == '@')
             {
-                var atRule = ParseAtRule(text, ref position, sourceOffset, parentSelector);
+                var atRule = ParseAtRule(text, ref position, sourceOffset, nesting);
+                if (atRule is null)
+                    continue;
+
                 if (atRule.Name.Equals("import", StringComparison.OrdinalIgnoreCase))
                 {
                     AddDiagnostic(
@@ -402,9 +489,9 @@ public sealed class CssParser
                         atRule.Range.Length);
                     continue;
                 }
-                // Any other at-rule, such as `@layer a;` or @font-face, is not valid here. A browser drops
-                // it, and the declarations around it stay together.
-                if (atRule.HasBlock && IsGroup(atRule.Name))
+                // Any other at-rule, such as `@layer a;` or @font-face, is not valid in a style rule. A browser
+                // drops it, and the declarations around it stay together.
+                if (!nesting.InStyleRule || (atRule.HasBlock && IsGroup(atRule.Name)))
                     EndRun();
                 nestedRules.Add(atRule);
                 continue;
@@ -432,7 +519,8 @@ public sealed class CssParser
 
             // A `{` first: this segment is a nested style rule. Its prelude is the nested
             // selector list; desugar it against the parent and recurse into its block.
-            var prelude = CssSyntax.TrimPreservingEscapes(CssSyntax.RemoveComments(text[position..delimiterIndex]));
+            var rawPrelude = text[position..delimiterIndex];
+            var prelude = CssSyntax.TrimPreservingEscapes(CssSyntax.RemoveComments(rawPrelude));
             var ruleStart = position;
             var close = FindClosingBrace(text, delimiterIndex);
             var ruleEnd = close + 1;
@@ -447,27 +535,30 @@ public sealed class CssParser
                 close = ruleEnd = text.Length;
             }
 
-            if (prelude.Length == 0)
+            var nestedSelector = ResolveSelector(prelude, nesting);
+            var selectors = CssSelectorParser.Parse(nestedSelector);
+            if (selectors.Selectors.Count == 0)
             {
-                // Empty prelude (e.g. a stray `{ ... }`): skip the block rather than emit an
-                // all-matching rule.
+                // No selector in the prelude (e.g. a stray `{ ... }`, or a lone comma): skip the block
+                // rather than emit an all-matching rule.
                 position = ruleEnd;
                 continue;
             }
 
-            // The rules of an @scope are relative to its scoping root as they stand, just as at the top
-            // level, and only `&` has to be spelled out. The reference tells it from a style rule that
-            // has the same selector.
-            var nestedSelector = ReferenceEquals(parentSelector, ScopingRoot)
-                ? SubstituteNestingSelector(prelude, ScopingRoot, needsWrapping: false)
-                : DesugarNestedSelector(prelude, parentSelector);
+            if (CssSyntax.HasStrayCloser(rawPrelude))
+            {
+                ReportStrayCloser(sourceOffset + ruleStart, ruleEnd - ruleStart);
+                position = ruleEnd;
+                continue;
+            }
+
             var blockStart = delimiterIndex + 1;
             var (childDeclarations, childNested) = ParseStyleRuleBlock(
-                text[blockStart..close], sourceOffset + blockStart, nestedSelector);
+                text[blockStart..close], sourceOffset + blockStart, nesting.InRule(nestedSelector));
 
             EndRun();
             nestedRules.Add(new CssStyleRule(
-                CssSelectorParser.Parse(nestedSelector),
+                selectors,
                 childDeclarations,
                 new CssSourceRange(sourceOffset + ruleStart, ruleEnd - ruleStart)));
             nestedRules.AddRange(childNested);
@@ -482,6 +573,31 @@ public sealed class CssParser
     private static bool IsGroup(string name) =>
         name is "media" or "supports" or "layer" or "container" or "scope" or "starting-style";
 
+    // The selector list of a rule in <paramref name="nesting"/>, or the <scope-start> of an @scope there,
+    // without the style rule that it is relative to.
+    private static string ResolveSelector(string selectorList, Nesting nesting) =>
+        nesting.Parent is { } parent ? DesugarNestedSelector(selectorList, parent, nesting.InScope)
+        : nesting.InScope ? SubstituteScopingRoot(selectorList)
+        : selectorList;
+
+    // The prelude of an @scope in <paramref name="nesting"/> without the style rule around it (CSS Nesting 1
+    // §"nesting-at-scope"), or null for one that does not fit the grammar, which the cascade does not apply.
+    // The <scope-start> is relative to that style rule, as the selector of a rule in its place would be. The
+    // <scope-end> is relative to the scoping root, as the rules in the @scope are.
+    private static string? ResolveScopePrelude(string prelude, Nesting nesting)
+    {
+        if (!CssomRuleMetadata.TryParseScopePrelude(prelude, out var scope))
+            return null;
+
+        // Outside of style rules `&` is for the scoping root there is, if only that of the document.
+        var start = scope.Start is null ? null : $"({SubstituteScopingRoot(ResolveSelector(scope.Start, nesting))})";
+        var end = scope.End is null ? null : $"to ({SubstituteScopingRoot(scope.End)})";
+        return start is not null && end is not null ? $"{start} {end}" : start ?? end ?? string.Empty;
+    }
+
+    private static string SubstituteScopingRoot(string selectorList) =>
+        SubstituteNestingSelector(selectorList, ScopingRoot, needsWrapping: false);
+
     // CSS Nesting Level 1 §"nest-desugaring": rewrites a nested selector list so it is absolute
     // with respect to <paramref name="parentSelector"/>. Each nested complex selector that
     // contains the nesting selector `&` has it replaced by the parent. One that does not, or that
@@ -491,10 +607,15 @@ public sealed class CssParser
     // unit and keeps its combined specificity. So is a parent that names a pseudo-element, which `&`
     // cannot stand for (§"nest-selector"): `:is(.btn::before)` matches nothing, while `.dark .btn::before`
     // would style the box from a `.dark &` nested in the rule for it.
-    private static string DesugarNestedSelector(string nestedSelectorList, string parentSelector)
+    //
+    // <paramref name="inScope"/>: the parent is a rule in an @scope, so that it may be relative to the
+    // scoping root without saying so. At the start of a selector it still is. That has to be spelled out
+    // anywhere else, in a list, and beside a :scope, which makes the whole selector an absolute one.
+    private static string DesugarNestedSelector(string nestedSelectorList, string parentSelector, bool inScope)
     {
         var parent = CssSyntax.TrimPreservingEscapes(parentSelector);
-        var needsWrapping = CountTopLevel(parent, ',') > 0 || CssSelectorParser.NamesPseudoElement(parent);
+        var parentIsList = CountTopLevel(parent, ',') > 0;
+        var needsWrapping = parentIsList || CssSelectorParser.NamesPseudoElement(parent);
 
         var builder = new System.Text.StringBuilder();
         var first = true;
@@ -508,11 +629,20 @@ public sealed class CssParser
             first = false;
             if (nested[0] is '>' or '+' or '~' || !ContainsNestingSelector(nested))
                 nested = "& " + nested;
-            builder.Append(SubstituteNestingSelector(nested, parent, needsWrapping));
+            var needsScopingRoot = inScope &&
+                (parentIsList || ContainsNestingSelector(nested[1..]) || CssSelectorParser.NamesScope(nested));
+            builder.Append(SubstituteNestingSelector(
+                nested, needsScopingRoot ? SpellOutScopingRoot(parent) : parent, needsWrapping));
         }
 
         return builder.ToString();
     }
+
+    // The selectors of a rule in an @scope, each with the scoping root that it is relative to. That adds no
+    // weight.
+    private static string SpellOutScopingRoot(string selectorList) =>
+        string.Join(", ", CssSyntax.SplitTopLevel(selectorList, ',').Select(static selector =>
+            CssSelectorParser.IsRelativeToScope(selector) ? $"{ScopingRoot} {selector.TrimStart()}" : selector.TrimStart()));
 
     // Whether the selector contains a top-level `&` nesting selector (ignoring any that appear
     // inside a quoted string, e.g. an attribute value, and any that is escaped and so part of a
@@ -624,10 +754,13 @@ public sealed class CssParser
         return count - 1;
     }
 
+    // Finds the first of the delimiters outside ( ), [ ], strings, escapes and comments. A { } counts only in one
+    // of the former. As in FindClosingBrace below, the innermost open bracket ends at its own closer, and any
+    // other closer is a stray token: the ) of `width: 1px); color: red` closes nothing, and the ; after it ends
+    // the declaration all the same.
     private static (int Index, char Character) FindTopLevelDelimiter(string text, int start, params char[] delimiters)
     {
-        var parentheses = 0;
-        var brackets = 0;
+        Stack<char>? closers = null;
         char quote = '\0';
         for (var index = start; index < text.Length; index++)
         {
@@ -663,13 +796,16 @@ public sealed class CssParser
                 continue;
             }
 
-            // The `/*` of `url(http://x.test/a/*b.png)` opens no comment. Taken for one, it hid the end of
-            // the declaration, and with it the rest of the sheet.
-            if (character == '(') { parentheses++; index = CssSyntax.SkipUrlWithCommentMark(text, index); }
-            else if (character == ')') parentheses--;
-            else if (character == '[') brackets++;
-            else if (character == ']') brackets--;
-            else if (parentheses == 0 && brackets == 0 && delimiters.Contains(character))
+            // The `/*` of `url(http://x.test/a/*b.png)` opens no comment, nor the `[` of `url(a[b.png)` a
+            // block. Taken for one, either hid the end of the declaration, and with it the rest of the sheet.
+            if (character == '(') { (closers ??= new()).Push(')'); index = CssSyntax.SkipUrlAddress(text, index); }
+            else if (character == '[') (closers ??= new()).Push(']');
+            else if (closers is { Count: > 0 })
+            {
+                if (character == '{') closers.Push('}');
+                else if (character == closers.Peek()) closers.Pop();
+            }
+            else if (delimiters.Contains(character))
                 return (index, character);
         }
         return (-1, '\0');
@@ -739,7 +875,7 @@ public sealed class CssParser
                 continue;
             }
             if (character == '(')
-                index = CssSyntax.SkipUrlWithCommentMark(text, index);
+                index = CssSyntax.SkipUrlAddress(text, index);
 
             switch (character)
             {
@@ -873,6 +1009,20 @@ public sealed class CssParser
             break;
         }
     }
+
+    // Skips a `<!--` or a `-->`. Old pages have them around the content of a <style>, to hide it from browsers
+    // that did not know the element.
+    private static bool TrySkipCommentMark(string text, ref int position)
+    {
+        var rest = text.AsSpan(position);
+        var length = rest.StartsWith("<!--") ? 4 : rest.StartsWith("-->") ? 3 : 0;
+        position += length;
+        return length > 0;
+    }
+
+    // For a rule that is dropped because a closer in its prelude closes nothing.
+    private void ReportStrayCloser(int start, int length) =>
+        AddDiagnostic("CSS1001", "Rule with an unmatched bracket in its prelude was ignored.", CssDiagnosticSeverity.Error, start, length);
 
     private void AddDiagnostic(string code, string message, CssDiagnosticSeverity severity, int start, int length) =>
         _diagnostics.Add(new CssDiagnostic(code, message, severity, new CssSourceRange(start, Math.Max(0, length))));

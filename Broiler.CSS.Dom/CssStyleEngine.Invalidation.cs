@@ -158,6 +158,8 @@ public sealed partial class CssStyleEngine
         return IsKeyword(name, "style") ||
             IsReadForFormControlSize(element, name) ||
             _attributesReadByAttr.ContainsKey(name) ||
+            // What an element inherits from is up to the slot it is in.
+            (_followsFlatTree && (IsKeyword(name, "slot") || IsKeyword(name, "name"))) ||
             rules.AffectsStyle(name, record.OldValue, record.NewValue);
     }
 
@@ -240,16 +242,15 @@ public sealed partial class CssStyleEngine
 
     private void InvalidateAll()
     {
-        // The generation bump and _registrations reset are under _sync (reentrant: callers such as
-        // AddStyleSheet already hold it). Bump first, inside the lock, and clear the memos inside
-        // it too: the caches are concurrent now and would not need the lock for their own sake,
-        // but the generation-guarded stores in GetCascadedStyle / GetCascadedDeclarationMap
-        // compare and publish under this same lock, and a clear that slipped between their
-        // compare and their store would leave a stale entry behind for good.
+        // The generation bump is under _sync (reentrant: callers such as AddStyleSheet already hold
+        // it). Bump first, inside the lock, and clear the memos inside it too: the caches are
+        // concurrent now and would not need the lock for their own sake, but the generation-guarded
+        // stores in GetCascadedStyle / GetCascadedDeclarationMap compare and publish under this same
+        // lock, and a clear that slipped between their compare and their store would leave a stale
+        // entry behind for good.
         lock (_sync)
         {
             _cacheGeneration++;
-            _registrations = null;
             if (!_hasMemoizedResults)
                 return;
 

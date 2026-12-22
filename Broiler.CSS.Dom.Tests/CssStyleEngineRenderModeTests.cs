@@ -114,6 +114,28 @@ public sealed class CssStyleEngineRenderModeTests
         }
     }
 
+    /// <summary>
+    /// An <c>@property</c> in an <c>@media</c> group is registered only where the group applies, so what is
+    /// registered has to be known per mode as well.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void A_Property_Registered_For_One_Surface_Is_Not_On_The_Other(bool printFirst)
+    {
+        var (engine, div) = Build(
+            "@media print { @property --c { syntax: \"*\"; inherits: false; initial-value: red } } div { color: var(--c, blue) }");
+
+        string? Color(bool print)
+        {
+            using var pin = print ? CssPagedMedia.Pin(480, 288) : null;
+            return engine.GetCascadedStyle(div).GetValueOrDefault("color");
+        }
+
+        foreach (var print in new[] { printFirst, !printFirst })
+            Assert.Equal(print ? "red" : "blue", Color(print));
+    }
+
     [Fact]
     public async Task Threads_Styling_For_Print_And_Screen_At_Once_Each_See_Their_Own_Surface()
     {
