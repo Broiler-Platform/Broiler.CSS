@@ -64,7 +64,7 @@ public sealed partial class CssStyleEngine
             // only if nothing is below its declaration (CascadeSlot.RollBack), and is `unset` then.
             var replacement = !IsKeyword(value, "initial") && IsInheritedCssProperty(key) &&
                 parentProps.Value is { } parent && parent.TryGetValue(key, out var inherited)
-                ? InheritedValue(key, inherited, parent, forRenderer)
+                ? InheritedValue(key, inherited, forRenderer)
                 : InitialValueOf(key, computed);
 
             if (string.IsNullOrWhiteSpace(replacement))

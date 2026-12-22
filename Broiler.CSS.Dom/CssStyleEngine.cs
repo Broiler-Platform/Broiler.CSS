@@ -750,7 +750,7 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
             // type of a list. The renderer knows that, and inherits these properties by itself.
             if (parentProps.Value is { } parent && parent.TryGetValue(key, out var inherited) && !string.IsNullOrWhiteSpace(inherited) &&
                 !(forRenderer && RareInitialValues.GetValueOrDefault(key) == inherited))
-                computed[key] = InheritedValue(key, inherited, parent, forRenderer);
+                computed[key] = InheritedValue(key, inherited, forRenderer);
             else
                 computed.Remove(key);
         }
@@ -758,16 +758,16 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
 
     /// <summary>
     /// What an element gets for a <paramref name="property"/> that it inherits by a keyword: <paramref name="value"/>, which
-    /// is the one in the computed style of the <paramref name="parent"/>.
+    /// is the one in the computed style of its parent.
     /// </summary>
     /// <remarks>
     /// A font size that the engine cannot compute, such as <c>calc(1em + 4px)</c>, or <c>2em</c> inside of that, is in the
     /// style as it is written, and would come to 4px more for this element, or to twice as much. Only the renderer can know
-    /// it, so it gets the keyword, and takes the size of the parent's box.
+    /// it, so it gets the keyword, and takes the size of the parent's box. The others are keywords or in px.
     /// </remarks>
-    private static string InheritedValue(
-        string property, string value, IReadOnlyDictionary<string, string> parent, bool forRenderer) =>
-        forRenderer && property == "font-size" && !TryGetComputedFontSizePx(parent, out _) ? "inherit" : value;
+    private static string InheritedValue(string property, string value, bool forRenderer) =>
+        forRenderer && property == "font-size" && !AbsoluteSizeKeywordPx.ContainsKey(value.Trim()) &&
+        !(CssValueParser.TryParseNumeric(value, out var size) && size.Unit == CssUnit.Px) ? "inherit" : value;
 
     // ---- Computed font size ------------------------------------------------
     //
