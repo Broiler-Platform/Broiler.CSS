@@ -13,6 +13,11 @@ public sealed class CssStyleEngineShorthandTests
     [InlineData("inset: 1px 2px 3px 4px", "top: 1px; right: 2px; bottom: 3px; left: 4px")]
     [InlineData("inset: calc(1px + 2px) auto", "top: calc(1px + 2px); right: auto; bottom: calc(1px + 2px); left: auto")]
     [InlineData("margin: 1px 2px 3px", "margin-top: 1px; margin-right: 2px; margin-bottom: 3px; margin-left: 2px")]
+    // One or two values stand for the two axes, the horizontal one first.
+    [InlineData("overflow: hidden", "overflow-x: hidden; overflow-y: hidden")]
+    [InlineData("overflow: hidden \t scroll", "overflow-x: hidden; overflow-y: scroll")]
+    [InlineData("overscroll-behavior: contain", "overscroll-behavior-x: contain; overscroll-behavior-y: contain")]
+    [InlineData("overscroll-behavior: contain none", "overscroll-behavior-x: contain; overscroll-behavior-y: none")]
     // One or two values stand for the two ends of an axis. Which sides of an element these are is not in the map.
     [InlineData("margin-block: 1px", "margin-block-start: 1px; margin-block-end: 1px")]
     [InlineData("margin-block: 1px 2px", "margin-block-start: 1px; margin-block-end: 2px")]
@@ -87,6 +92,7 @@ public sealed class CssStyleEngineShorthandTests
     [InlineData("margin-block: ", "")]
     [InlineData("list-style: ", "")]
     [InlineData("container: ", "")]
+    [InlineData("overflow: ", "")]
     [InlineData("container: / size", "")]
     [InlineData("container: main /", "")]
     public void Shorthand_Fills_In_Its_Longhands(string declarations, string added) =>
@@ -201,6 +207,7 @@ public sealed class CssStyleEngineShorthandTests
     [InlineData("border-block-start: Unset",
         "border-block-start-width: unset; border-block-start-style: unset; border-block-start-color: unset")]
     [InlineData("outline: REVERT-LAYER", "outline-width: revert-layer; outline-style: revert-layer; outline-color: revert-layer")]
+    [InlineData("overflow: unset", "overflow-x: unset; overflow-y: unset")]
     [InlineData("container: Inherit", "container-name: inherit; container-type: inherit")]
     [InlineData("list-style: Inherit", "list-style-type: inherit; list-style-position: inherit; list-style-image: inherit")]
     [InlineData("background: inherit; background-clip: content-box",
@@ -222,6 +229,7 @@ public sealed class CssStyleEngineShorthandTests
     [InlineData("border-block-end: 1px solid red; border-block-width: 3px",
         "border-block-start-width: 3px; border-block-end-width: 3px; border-block-end-style: solid; border-block-end-color: red")]
     [InlineData("outline: 1px solid; outline-width: 9px", "outline-style: solid")]
+    [InlineData("overflow-y: scroll; overflow: hidden", "overflow-x: hidden")]
     [InlineData("container: main; container-type: size", "container-name: main")]
     [InlineData("list-style: square inside; list-style-type: none", "list-style-position: inside; list-style-image: none")]
     [InlineData("container: main / size; container-name: side", "container-type: size")]

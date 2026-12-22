@@ -474,6 +474,10 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
     /// its flow-relative name alone keeps that, by which the renderer knows the axis.
     /// </para>
     /// <para>
+    /// Next to the radius of a corner, a <c>border-radius</c> says what has won for each of them, and not what is
+    /// declared. So it does not matter which of the two comes first.
+    /// </para>
+    /// <para>
     /// A line height in em is in px here, and so are the other lengths that are inherited, as the renderer lets an
     /// element inherit what is written, and that would be of its own font size.
     /// </para>
@@ -1056,7 +1060,7 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
             return new CssComputedStyle(computed)
             {
                 Flow = DeclaredFlow(element, pseudoElement, cascade, parent?.Flow ?? CssFlow.Initial),
-                InitialValues = RareInitialValues,
+                InitialValues = InitialValuesOnDemand,
                 RareNames = rareNames,
             };
         }
@@ -1862,7 +1866,7 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
         // ordinary cascade comparison resolve shorthand-vs-longhand precedence.
         // `border-radius` does so only where a corner is declared: see FileRadius.
         var others = IsKeyword(property, "border-radius") ? [] : ShorthandLonghands(property, value);
-        if (OtherNameOf(property) is { } otherName)
+        if (OtherNameOf(property) is { } otherName && IsAcceptableDeclarationValue(otherName, value))
             others = [.. others, new Longhand(otherName, value, null)];
 
         return new CheckedDeclaration(declaration, IsValid: true, others);
@@ -1971,8 +1975,7 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
     // What a declaration expands to depends on the declaration alone. The rule index keeps it for the rules of
     // the sheets (CssCascadeRuleIndex.DeclarationsAt). This is for inline styles, and for shorthands whose var()
     // is substituted, which many elements have alike. Bounded like the matcher's selector splits.
-    private static readonly ConcurrentDictionary<(string Property, string Value), Longhand[]> LonghandCache = new();
-    private const int LonghandCacheLimit = 8192;
+    private static readonly BoundedCache<(string Property, string Value), Longhand[]> LonghandCache = new(limit: 8192);
 
     /// <summary>What a declaration of a shorthand gives one of its longhands.</summary>
     /// <param name="Value">Its part of the shorthand's text. While it is pending, that can be empty.</param>
@@ -2011,9 +2014,7 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
             longhands = [];
         }
 
-        if (LonghandCache.Count >= LonghandCacheLimit)
-            LonghandCache.Clear();
-        LonghandCache.TryAdd((property, value), longhands);
+        LonghandCache.Add((property, value), longhands);
         return longhands;
     }
 

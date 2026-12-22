@@ -199,15 +199,19 @@ public sealed partial class CssStyleEngine
                 return v is "visible" or "hidden" or "collapse";
 
             case "overflow":
+                // CSS Overflow Level 3: one or two keywords.
+                return AreParts(SplitCssValues(v), 2, IsOverflowKeyword);
+
             case "overflow-x":
             case "overflow-y":
-                // CSS Overflow Level 3: one or two keywords.
-                foreach (var part in v.Split(' ', StringSplitOptions.RemoveEmptyEntries))
-                {
-                    if (part is not ("visible" or "hidden" or "scroll" or "auto" or "clip"))
-                        return false;
-                }
-                return true;
+                return IsOverflowKeyword(v);
+
+            case "overscroll-behavior":
+                return AreParts(SplitCssValues(v), 2, IsOverscrollBehaviorKeyword);
+
+            case "overscroll-behavior-x":
+            case "overscroll-behavior-y":
+                return IsOverscrollBehaviorKeyword(v);
 
             case "text-align":
                 // CSS Text 4 §text-align: start | end | left | right | center |
@@ -469,12 +473,10 @@ public sealed partial class CssStyleEngine
         if (isIntrinsic)
             return part == "none" || (part is not ("thin" or "medium" or "thick") && IsLineWidth(part));
 
-        // A size, or a limit of one, is checked in full by its physical name.
-        if (property.EndsWith("-size", StringComparison.Ordinal))
-            return true;
-
-        // The start and the end of an axis take what the shorthand for the two takes once.
-        return FitsShorthand(property.Replace("-start", "").Replace("-end", ""), part);
+        // The start and the end of an axis take what the shorthand for the two takes once. The others, such as a size
+        // or an overflow, have no such shorthand. They are checked in full by their physical names.
+        var shorthand = property.Replace("-start", "").Replace("-end", "");
+        return CssFlow.LonghandsOf(shorthand) is null || FitsShorthand(shorthand, part);
     }
 
     /// <summary>
@@ -648,16 +650,23 @@ public sealed partial class CssStyleEngine
         return caseSeen || fullWidth || fullSizeKana;
     }
 
-    private static bool IsBorderStyleList(string value, int maximum)
-    {
-        var parts = SplitCssValues(value);
-        return parts.Length > 0 && parts.Length <= maximum && parts.All(IsBorderStyleKeyword);
-    }
+    private static bool IsBorderStyleList(string value, int maximum) =>
+        AreParts(SplitCssValues(value), maximum, IsBorderStyleKeyword);
+
+    /// <summary>Whether there are one to <paramref name="maximum"/> <paramref name="parts"/>, all of them valid.</summary>
+    private static bool AreParts(string[] parts, int maximum, Predicate<string> isValid) =>
+        parts.Length > 0 && parts.Length <= maximum && Array.TrueForAll(parts, isValid);
 
     private static bool IsBorderStyleKeyword(string value) =>
         value is "none" or "hidden" or "dotted" or "dashed"
             or "solid" or "double" or "groove" or "ridge"
             or "inset" or "outset";
+
+    private static bool IsOverflowKeyword(string value) =>
+        value is "visible" or "hidden" or "scroll" or "auto" or "clip";
+
+    private static bool IsOverscrollBehaviorKeyword(string value) =>
+        value is "auto" or "contain" or "none" or "chain";
 
     // ---- Lengths -----------------------------------------------------------
 

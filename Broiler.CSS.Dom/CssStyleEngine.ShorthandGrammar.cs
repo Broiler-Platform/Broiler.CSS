@@ -137,7 +137,7 @@ public sealed partial class CssStyleEngine
             "outline" => IsLine(parts, isOutline: true),
             "font" => IsFont(NormalizeFontSlashTokens(parts)),
             "background" => IsBackground(value),
-            _ => true, // border-style, also that of an axis, list-style and container have been checked in full
+            _ => true, // the others, such as border-style, border-radius, list-style and overflow, have been checked in full
         };
 
         static bool IsMargin(string part) => part == "auto" || IsLengthPart(part);

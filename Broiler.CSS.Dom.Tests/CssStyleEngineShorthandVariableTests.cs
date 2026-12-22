@@ -46,6 +46,8 @@ public sealed class CssStyleEngineShorthandVariableTests
     [InlineData("background: var(--layers)", "background-color: navy; background-image: url(a.png), none; background-repeat: no-repeat, repeat")]
     [InlineData("font: var(--font)", "font-style: italic; font-weight: 700; font-size: 14px; line-height: 1.2; font-family: serif")]
     [InlineData("container: var(--container)", "container-name: main; container-type: inline-size")]
+    [InlineData("overflow: var(--none, hidden scroll)", "overflow-x: hidden; overflow-y: scroll")]
+    [InlineData("overscroll-behavior: contain var(--none, none)", "overscroll-behavior-x: contain; overscroll-behavior-y: none")]
     public void A_Shorthand_Is_Split_Once_Its_Variables_Are_Known(string declarations, string expected) =>
         AssertStyle($"{Variables} div {{ {declarations} }}", expected);
 
@@ -169,6 +171,9 @@ public sealed class CssStyleEngineShorthandVariableTests
     [InlineData("--v: repeat-x no-repeat; background: var(--v)")]
     [InlineData("--v: content-box content-box content-box; background: var(--v)")]
     [InlineData("--v: main / bogus; container: var(--v)")]
+    [InlineData("--v: hidden none; overflow: var(--v)")]
+    [InlineData("--v: hidden scroll; overflow: var(--v) auto")]
+    [InlineData("--v: hidden; overscroll-behavior: var(--v)")]
     [InlineData("--v: square circle; list-style: var(--v)")]
     [InlineData("--v: none; list-style: var(--v) none square")]
     [InlineData("--v: 1px; list-style: var(--v)")]
@@ -184,6 +189,7 @@ public sealed class CssStyleEngineShorthandVariableTests
     private const string Earlier =
         "margin: 9px; padding: 9px; inset: 9px; border: 9px dotted blue; outline: 9px dotted blue; font: 9px Nine; " +
         "background: url(9.png) 9px 9px / 9px round fixed content-box blue; container: nine / size; list-style: url(9.png) inside nine; " +
+        "overflow: auto; overscroll-behavior: contain; " +
         "scroll-margin-block: 9px; scroll-margin-inline: 9px; scroll-padding-block: 9px; scroll-padding-inline: 9px;";
 
     // A unit or a function that the engine does not know may fit, and the other parts are not lost for it.

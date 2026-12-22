@@ -47,7 +47,7 @@ public sealed class CssComputedStyle(IReadOnlyDictionary<string, string> propert
 {
     /// <summary>
     /// The flow of the element, by which the style finds its flow-relative longhands. They are not in the map: there
-    /// are 44 of them, every element of a page gets a style, and hardly any is asked for one. Null for a style that
+    /// are 48 of them, every element of a page gets a style, and hardly any is asked for one. Null for a style that
     /// has only those in its map, such as the sparse projection.
     /// </summary>
     internal CssFlow? Flow { get; init; }
@@ -79,18 +79,20 @@ public sealed class CssComputedStyle(IReadOnlyDictionary<string, string> propert
         if (propertyName is null)
             return string.Empty;
 
-        var value = properties.GetValueOrDefault(propertyName) ??
-            (Flow?.PhysicalNameOf(propertyName) is { } physical ? properties.GetValueOrDefault(physical) : null) ??
-            InitialValues.GetValueOrDefault(propertyName);
+        var value = properties.GetValueOrDefault(propertyName) ?? ValueOf(Flow?.PhysicalNameOf(propertyName) ?? propertyName);
         return value is null ? string.Empty : Resolve(properties, propertyName, value);
     }
 
-    /// <summary>The flow-relative longhands, each with what the map has for the physical one.</summary>
+    /// <summary>What the map has for <paramref name="property"/>, or its initial value.</summary>
+    private string? ValueOf(string property) =>
+        properties.GetValueOrDefault(property) ?? InitialValues.GetValueOrDefault(property);
+
+    /// <summary>The flow-relative longhands, each with the value of the physical one.</summary>
     private IEnumerable<KeyValuePair<string, string>> FlowRelativeProperties(CssFlow flow)
     {
         foreach (var (logical, physical) in flow.Longhands)
         {
-            if (properties.TryGetValue(physical, out var value))
+            if (ValueOf(physical) is { } value)
                 yield return KeyValuePair.Create(logical, value);
         }
     }

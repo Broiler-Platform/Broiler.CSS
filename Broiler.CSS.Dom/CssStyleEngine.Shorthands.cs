@@ -15,8 +15,8 @@ public sealed partial class CssStyleEngine
     /// <summary>
     /// Public entry point to the CSS shorthand-expansion pass. Given a property map, fills in
     /// longhand properties for any shorthands present (font, margin/padding/border families, inset,
-    /// background, outline, list-style, container, and the flow-relative ones of CSS Logical
-    /// Properties, whose longhands are flow-relative as well). Additive and idempotent:
+    /// background, outline, list-style, overflow, overscroll-behavior, container, and the flow-relative ones
+    /// of CSS Logical Properties, whose longhands are flow-relative as well). Additive and idempotent:
     /// it never removes the shorthand key and never overwrites a longhand that is already present.
     /// This is the single canonical implementation — <c>Broiler.HtmlBridge</c> routes its
     /// computed/declared style maps through it instead of a bridge-private copy that could drift
@@ -70,6 +70,12 @@ public sealed partial class CssStyleEngine
         if (computed.TryGetValue("inset", out var insetVal))
             ExpandBoxShorthand(computed, insetVal, "top", "right", "bottom", "left");
 
+        if (computed.TryGetValue("overflow", out var overflowVal))
+            ExpandPairShorthand(computed, overflowVal, "overflow-x", "overflow-y");
+
+        if (computed.TryGetValue("overscroll-behavior", out var overscrollVal))
+            ExpandPairShorthand(computed, overscrollVal, "overscroll-behavior-x", "overscroll-behavior-y");
+
         if (computed.TryGetValue("background", out var bgVal))
             ExpandBackgroundShorthand(computed, bgVal);
 
@@ -93,13 +99,7 @@ public sealed partial class CssStyleEngine
         {
             if (longhands.Length == 2)
             {
-                // The two ends of an axis. A single value stands for both.
-                var parts = SplitCssValues(value);
-                if (parts.Length == 0)
-                    continue;
-
-                computed.TryAdd(longhands[0], parts[0]);
-                computed.TryAdd(longhands[1], parts.Length > 1 ? parts[1] : parts[0]);
+                ExpandPairShorthand(computed, value, longhands[0], longhands[1]);
                 continue;
             }
 
@@ -323,6 +323,19 @@ public sealed partial class CssStyleEngine
         computed.TryAdd(rightProp, right);
         computed.TryAdd(bottomProp, bottom);
         computed.TryAdd(leftProp, left);
+    }
+
+    /// <summary>The two ends of an axis, or the two axes. A single value stands for both.</summary>
+    private static void ExpandPairShorthand(IDictionary<string, string> computed, string value, string first, string second)
+    {
+        // The cascade has usually set them already.
+        if (computed.ContainsKey(first) && computed.ContainsKey(second)) return;
+
+        var parts = SplitCssValues(value);
+        if (parts.Length == 0) return;
+
+        computed.TryAdd(first, parts[0]);
+        computed.TryAdd(second, parts.Length > 1 ? parts[1] : parts[0]);
     }
 
     /// <summary>
