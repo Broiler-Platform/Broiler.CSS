@@ -510,7 +510,7 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
         ResolveCssWideKeywordProperties(computed, parentProps);
 
         // 4. Shorthand expansion and attr() length substitution.
-        ExpandCssShorthands(computed);
+        ExpandCssShorthands(computed, cascaded: true);
         ResolveLengthAttrFunctions(computed, element, _attributesReadByAttr);
 
         // 5. Relative font-weight keywords need the inherited numeric weight.
@@ -789,7 +789,7 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
         ResolveCssWideKeywordProperties(computed, parentStyle);
 
         // 5. Shorthand expansion and attr() length substitution.
-        ExpandCssShorthands(computed);
+        ExpandCssShorthands(computed, cascaded: true);
         ResolveLengthAttrFunctions(computed, element, _attributesReadByAttr);
 
         // 6. Relative font-weight keywords need the inherited numeric weight.
@@ -839,8 +839,9 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
 
     /// <summary>
     /// The map a style is computed in: the cascaded declarations of the element (or of its
-    /// pseudo-element), their <c>var()</c> and <c>env()</c> functions substituted, with its resolved
-    /// custom properties in place of the declared ones. An invalid value is empty.
+    /// pseudo-element), their <c>var()</c> and <c>env()</c> functions substituted and what can be
+    /// calculated calculated, with its resolved custom properties in place of the declared ones. An
+    /// invalid value is empty.
     /// </summary>
     /// <param name="room">How many more properties the caller expects to add.</param>
     private Dictionary<string, string> CreateStyleMap(
@@ -858,7 +859,7 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
             // A reference to an empty property leaves the space around it, which is no part of a value
             // at either end.
             if (!IsCustomProperty(kv.Key))
-                Add(kv.Key, ResolveKnownCustomProperties(kv.Value, valueOf).Trim());
+                Add(kv.Key, Calculate(kv.Key, ResolveKnownCustomProperties(kv.Value, valueOf).Trim()));
         }
 
         // A custom property is there also when it is invalid. The renderer would look for one that is
@@ -1358,7 +1359,7 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
     /// its own, because it keeps any already-present longhand regardless of origin.
     /// Reuses the canonical <see cref="ExpandCssShorthands"/> expander on the isolated
     /// declaration, so every modelled shorthand (margin/padding, the border families,
-    /// background, font, outline, inset, and the CSS-logical box shorthands) takes part
+    /// background, font, outline, inset, container, and the CSS-logical box shorthands) takes part
     /// with a single implementation. A property the expander does not model produces no
     /// extra keys, so nothing is seeded (a no-op).
     /// </summary>
@@ -1399,7 +1400,7 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
         // the property's grammar (box 1–4 values, the background/font component order, …).
         var expanded = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
         {
-            [property] = value,
+            [property] = Calculate(property, value),
         };
         ExpandCssShorthands(expanded);
 

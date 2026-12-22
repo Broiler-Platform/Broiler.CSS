@@ -1,3 +1,4 @@
+using System;
 using System.Globalization;
 
 namespace Broiler.CSS;
@@ -41,6 +42,22 @@ public enum CssUnit
 public readonly record struct CssNumericValue(double Number, CssUnit Unit)
 {
     public bool IsPercentage => Unit == CssUnit.Percent;
+
+    /// <summary>The value as a style sheet writes it, with ten decimals at most.</summary>
+    /// <remarks>
+    /// That is more than a float has, and leaves out the last ones of <c>0.1 + 0.2</c>. A negative 0 is
+    /// written without its sign.
+    /// </remarks>
+    public string ToCssString()
+    {
+        var number = (Math.Round(Number, 10) + 0.0).ToString("0.##########", CultureInfo.InvariantCulture);
+        return Unit switch
+        {
+            CssUnit.None => number,
+            CssUnit.Percent => $"{number}%",
+            _ => number + Unit.ToString().ToLowerInvariant(),
+        };
+    }
 }
 
 public readonly record struct CssColor(byte Red, byte Green, byte Blue, byte Alpha = 255)

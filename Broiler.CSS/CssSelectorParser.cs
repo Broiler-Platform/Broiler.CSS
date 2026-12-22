@@ -407,7 +407,8 @@ public static class CssSelectorParser
         return null;
     }
 
-    private static int ConsumeName(string text, int index)
+    /// <summary>Index just past the name at <paramref name="index"/>, or <paramref name="index"/> when there is none.</summary>
+    internal static int ConsumeName(string text, int index)
     {
         while (index < text.Length)
         {
@@ -444,9 +445,9 @@ public static class CssSelectorParser
     /// still goes through the full matcher. So the only way this can be wrong is by returning a
     /// key an element lacks for a selector that would have matched it, and every case that is not
     /// certainly narrower resolves to <see cref="CssSelectorKeyKind.Universal"/>: a bare
-    /// <c>:is(…)</c>/<c>:not(…)</c>, an attribute-only compound, a namespaced type, an escaped
-    /// identifier, or anything this scanner does not recognise. Losing selectivity costs time;
-    /// losing a rule loses the page.
+    /// <c>:not(…)</c>, an <c>:is(…)</c> with several selectors, an attribute-only compound, a
+    /// namespaced type, an escaped identifier, or anything this scanner does not recognise. Losing
+    /// selectivity costs time; losing a rule loses the page.
     /// </para>
     /// <para>
     /// Within one compound an id beats a class beats a type, which is simply the order of how
@@ -455,18 +456,31 @@ public static class CssSelectorParser
     /// </remarks>
     public static CssSelectorKey GetKey(string? selector)
     {
-        if (string.IsNullOrWhiteSpace(selector))
-            return CssSelectorKey.Universal;
+        while (!string.IsNullOrWhiteSpace(selector))
+        {
+            string? rightmost = null;
+            foreach (var compound in SplitCompounds(selector))
+                rightmost = compound;
 
-        string? rightmost = null;
-        foreach (var compound in SplitCompounds(selector))
-            rightmost = compound;
+            if (rightmost is null)
+                break;
 
-        return rightmost is null ? CssSelectorKey.Universal : KeyOfCompound(rightmost);
+            var key = KeyOfCompound(rightmost, out selector);
+            if (key != CssSelectorKey.Universal)
+                return key;
+        }
+
+        return CssSelectorKey.Universal;
     }
 
-    private static CssSelectorKey KeyOfCompound(string compound)
+    /// <param name="onlyBranch">
+    /// The selector of an <c>:is()</c> or <c>:where()</c> in <paramref name="compound"/> that has no other. What
+    /// matches the compound matches that as well, so its key will do for a compound without one of its own.
+    /// </param>
+    private static CssSelectorKey KeyOfCompound(string compound, out string? onlyBranch)
     {
+        onlyBranch = null;
+
         // An escaped identifier would have to be unescaped to compare against a DOM value, and a
         // namespaced type (`svg|rect`) is not the plain tag name a bucket is keyed on. Both are
         // rare; neither is worth a subtle bug.
@@ -476,6 +490,7 @@ public static class CssSelectorParser
         string? id = null;
         string? className = null;
         string? tag = null;
+        string? branch = null;
         var index = 0;
 
         if (index < compound.Length && IsNameStart(compound[index]))
@@ -530,7 +545,8 @@ public static class CssSelectorParser
                     // `div::before` still require the td/div they are attached to. A functional
                     // pseudo's argument is skipped wholesale — a key from inside `:not(...)` would
                     // be exactly backwards, and one from inside `:is(...)` holds only if every
-                    // branch agrees, which is not worth deciding here.
+                    // branch agrees. That is only decided where there is a single one, as in the
+                    // `.dark :is(.nav .item)` that the parser makes of a nested `.dark &`.
                     index++;
                     if (index < compound.Length && compound[index] == ':')
                         index++;
@@ -538,6 +554,7 @@ public static class CssSelectorParser
                     var end = ConsumeName(compound, index);
                     if (end == index)
                         return CssSelectorKey.Universal;
+                    var name = compound[index..end];
                     index = end;
 
                     if (index < compound.Length && compound[index] == '(')
@@ -545,6 +562,9 @@ public static class CssSelectorParser
                         var close = SkipBalanced(compound, index, '(', ')');
                         if (close <= index)
                             return CssSelectorKey.Universal;
+                        var argument = compound[(index + 1)..(close - 1)];
+                        if (name.ToLowerInvariant() is "is" or "where" && CssSyntax.SplitTopLevel(argument, ',').Count() == 1)
+                            branch = argument;
                         index = close;
                     }
 
@@ -564,6 +584,8 @@ public static class CssSelectorParser
         if (tag is not null)
             return new CssSelectorKey(CssSelectorKeyKind.Type, tag);
 
+        // Only here, where all of the compound has been read.
+        onlyBranch = branch;
         return CssSelectorKey.Universal;
     }
 

@@ -2295,6 +2295,48 @@ public sealed class CssStyleEngineTests
         Assert.Equal(applies, EngineWith(css)
             .GetCascadedDeclaredValues(LinkTitledWithTwoColons(), pseudoElement).ContainsKey("color"));
 
+    // `&` stands for what the parent matches, not for its text. As text, the `& + &` of a rule for `.nav .item`
+    // looked for a .nav beside an .item, the `.x&` of one for li for a class "xli", and `&-primary` found the class
+    // that Sass would have made of it. A selector that starts with a combinator lost the `&` that it implies.
+    [Theory]
+    [InlineData(".nav .item { & + & { color: red; } }", "two three")]
+    [InlineData(".nav { .item { & ~ & { color: red; } } }", "two three")]
+    [InlineData(".nav .item { @media all { & + & { color: red; } } }", "two three")]
+    [InlineData(".nav .item { .dark & { color: red; } }", "one two three")]
+    [InlineData(".nav .item { ul:has(> &) { color: red; } }", "list")]
+    [InlineData(".nav .item { .x& { color: red; } }", "one")]
+    [InlineData("li { .x& { color: red; } }", "one")]
+    [InlineData(".item { + & { color: red; } }", "two three")]
+    [InlineData(".nav .item { ~ & { color: red; } }", "two three")]
+    [InlineData(".item { &-primary { color: red; } }", "")]
+    [InlineData(".nav .item { &.x { color: red; } }", "one")]
+    [InlineData("li { .dark & { color: red; } }", "one two three")]
+    public void The_Nesting_Selector_Stands_For_What_Its_Parent_Matches(string css, string expected)
+    {
+        // <nav class="nav dark"><ul id="list"><li id="one" class="item x"><li id="two" …><li id="three" …>
+        var (document, _, body) = NewDocument();
+        var nav = Append(body, "nav", "nav", "nav dark");
+        var list = Append(nav, "ul", "list", "");
+        Append(list, "li", "one", "item x");
+        Append(list, "li", "two", "item");
+        Append(list, "li", "three", "item item-primary");
+        var engine = EngineWith(css);
+
+        var styled = document.Descendants().OfType<DomElement>()
+            .Where(element => engine.GetCascadedDeclaredValues(element).ContainsKey("color"));
+
+        Assert.Equal(expected, string.Join(' ', styled.Select(element => element.Id)));
+
+        DomElement Append(DomElement parent, string tag, string id, string className)
+        {
+            var element = document.CreateElement(tag);
+            element.Id = id;
+            element.ClassName = className;
+            parent.AppendChild(element);
+            return element;
+        }
+    }
+
     // An escaped colon is part of the name it is in and starts no pseudo-element: `.x\:before` is the
     // class "x:before", and `#\:r1\::before` the id ":r1:", as React makes them, and a one-colon :before.
     // The first styled the ::before of every .x, and never the element it names.
@@ -2636,6 +2678,8 @@ public sealed class CssStyleEngineTests
     [InlineData("not(unknown: unknown)", false)]                           // 038 not( is a function
     [InlineData("(color: green) or(color: blue)", false)]                  // 039 or( is a function
     [InlineData("not ()", true)]                                           // 040 not(empty)
+    [InlineData("(container: main / inline-size)", true)]                  // a shorthand with a grammar
+    [InlineData("(container: main / foo)", false)]
     public void Supports_Rule_Applies_Only_When_Condition_Evaluates_True(string condition, bool shouldApply)
     {
         var (_, html, _) = NewDocument();

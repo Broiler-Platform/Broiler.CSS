@@ -15,8 +15,8 @@ public sealed partial class CssStyleEngine
     /// <summary>
     /// Public entry point to the CSS shorthand-expansion pass. Given a property map, fills in
     /// longhand properties for any shorthands present (font, margin/padding/border families, the
-    /// CSS-logical box shorthands, inset, background, and outline). Additive and idempotent: it
-    /// never removes the shorthand key and never overwrites a longhand that is already present.
+    /// CSS-logical box shorthands, inset, background, outline, and container). Additive and idempotent:
+    /// it never removes the shorthand key and never overwrites a longhand that is already present.
     /// This is the single canonical implementation — <c>Broiler.HtmlBridge</c> routes its
     /// computed/declared style maps through it instead of a bridge-private copy that could drift
     /// (HtmlBridge DOM/CSS promotion roadmap, Phase 2).
@@ -24,7 +24,11 @@ public sealed partial class CssStyleEngine
     public static void ExpandShorthands(IDictionary<string, string> declarations) =>
         ExpandCssShorthands(declarations);
 
-    private static void ExpandCssShorthands(IDictionary<string, string> computed)
+    /// <summary>Adds the longhands of the shorthands in <paramref name="computed"/> to it.</summary>
+    /// <param name="cascaded">
+    /// Whether the map comes from the cascade, which has expanded every shorthand it could already.
+    /// </param>
+    private static void ExpandCssShorthands(IDictionary<string, string> computed, bool cascaded = false)
     {
         if (computed.TryGetValue("font", out var fontVal))
             ExpandFontShorthand(computed, fontVal);
@@ -92,6 +96,11 @@ public sealed partial class CssStyleEngine
 
         if (computed.TryGetValue("background", out var bgVal))
             ExpandBackgroundShorthand(computed, bgVal);
+
+        // The cascade has set both longhands of a container already. If one is missing here, a CSS-wide
+        // keyword has reset it, and it must not come back.
+        if (!cascaded && computed.TryGetValue("container", out var containerVal))
+            ExpandContainerShorthand(computed, containerVal);
     }
 
     /// <summary>
@@ -284,12 +293,13 @@ public sealed partial class CssStyleEngine
 
     private static bool IsFontSizeToken(string token) =>
         token is "xx-small" or "x-small" or "small" or "medium" or "large" or "x-large" or "xx-large" or "larger" or "smaller"
-        || IsLengthOrPercentage(token);
+        || CssLengthParser.IsValidLength(token);
 
     private static bool IsFontLineHeightToken(string token) =>
         token.Equals("normal", StringComparison.OrdinalIgnoreCase)
-        || IsLengthOrPercentage(token)
-        || double.TryParse(token, NumberStyles.Float, CultureInfo.InvariantCulture, out _);
+        || CssLengthParser.IsValidLength(token)
+        || double.TryParse(token, NumberStyles.Float, CultureInfo.InvariantCulture, out _)
+        || CssValueParser.TryCalculate(token, out _);
 
     private static void ExpandBoxShorthand(IDictionary<string, string> computed, string value,
         string topProp, string rightProp, string bottomProp, string leftProp)
@@ -348,7 +358,7 @@ public sealed partial class CssStyleEngine
             {
                 style ??= part;
             }
-            else if (lower is "thin" or "medium" or "thick" || IsLengthOrPercentage(lower))
+            else if (lower is "thin" or "medium" or "thick" || CssLengthParser.IsValidLength(lower))
             {
                 width ??= part;
             }
@@ -399,7 +409,7 @@ public sealed partial class CssStyleEngine
             if (lower is "none" or "hidden" or "dotted" or "dashed" or "solid"
                 or "double" or "groove" or "ridge" or "inset" or "outset" or "auto")
                 style ??= part;
-            else if (lower is "thin" or "medium" or "thick" || IsLengthOrPercentage(lower))
+            else if (lower is "thin" or "medium" or "thick" || CssLengthParser.IsValidLength(lower))
                 width ??= part;
             else
                 color ??= part;
@@ -485,7 +495,7 @@ public sealed partial class CssStyleEngine
 
                 if (inSizeSection)
                 {
-                    if (lower is "auto" or "cover" or "contain" || IsLengthOrPercentage(lower))
+                    if (lower is "auto" or "cover" or "contain" || CssLengthParser.IsValidLength(lower))
                     {
                         sizeParts.Add(lower);
                         continue;
@@ -533,7 +543,7 @@ public sealed partial class CssStyleEngine
                     continue;
                 }
 
-                if (IsLengthOrPercentage(lower))
+                if (CssLengthParser.IsValidLength(lower))
                 {
                     positionParts.Add(token);
                     continue;
@@ -572,6 +582,36 @@ public sealed partial class CssStyleEngine
             if (!computed.ContainsKey(longhand))
                 computed[longhand] = string.Join(", ", values);
         }
+    }
+
+    /// <summary>
+    /// CSS Conditional 5 §container-shorthand: sets <c>container-name</c> and <c>container-type</c>, and
+    /// always both. Otherwise a type declared earlier would survive <c>container: main</c>.
+    /// </summary>
+    private static void ExpandContainerShorthand(IDictionary<string, string> computed, string value)
+    {
+        if (TryExpandCssWideKeyword(computed, value, "container-name", "container-type"))
+            return;
+
+        var (name, type) = SplitContainerShorthand(value);
+        if (name.Length == 0 || type.Length == 0)
+            return;
+
+        computed.TryAdd("container-name", name);
+        computed.TryAdd("container-type", type);
+    }
+
+    /// <summary>
+    /// Splits <c>&lt;'container-name'&gt; [ / &lt;'container-type'&gt; ]?</c> into its parts, which it does
+    /// not check. A type that is left out is the initial one. A <c>var()</c> stays in the part it is in, so
+    /// one that stands for the slash as well is taken for a name.
+    /// </summary>
+    private static (string Name, string Type) SplitContainerShorthand(string value)
+    {
+        // An escaped slash is part of a name.
+        var name = CssSyntax.SplitTopLevel(value, '/').First();
+        var type = name.Length < value.Length ? value[(name.Length + 1)..].Trim() : "normal";
+        return (CssSyntax.TrimPreservingEscapes(name), type);
     }
 
     private static bool IsGradientFunction(string lowerToken) =>
