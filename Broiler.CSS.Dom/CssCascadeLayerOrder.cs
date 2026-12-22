@@ -236,22 +236,14 @@ public sealed class CssCascadeLayerOrder
                     _ruleToNode[atRule] = layerNode;
                 }
             }
-            else if (atRule.HasBlock && atRule.Rules.Count > 0 && GroupApplies(atRule))
+            else if (atRule.HasBlock && atRule.Rules.Count > 0 &&
+                     CssStyleEngine.GroupMayApply(atRule, mediaApplies, supportsApplies))
             {
                 // Conditional group rules (@media, @supports, @container) do not form layers,
                 // but any @layer rules declared inside them participate in the global layer order.
                 Scan(atRule.Rules, parent, mediaApplies, supportsApplies);
             }
         }
-
-        // An @container group applies to some elements and not to others, while the order is the same for
-        // all. Its layers always count, and so do those in @scope and @starting-style.
-        bool GroupApplies(CssAtRule group) => group.Name.ToLowerInvariant() switch
-        {
-            "media" => mediaApplies(group.Prelude),
-            "supports" => supportsApplies(group.Prelude),
-            _ => true,
-        };
 
         // supports() holds a condition or a bare declaration. In parentheses, either is a condition.
         bool ImportApplies(CssImportMetadata import) =>

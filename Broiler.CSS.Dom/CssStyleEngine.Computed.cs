@@ -26,7 +26,11 @@ public sealed partial class CssStyleEngine
         public bool IsUniversal { get; init; } = true;
     }
 
-    private Dictionary<string, CustomPropertyRegistration>? _registrations;
+    // The @property registrations for _sheetGeneration, one set per render mode, like the rule indexes and for
+    // the same reason: one in an @media or @supports group counts only where the group applies. A change to a
+    // document leaves them alone. Guarded by _sync; a set does not change once it is built.
+    private readonly Dictionary<RenderMode, Dictionary<string, CustomPropertyRegistration>> _registrations = [];
+    private int _registrationsGeneration = -1;
 
     private static readonly Regex LengthAttrFunctionPattern = LengthAttrRegex();
 
@@ -34,40 +38,36 @@ public sealed partial class CssStyleEngine
 
     private Dictionary<string, CustomPropertyRegistration> CollectCustomPropertyRegistrations()
     {
-        // Snapshot the memo, the sheet list and the cache generation together (see the _sync note in
-        // the primary partial): _sheets is mutated from other threads, so a live foreach here can
-        // corrupt/abort under the same race as the cascade. Compute outside the lock, then publish
-        // with a double-checked store so a concurrent computation's instance is reused rather than
-        // replaced — callers get a stable identity for a given generation. A collection that raced
-        // an InvalidateAll was built from the old sheets, so it is returned without being published:
-        // storing it would undo the reset InvalidateAll just made.
-        StyleSheetEntry[] sheetsSnapshot;
-        int generation;
+        // Which properties are registered does not depend on whether :visited matches.
+        var mode = RenderMode.Current with { VisitedLinks = false };
+
+        // Collected under the lock, like the rule index: _sheets is mutated from other threads, and nothing
+        // here calls back into the host.
         lock (_sync)
         {
-            if (_registrations is not null)
-                return _registrations;
-            sheetsSnapshot = [.. _sheets];
-            generation = _cacheGeneration;
-        }
+            if (_registrationsGeneration != _sheetGeneration)
+            {
+                _registrations.Clear();
+                _registrationsGeneration = _sheetGeneration;
+            }
 
-        var registrations = new Dictionary<string, CustomPropertyRegistration>(StringComparer.OrdinalIgnoreCase);
-        foreach (var entry in sheetsSnapshot)
-        {
-            // An @property in a shadow tree registers nothing, as in browsers.
-            if (entry.Tree is null)
-                CollectPropertyRules(entry.Sheet.Rules, registrations);
-        }
+            if (_registrations.TryGetValue(mode, out var current))
+                return current;
 
-        lock (_sync)
-        {
-            if (generation != _cacheGeneration)
-                return registrations;
-            return _registrations ??= registrations;
+            var registrations = new Dictionary<string, CustomPropertyRegistration>(StringComparer.OrdinalIgnoreCase);
+            foreach (var entry in _sheets)
+            {
+                // An @property in a shadow tree registers nothing, as in browsers.
+                if (entry.Tree is null)
+                    CollectPropertyRules(entry.Sheet.Rules, registrations);
+            }
+
+            _registrations[mode] = registrations;
+            return registrations;
         }
     }
 
-    private static void CollectPropertyRules(IReadOnlyList<CssRule> rules, Dictionary<string, CustomPropertyRegistration> registrations)
+    private void CollectPropertyRules(IReadOnlyList<CssRule> rules, Dictionary<string, CustomPropertyRegistration> registrations)
     {
         foreach (var rule in rules)
         {
@@ -93,7 +93,7 @@ public sealed partial class CssStyleEngine
                 }
             }
 
-            if (atRule.Rules.Count > 0)
+            if (atRule.Rules.Count > 0 && GroupMayApply(atRule, MediaApplies, SupportsApplies))
                 CollectPropertyRules(atRule.Rules, registrations);
         }
     }

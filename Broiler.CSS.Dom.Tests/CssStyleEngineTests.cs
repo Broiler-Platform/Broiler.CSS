@@ -1377,6 +1377,47 @@ public sealed class CssStyleEngineTests
         Assert.Equal("2px", style.GetPropertyValue("--g"));
     }
 
+    // An @property stands for the *. A group that does not apply registers nothing, as in Chromium. One that
+    // applies to some elements only does, as a property is registered for all of them.
+    [Theory]
+    [InlineData("@media print { * }", false)]
+    [InlineData("@media screen { * }", true)]
+    [InlineData("@supports (nope: 1) { * }", false)]
+    [InlineData("@supports (order: 1) { * }", true)]
+    [InlineData("@layer a { * }", true)]
+    [InlineData("@layer a { @media print { * } }", false)]
+    [InlineData("@container (width > 99999px) { * }", true)]
+    [InlineData("@scope (.none) { * }", true)]
+    public void Custom_Property_Is_Registered_Only_In_A_Group_That_Applies(string css, bool isRegistered)
+    {
+        var (_, _, body) = NewDocument();
+        var engine = EngineWith(css.Replace("*", "@property --g { syntax: \"<length>\"; inherits: false; initial-value: 2px; }"));
+
+        Assert.Equal(isRegistered ? "2px" : "", engine.GetComputedStyle(body).GetPropertyValue("--g"));
+    }
+
+    [Fact]
+    public void Registered_Custom_Properties_Follow_The_Viewport_And_The_Style_Sheets()
+    {
+        var (_, _, body) = NewDocument();
+        var engine = EngineWith(
+            "@media (min-width: 1000px) { @property --g { syntax: \"<length>\"; inherits: false; initial-value: 2px; } }");
+        string Value() => engine.GetComputedStyle(body).GetPropertyValue("--g");
+
+        engine.UpdateEnvironment(new CssEnvironment(800, 600));
+        Assert.Equal("", Value());
+
+        engine.UpdateEnvironment(new CssEnvironment(1200, 600));
+        Assert.Equal("2px", Value());
+
+        engine.AddStyleSheet(new CssParser().ParseStyleSheet(
+            "@property --g { syntax: \"<length>\"; inherits: false; initial-value: 3px; }"));
+        Assert.Equal("3px", Value());
+
+        engine.ClearStyleSheets();
+        Assert.Equal("", Value());
+    }
+
     /// <summary>
     /// The CSS-wide keywords on a custom property, unregistered and registered either way, whose parent
     /// declares <c>--a: 2px</c>. An empty expectation is a property that is not there: an unregistered
