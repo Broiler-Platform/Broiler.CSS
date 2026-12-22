@@ -958,7 +958,8 @@ public sealed class CssStyleEngineContainerQueryTests
             query, answer, SizeContainer + "--flag: outer;", WidthContainer + "--flag: inner;");
 
     // Only a query for a height goes past an inline-size container to find its own. Going up to the root
-    // for every query made a deep tree with many container rules slower to style.
+    // for every query made a deep tree with many container rules slower to style. Whether an ancestor
+    // declares a writing mode has to be found out too, but not from its cascade where no rule declares one.
     [Theory]
     [InlineData("(min-width: 500px)", 1)]
     [InlineData("((min-width: 50px) and (max-width: 200px))", 1)]
@@ -966,21 +967,369 @@ public sealed class CssStyleEngineContainerQueryTests
     [InlineData("((min-width: 500px) and (min-height: 200px) and (max-height: 400px))", 3)]
     public void No_More_Elements_Are_Searched_Than_The_Query_Needs(string query, int expected)
     {
-        var (engine, target) = BuildStyleScoped(
-            $"@container {query} {{ #target {{ color: rgb(1, 2, 3); }} }}",
-            "color: red;", SizeContainer, "color: red;", WidthContainer);
+        var (_, target) = BuildStyleScoped("", "color: red;", SizeContainer, "color: red;", WidthContainer);
         target.SetAttribute("id", "target");
 
-        // The search reads the inline style of each element on its way, once.
-        var searched = 0;
-        engine.SetInlineStyleSource(element =>
-        {
-            searched++;
-            return element.GetAttribute("style");
-        });
+        // The search needs the cascade of each element on its way, once, and each asks about its :hover rule.
+        var state = new HoverQuestions();
+        var engine = new CssStyleEngine(state);
+        engine.AddStyleSheet(new CssParser().ParseStyleSheet(
+            $":hover {{ color: red; }} @container {query} {{ #target {{ color: rgb(1, 2, 3); }} }}"));
         engine.GetCascadedDeclaredValues(target);
 
-        Assert.Equal(expected, searched);
+        Assert.Equal(expected, state.Elements.Count(element => !ReferenceEquals(element, target)));
+    }
+
+    /// <summary>The elements that a :hover rule was tested against, once for each time it was.</summary>
+    private sealed class HoverQuestions : ICssSelectorStateProvider
+    {
+        public List<DomElement> Elements { get; } = [];
+
+        public CssUserActionState GetUserActionState(DomElement element)
+        {
+            Elements.Add(element);
+            return CssUserActionState.None;
+        }
+    }
+
+    // ──────── the writing mode of the container ────────
+    // In a vertical writing mode the inline axis is the vertical one, so that an inline-size container has
+    // a height and no width. The answers are Chromium's.
+
+    private const string VerticalContainer =
+        "container-type: inline-size; writing-mode: vertical-rl; width: 100px; height: 100px;";
+
+    [Theory]
+    [InlineData("(max-height: 200px)", true)]
+    [InlineData("(min-height: 200px)", false)]
+    [InlineData("(min-width: 500px)", true)]
+    [InlineData("(max-width: 200px)", false)]
+    public void Inline_Size_Container_In_A_Vertical_Writing_Mode_Has_A_Height_And_No_Width(string query, bool answer) =>
+        AssertAnswerInNestedContainers(query, answer, SizeContainer, VerticalContainer);
+
+    // Without another container there is no width to ask for.
+    [Theory]
+    [InlineData("(max-height: 200px)", true)]
+    [InlineData("(max-width: 200px)", null)]
+    [InlineData("((max-height: 200px) or (max-width: 200px))", null)]
+    [InlineData("((max-height: 200px) or (orientation: portrait))", null)]
+    public void Width_Is_Unknown_In_A_Vertical_Inline_Size_Container(string query, bool? answer) =>
+        AssertAnswer(query, answer, VerticalContainer);
+
+    // What a query needs of a container is up to the container: its width and its inline size are one axis
+    // in a horizontal writing mode and two in a vertical one. Every length differs, so that the answer
+    // tells which container was asked, and on which axis.
+    [Theory]
+    // The outer one is 800px by 300px and has both axes, the inner one is vertical, 110px by 120px.
+    [InlineData("size", "(height = 120px)", true)]
+    [InlineData("size", "(width = 800px)", true)]
+    [InlineData("size", "(inline-size = 120px)", true)]
+    [InlineData("size", "(block-size = 300px)", true)]
+    [InlineData("size", "((height = 120px) and (inline-size = 120px))", true)]
+    [InlineData("size", "((width = 800px) and (inline-size = 800px))", true)]
+    [InlineData("size", "((height = 300px) and (block-size = 300px))", true)]
+    [InlineData("size", "((width = 800px) and (height = 300px))", true)]
+    [InlineData("size", "((inline-size = 800px) and (block-size = 300px))", true)]
+    [InlineData("size", "((height = 120px) or (orientation: portrait))", null)]
+    // Both have their inline axis only, which is not the same one.
+    [InlineData("inline-size", "(width = 800px)", true)]
+    [InlineData("inline-size", "((width = 800px) and (inline-size = 800px))", true)]
+    [InlineData("inline-size", "((height = 120px) and (inline-size = 120px))", true)]
+    [InlineData("inline-size", "((width = 800px) and (height = 120px))", null)]
+    [InlineData("inline-size", "((width = 800px) and (block-size = 300px))", null)]
+    [InlineData("inline-size", "(block-size = 110px)", null)]
+    public void The_Axes_A_Query_Needs_Are_Those_Of_Each_Containers_Own_Writing_Mode(
+        string outerType, string query, bool? answer) =>
+        AssertAnswerInNestedContainers(query, answer,
+            $"container-type: {outerType}; width: 800px; height: 300px;",
+            "container-type: inline-size; writing-mode: vertical-rl; width: 110px; height: 120px;");
+
+    // The other way round, with a horizontal container in a vertical one.
+    [Theory]
+    [InlineData("(width = 110px)", true)]
+    [InlineData("(height = 300px)", true)]
+    [InlineData("(inline-size = 110px)", true)]
+    [InlineData("((width = 110px) and (inline-size = 110px))", true)]
+    [InlineData("((height = 300px) and (inline-size = 300px))", true)]
+    [InlineData("((width = 110px) and (height = 300px))", null)]
+    public void A_Height_Is_Asked_Of_A_Vertical_Container_Further_Out(string query, bool? answer) =>
+        AssertAnswerInNestedContainers(query, answer,
+            "container-type: inline-size; writing-mode: vertical-rl; width: 800px; height: 300px;",
+            "container-type: inline-size; writing-mode: horizontal-tb; width: 110px; height: 120px;");
+
+    // A size container has all the axes, and its writing mode still says which is which.
+    [Theory]
+    [InlineData("vertical-rl", "((inline-size = 120px) and (block-size = 110px))")]
+    [InlineData("vertical-rl", "((width = 110px) and (height = 120px))")]
+    [InlineData("horizontal-tb", "((inline-size = 110px) and (block-size = 120px))")]
+    [InlineData("horizontal-tb", "((width = 110px) and (height = 120px))")]
+    public void Logical_Sizes_Of_A_Size_Container_Follow_Its_Writing_Mode(string writingMode, string query) =>
+        AssertAnswerInNestedContainers(query, true,
+            SizeContainer, $"container-type: size; writing-mode: {writingMode}; width: 110px; height: 120px;");
+
+    [Theory]
+    [InlineData("(width = 100px)", true)]
+    [InlineData("(height = 500px)", true)]
+    [InlineData("b (width = 800px)", true)]
+    [InlineData("b (height = 500px)", true)]
+    [InlineData("c (height = 700px)", true)]
+    [InlineData("c (width >= 0px)", false)]
+    public void The_Nearest_Container_With_The_Name_And_The_Axis_Is_Asked(string query, bool applies) =>
+        Assert.Equal(applies, AppliesInNestedContainers(query,
+            "container-type: inline-size; container-name: c; writing-mode: vertical-rl; width: 900px; height: 700px;",
+            "container-type: inline-size; container-name: b; writing-mode: horizontal-tb; width: 800px; height: 300px;",
+            "container-type: inline-size; container-name: a b; writing-mode: vertical-lr; width: 400px; height: 500px;",
+            "container-type: inline-size; container-name: a; writing-mode: horizontal-tb; width: 100px; height: 200px;"));
+
+    // A container that is vertical is asked for its height, one that is horizontal for its width.
+    private const string AsksForTheTurnedAxis =
+        "@container (height = 120px) { #target { color: rgb(1, 2, 3); } } " +
+        "@container (width = 110px) { #target { color: rgb(4, 5, 6); } } ";
+
+    private static (CssStyleEngine Engine, DomElement Target) BuildTurned(string css, params string[] ancestorsAndContainer)
+    {
+        ancestorsAndContainer[^1] = "container-type: inline-size; width: 110px; height: 120px; " + ancestorsAndContainer[^1];
+        var (engine, target) = BuildStyleScoped(css + AsksForTheTurnedAxis, ancestorsAndContainer);
+        target.SetAttribute("id", "target");
+        engine.UpdateEnvironment(Viewport);
+        return (engine, target);
+    }
+
+    // Asked twice: of an engine that knows nothing of the ancestors yet, and with their styles computed.
+    private static void AssertTurned(CssStyleEngine engine, DomElement target, bool vertical)
+    {
+        var expected = vertical ? "rgb(1, 2, 3)" : "rgb(4, 5, 6)";
+        Assert.Equal(expected, engine.GetCascadedDeclaredValues(target).GetValueOrDefault("color"));
+        engine.InvalidateComputedStyleCaches();
+        Assert.Equal(expected, ColorOf(engine, target));
+    }
+
+    [Theory]
+    // What the container declares.
+    [InlineData(true, "", "", "writing-mode: vertical-rl;")]
+    [InlineData(true, "", "", "writing-mode: vertical-lr;")]
+    [InlineData(true, "", "", "writing-mode: sideways-rl;")]
+    [InlineData(true, "", "", "writing-mode: sideways-lr;")]
+    [InlineData(true, "", "", "WRITING-MODE: Vertical-RL;")]
+    [InlineData(true, "", "", "-webkit-writing-mode: vertical-rl;")]
+    [InlineData(false, "", "", "writing-mode: horizontal-tb;")]
+    [InlineData(false, "", "", "")]
+    [InlineData(false, "", "writing-mode: vertical-rl;", "writing-mode: horizontal-tb;")]
+    [InlineData(false, "", "writing-mode: vertical-rl;", "writing-mode: initial;")]
+    // Otherwise it is what the parent has, also where the declaration comes to that or is invalid.
+    [InlineData(true, "", "writing-mode: vertical-rl;", "")]
+    [InlineData(true, "", "WRITING-MODE: Vertical-RL;", "")]
+    [InlineData(true, "", "writing-mode: vertical-rl;", "writing-mode: inherit;")]
+    [InlineData(true, "", "writing-mode: vertical-rl;", "writing-mode: unset;")]
+    [InlineData(true, "", "writing-mode: vertical-rl;", "writing-mode: revert;")]
+    [InlineData(true, "", "writing-mode: vertical-rl;", "writing-mode: revert-layer;")]
+    [InlineData(true, "", "writing-mode: vertical-rl;", "writing-mode: bogus;")]
+    [InlineData(true, "", "writing-mode: vertical-rl;", "writing-mode: var(--missing);")]
+    // Of the ancestors, the nearest that declares one counts.
+    [InlineData(true, "writing-mode: vertical-rl;", "", "")]
+    [InlineData(true, "writing-mode: vertical-rl;", "writing-mode: unset;", "")]
+    [InlineData(true, "writing-mode: horizontal-tb;", "writing-mode: vertical-rl;", "")]
+    [InlineData(false, "writing-mode: vertical-rl;", "writing-mode: horizontal-tb;", "")]
+    [InlineData(false, "writing-mode: vertical-rl;", "writing-mode: initial;", "")]
+    // By way of a custom property, which inherits too.
+    [InlineData(true, "--mode: vertical-rl;", "", "writing-mode: var(--mode);")]
+    [InlineData(true, "--mode: vertical-rl;", "writing-mode: var(--mode);", "")]
+    [InlineData(true, "", "", "writing-mode: var(--missing, vertical-rl);")]
+    [InlineData(false, "writing-mode: vertical-rl; --mode: horizontal-tb;", "", "writing-mode: var(--mode);")]
+    public void The_Writing_Mode_Of_A_Container_Is_Declared_Or_Inherited(
+        bool vertical, string outer, string parent, string container)
+    {
+        var (engine, target) = BuildTurned("", outer, parent, container);
+        AssertTurned(engine, target, vertical);
+    }
+
+    [Theory]
+    [InlineData(true, "html { writing-mode: vertical-rl; }")]
+    [InlineData(true, "html { -webkit-writing-mode: vertical-rl; }")]
+    [InlineData(false, "html { writing-mode: vertical-rl; } html > div { writing-mode: horizontal-tb; }")]
+    [InlineData(true, "@media (min-width: 500px) { html { writing-mode: vertical-rl; } }")]
+    [InlineData(false, "@media (max-width: 500px) { html { writing-mode: vertical-rl; } }")]
+    // The container is turned by a query of its own, which asks the outer one, 800px wide.
+    [InlineData(true, "@container (min-width: 500px) { div { writing-mode: vertical-rl; } }")]
+    [InlineData(false, "@container (max-width: 500px) { div { writing-mode: vertical-rl; } }")]
+    // The writing mode of the element that asks does not matter.
+    [InlineData(false, "#target { writing-mode: vertical-rl; }")]
+    public void The_Writing_Mode_Of_A_Container_Can_Come_From_A_Sheet(bool vertical, string css)
+    {
+        var (engine, target) = BuildTurned(css, SizeContainer, "");
+        AssertTurned(engine, target, vertical);
+    }
+
+    // The inline style of an ancestor is what the host says it is, and that need not be in its `style`
+    // attribute. A host that changes it may clear the results of only the elements that this reaches.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void An_Inherited_Writing_Mode_Comes_From_The_Inline_Source(bool clearsOnlyWhatIsReached)
+    {
+        var (engine, target) = BuildTurned("", "", "", "");
+        var container = target.ParentElement!;
+        var ancestor = container.ParentElement!.ParentElement!;
+        var inline = "writing-mode: vertical-rl;";
+        engine.SetInlineStyleSource(element =>
+            ReferenceEquals(element, ancestor) ? inline : element.GetAttribute("style"));
+        AssertTurned(engine, target, vertical: true);
+
+        inline = "writing-mode: horizontal-tb;";
+        if (clearsOnlyWhatIsReached)
+        {
+            engine.InvalidateComputedStyleCaches(
+                new HashSet<DomElement> { ancestor, container.ParentElement!, container, target });
+        }
+        else
+        {
+            engine.InvalidateComputedStyleCaches();
+        }
+
+        AssertTurned(engine, target, vertical: false);
+    }
+
+    [Fact]
+    public void A_Change_Of_An_Inherited_Writing_Mode_Is_Followed()
+    {
+        var (engine, target) = BuildTurned("", "", "", "");
+        var outer = target.ParentElement!.ParentElement!.ParentElement!;
+        AssertTurned(engine, target, vertical: false);
+
+        outer.SetAttribute("style", "writing-mode: vertical-rl;");
+        AssertTurned(engine, target, vertical: true);
+
+        outer.SetAttribute("style", "color: red;");
+        AssertTurned(engine, target, vertical: false);
+
+        // The first rule for one, in sheets that had none.
+        engine.AddStyleSheet(new CssParser().ParseStyleSheet(".turned { writing-mode: vertical-rl; }"));
+        AssertTurned(engine, target, vertical: false);
+
+        outer.SetAttribute("class", "turned");
+        AssertTurned(engine, target, vertical: true);
+    }
+
+    // Which rules apply is up to the render mode, and nothing is cleared where that changes.
+    [Fact]
+    public void An_Inherited_Writing_Mode_Is_Not_Served_In_Another_Render_Mode()
+    {
+        var (engine, target) = BuildTurned("@media print { html { writing-mode: vertical-rl; } }", "", "", "");
+        Assert.Equal("rgb(4, 5, 6)", ColorOf(engine, target));
+        using (CssPagedMedia.Pin(480, 288))
+            Assert.Equal("rgb(1, 2, 3)", ColorOf(engine, target));
+        Assert.Equal("rgb(4, 5, 6)", ColorOf(engine, target));
+    }
+
+    // The ancestor's writing mode changes while it is read. The host has said so, and the old one must not
+    // be remembered.
+    [Fact]
+    public void A_Writing_Mode_Found_Across_An_Invalidation_Is_Not_Cached()
+    {
+        var (engine, target) = BuildTurned("", "", "", "");
+        var ancestor = target.ParentElement!.ParentElement!.ParentElement!;
+        var inline = "color: red;";
+        engine.SetInlineStyleSource(element =>
+        {
+            if (!ReferenceEquals(element, ancestor))
+                return element.GetAttribute("style");
+
+            var read = inline;
+            if (inline != "writing-mode: vertical-rl;")
+            {
+                inline = "writing-mode: vertical-rl;";
+                engine.InvalidateComputedStyleCaches();
+            }
+
+            return read;
+        });
+
+        engine.GetCascadedDeclaredValues(target);
+        Assert.Equal("writing-mode: vertical-rl;", inline);
+
+        Assert.Equal("rgb(1, 2, 3)", engine.GetCascadedDeclaredValues(target).GetValueOrDefault("color"));
+    }
+
+    // To find out whether an ancestor declares a writing mode takes a walk up to the root where none does.
+    // Each is asked once, however many containers and queries there are, and in whatever order they come,
+    // and all that inherit from it have what it said.
+    [Theory]
+    [InlineData("", false, false)]
+    [InlineData("", false, true)]
+    [InlineData("html { writing-mode: vertical-rl; }", true, false)]
+    [InlineData("html { writing-mode: vertical-rl; }", true, true)]
+    public void Each_Ancestor_Is_Asked_For_Its_Writing_Mode_Once(string css, bool vertical, bool innermostFirst)
+    {
+        // 20 levels of three containers with an element in each, the next level in the last of them.
+        var document = new DomDocument();
+        var parent = document.CreateElement("html");
+        document.AppendChild(parent);
+        var inside = new List<DomElement>();
+        for (var level = 0; level < 20; level++)
+        {
+            var root = parent;
+            for (var i = 0; i < 3; i++)
+            {
+                parent = document.CreateElement("div");
+                parent.SetAttribute("style", "container-type: inline-size; width: 110px; height: 120px;");
+                root.AppendChild(parent);
+                inside.Add(document.CreateElement("p"));
+                parent.AppendChild(inside[^1]);
+            }
+        }
+
+        if (innermostFirst)
+            inside.Reverse();
+
+        var engine = new CssStyleEngine();
+        engine.AddStyleSheet(new CssParser().ParseStyleSheet(css +
+            "@container (width = 110px) { p { color: rgb(4, 5, 6); } } " +
+            "@container (height = 120px) { p { color: rgb(1, 2, 3); } } " +
+            "@container (inline-size > 0px) { p { margin: 1px; } }"));
+        foreach (var element in inside)
+        {
+            Assert.Equal(vertical ? "rgb(1, 2, 3)" : "rgb(4, 5, 6)",
+                engine.GetCascadedDeclaredValues(element).GetValueOrDefault("color"));
+        }
+
+        // The root, and the container that each level but the last has the next one in.
+        Assert.Equal(20, engine.WritingModeResolutionCount);
+    }
+
+    // The size on the inline axis needs layout, as a width does in a horizontal writing mode.
+    [Theory]
+    [InlineData("(min-height: 50px)", false)]
+    [InlineData("(inline-size)", false)]
+    [InlineData("(width = 800px)", true)]
+    public void Height_That_Needs_Layout_Is_No_Match_In_A_Vertical_Writing_Mode(string query, bool answer)
+    {
+        const string container = "container-type: inline-size; writing-mode: vertical-rl; width: 100px;";
+        AssertAnswerInNestedContainers(query, answer, SizeContainer, container);
+        AssertAnswerInNestedContainers(query, answer, SizeContainer, container + "height: 50%;");
+    }
+
+    // A style query is asked of the nearest element, also where a width next to it is not.
+    [Theory]
+    [InlineData("(style(--flag: inner) and (width = 800px))", true)]
+    [InlineData("(style(--flag: outer) and (width = 800px))", false)]
+    [InlineData("(style(--flag: inner) and (height = 100px))", true)]
+    public void A_Style_Query_Keeps_Its_Container_Next_To_A_Width(string query, bool answer) =>
+        AssertAnswerInNestedContainers(
+            query, answer, SizeContainer + "--flag: outer;", VerticalContainer + "--flag: inner;");
+
+    [Fact]
+    public void A_Pseudo_Element_Asks_Its_Element_On_The_Axis_That_One_Has()
+    {
+        var (engine, target) = BuildStyleScoped(
+            "div::before { color: red; } @container (height = 120px) { #target::before { color: rgb(1, 2, 3); } } " +
+            "@container (width = 800px) { #target::before { width: 1px; } }",
+            SizeContainer);
+        target.SetAttribute("id", "target");
+        target.SetAttribute("style", "container-type: inline-size; writing-mode: vertical-rl; width: 110px; height: 120px;");
+
+        var before = engine.GetCascadedDeclaredValues(target, "::before");
+        Assert.Equal("rgb(1, 2, 3)", before.GetValueOrDefault("color"));
+        Assert.Equal("1px", before.GetValueOrDefault("width"));
     }
 
     // A name that only a style container has names no size container.

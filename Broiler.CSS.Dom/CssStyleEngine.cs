@@ -80,7 +80,7 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
     // unlike the computed-style _cache, was previously recomputed from scratch each
     // time (linear selector scan of every UA + author rule). Cleared alongside
     // _cache in InvalidateAll, so it shares the exact same correctness lifecycle.
-    private readonly ConcurrentDictionary<(DomElement Element, string? Pseudo, bool IncludeInline, RenderMode Mode), IReadOnlyDictionary<string, string>> _declaredCascadeCache = [];
+    private readonly ConcurrentDictionary<(DomElement Element, string? Pseudo, bool IncludeInline, RenderMode Mode), DeclaredCascade> _declaredCascadeCache = [];
     // Memoizes the renderer-facing cascade projection — GetCascadedStyle's whole result, not just
     // the declared winners _declaredCascadeCache holds. Everything between the two (custom-property
     // and var() resolution, CSS-wide keywords, shorthand expansion, attr() substitution, relative
@@ -94,6 +94,12 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
     // own cascade, finalized. Every descendant's map starts from it, so without the memo each element's
     // styles rebuilt the maps of all its ancestors. Same lifecycle and generation guard as the others.
     private readonly ConcurrentDictionary<(DomElement Element, RenderMode Mode), IReadOnlyDictionary<string, string>> _customPropertyCache = new();
+    // The inline axis that the ancestors of size containers pass down with their writing mode
+    // (InheritedInlineAxis), by render mode. Most documents declare none, and without the memo each
+    // container would mean a walk up to the root. Same lifecycle and generation guard as the others, but
+    // not sharded, and guarded by _sync: it is asked once for each container and not for each query, so
+    // that to fill and to clear a ConcurrentDictionary would cost more than the lock does.
+    private readonly Dictionary<RenderMode, Dictionary<DomElement, ContainerAxes>> _inheritedInlineAxes = [];
     // Bumped by InvalidateAll; a declared-cascade computation captures it up front and
     // only memoizes its result if it is unchanged at the end, so a mid-cascade
     // stylesheet re-sync (host callback during selector matching, see the _sheets
@@ -873,6 +879,21 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
     }
 
     /// <summary>
+    /// What <see cref="GetCascadedDeclarationMap"/> memoizes: the winning declarations of one element or
+    /// pseudo-element, and the size container they make of the element, if a query has asked for that.
+    /// </summary>
+    /// <remarks>
+    /// Every container rule an element may match asks about the same container again. Kept with the cascade,
+    /// which the search has at hand, the container costs no look-up of its own, and is forgotten when the
+    /// cascade is. Any thread may set it, to one that is the same as any other's.
+    /// </remarks>
+    private sealed class DeclaredCascade(int capacity)
+        : Dictionary<string, string>(capacity, StringComparer.OrdinalIgnoreCase)
+    {
+        public ContainerBox? Container { get; set; }
+    }
+
+    /// <summary>
     /// Returns the cascade-winning declared values (registered stylesheets, plus the
     /// inline declaration block when <paramref name="includeInlineStyle"/> is set) for
     /// (<paramref name="element"/>, <paramref name="pseudoElement"/>), memoized for the
@@ -882,7 +903,7 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
     /// governs the computed-style <see cref="_cache"/> — and a generation guard skips
     /// caching a result whose computation raced an invalidation.
     /// </summary>
-    private IReadOnlyDictionary<string, string> GetCascadedDeclarationMap(
+    private DeclaredCascade GetCascadedDeclarationMap(
         DomElement element,
         string? pseudoElement,
         bool includeInlineStyle)
@@ -919,7 +940,7 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
     /// Runs the cascade <see cref="GetCascadedDeclarationMap"/> memoizes: the sheets' rules, then the
     /// declarations of <paramref name="inline"/>, the element's inline declaration block, if any.
     /// </summary>
-    private Dictionary<string, string> ComputeCascadedDeclarationMap(
+    private DeclaredCascade ComputeCascadedDeclarationMap(
         DomElement element,
         string? pseudoElement,
         string? inline,
@@ -993,7 +1014,7 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
             }
         }
 
-        var map = new Dictionary<string, string>(winners.Count, StringComparer.OrdinalIgnoreCase);
+        var map = new DeclaredCascade(winners.Count);
         foreach (var (prop, head) in winners)
         {
             var current = head;
