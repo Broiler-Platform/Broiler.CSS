@@ -15,8 +15,8 @@ public sealed partial class CssStyleEngine
     /// <summary>
     /// Public entry point to the CSS shorthand-expansion pass. Given a property map, fills in
     /// longhand properties for any shorthands present (font, margin/padding/border families, inset,
-    /// background, outline, container, and the flow-relative ones of CSS Logical Properties, whose
-    /// longhands are flow-relative as well). Additive and idempotent:
+    /// background, list-style, outline, container, and the flow-relative ones of CSS Logical
+    /// Properties, whose longhands are flow-relative as well). Additive and idempotent:
     /// it never removes the shorthand key and never overwrites a longhand that is already present.
     /// This is the single canonical implementation — <c>Broiler.HtmlBridge</c> routes its
     /// computed/declared style maps through it instead of a bridge-private copy that could drift
@@ -72,6 +72,9 @@ public sealed partial class CssStyleEngine
 
         if (computed.TryGetValue("background", out var bgVal))
             ExpandBackgroundShorthand(computed, bgVal);
+
+        if (computed.TryGetValue("list-style", out var listStyleVal))
+            ExpandListStyleShorthand(computed, listStyleVal);
 
         if (computed.TryGetValue("container", out var containerVal))
             ExpandContainerShorthand(computed, containerVal);
@@ -579,6 +582,40 @@ public sealed partial class CssStyleEngine
     }
 
     /// <summary>
+    /// CSS Lists 3 §3.5: sets the position, the image and the type of a list item's marker, and always all three. A
+    /// <c>none</c> is for the type if there is no other, and the image has none anyway.
+    /// </summary>
+    private static void ExpandListStyleShorthand(IDictionary<string, string> computed, string value)
+    {
+        if (TryExpandCssWideKeyword(computed, value, "list-style-position", "list-style-image", "list-style-type"))
+            return;
+
+        var parts = SplitCssValues(SeparateParts(value));
+        if (parts.Length == 0)
+            return;
+
+        string? position = null, image = null, type = null;
+        var hasNone = false;
+        foreach (var part in parts)
+        {
+            var lower = part.ToLowerInvariant();
+            switch (ListStyleLonghandOf(lower))
+            {
+                case "list-style-position" when position is null: position = lower; break;
+                case "list-style-image": image ??= part; break;
+                case null: hasNone = true; break;
+
+                // A name that a sheet defines keeps its case.
+                default: type ??= IsAcceptableDeclarationValue("list-style-type", lower) ? lower : part; break;
+            }
+        }
+
+        computed.TryAdd("list-style-position", position ?? CssInitialValues["list-style-position"]);
+        computed.TryAdd("list-style-image", image ?? CssInitialValues["list-style-image"]);
+        computed.TryAdd("list-style-type", type ?? (hasNone ? "none" : CssInitialValues["list-style-type"]));
+    }
+
+    /// <summary>
     /// CSS Conditional 5 §container-shorthand: sets <c>container-name</c> and <c>container-type</c>, and
     /// always both. Otherwise a type declared earlier would survive <c>container: main</c>.
     /// </summary>
@@ -656,16 +693,31 @@ public sealed partial class CssStyleEngine
     }
 
     /// <summary>
-    /// Splits <paramref name="value"/> at the white space outside parentheses. With <paramref name="slash"/>,
-    /// a slash there is a part too, with white space around it or not: <c>center/cover</c> is three.
+    /// Splits <paramref name="value"/> at the white space outside parentheses and strings. With
+    /// <paramref name="slash"/>, a slash there is a part too, with white space around it or not:
+    /// <c>center/cover</c> is three.
     /// </summary>
     private static string[] SplitCssValues(string value, bool slash = false)
     {
         var parts = new List<string>();
         var sb = new StringBuilder();
         int depth = 0;
+        char quote = '\0';
+        bool afterBackslash = false;
         foreach (char c in value)
         {
+            bool isEscaped = afterBackslash;
+            afterBackslash = c == '\\' && !isEscaped;
+            if (quote != '\0' || (c is '"' or '\'' && !isEscaped))
+            {
+                sb.Append(c);
+                if (quote == '\0')
+                    quote = c;
+                else if (c == quote && !isEscaped)
+                    quote = '\0';
+                continue;
+            }
+
             if (c == '(') depth++;
             else if (c == ')' && depth > 0) depth--;
 

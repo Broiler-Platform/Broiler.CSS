@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Concurrent;
+using System.Collections.Frozen;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
@@ -689,16 +690,39 @@ public sealed partial class CssStyleEngine
 
     // Canonical initial-value and inherited-property tables live in the shared
     // CssComputedDefaults so the engine and bridge/layout consumers cannot drift.
-    // The colors of the borders are the keyword here that they are initially, as an element inherits that and no
+    // A color that is that of the text, as of a border, is the keyword for it here, as an element inherits that and no
     // color. The shared table has what it comes to for a text with its initial color.
     private static readonly Dictionary<string, string> CssInitialValues = CssComputedDefaults.InitialValues.ToDictionary(
         static entry => entry.Key,
-        static entry => entry.Key.StartsWith("border-", StringComparison.Ordinal) && entry.Key.EndsWith("-color", StringComparison.Ordinal)
+        static entry => entry.Key.EndsWith("-color", StringComparison.Ordinal) && entry.Value == "rgb(0, 0, 0)"
             ? "currentcolor"
             : entry.Value,
         StringComparer.OrdinalIgnoreCase);
 
     private static readonly IReadOnlySet<string> CssInheritedProperties = CssComputedDefaults.InheritedProperties;
+
+    /// <summary>
+    /// The inherited properties that every computed style has. The renderer also gets what <c>unset</c> comes to for
+    /// one of them.
+    /// </summary>
+    private static readonly string[] CommonInheritedProperties =
+    [
+        "color", "cursor", "font-family", "font-size", "font-style", "font-variant", "font-weight", "letter-spacing",
+        "line-height", "text-align", "text-align-last", "text-indent", "text-shadow", "text-transform", "visibility",
+        "white-space", "word-spacing", "writing-mode",
+    ];
+
+    /// <summary>
+    /// The initial values of the other inherited properties. A computed style has one of them only if the element or an
+    /// ancestor declares it, and reads as the initial value otherwise. The renderer inherits it by itself.
+    /// </summary>
+    private static readonly FrozenDictionary<string, string> RareInitialValues = CssInheritedProperties
+        .Except(CommonInheritedProperties)
+        .ToFrozenDictionary(static property => property, static property => CssInitialValues[property], StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>The initial values that every computed style has, unless it has others.</summary>
+    private static readonly KeyValuePair<string, string>[] CommonInitialValues =
+        [.. CssInitialValues.Where(static entry => !RareInitialValues.ContainsKey(entry.Key))];
 
     [GeneratedRegex(@"attr\(\s*(?<name>[A-Za-z_][A-Za-z0-9_-]*)\s+type\(\s*<length>\s*\)\s*(?:,\s*(?<fallback>[^)]+?))?\s*\)", RegexOptions.IgnoreCase | RegexOptions.Compiled)]
     private static partial Regex LengthAttrRegex();

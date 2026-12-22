@@ -29,6 +29,7 @@ public sealed class CssComputedDefaultsTests
     [InlineData("text-align-last", true)]
     [InlineData("writing-mode", true)]
     [InlineData("pointer-events", true)]
+    [InlineData("List-Style-Type", true)]
     [InlineData("width", false)]
     [InlineData("margin-top", false)]
     [InlineData("display", false)]
@@ -36,6 +37,12 @@ public sealed class CssComputedDefaultsTests
     {
         Assert.Equal(inherited, CssComputedDefaults.InheritedProperties.Contains(property));
     }
+
+    /// <summary>Without one, <c>initial</c> would come to the value of the parent.</summary>
+    [Fact]
+    public void Every_Inherited_Property_Has_An_Initial_Value() =>
+        Assert.All(CssComputedDefaults.InheritedProperties,
+            static property => Assert.False(string.IsNullOrWhiteSpace(CssComputedDefaults.InitialValues[property])));
 
     [Theory]
     [InlineData("div", "block")]

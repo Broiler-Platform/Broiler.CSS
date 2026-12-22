@@ -273,6 +273,9 @@ public sealed partial class CssStyleEngine
                     or "armenian" or "georgian" or "lower-alpha" or "upper-alpha"
                     or "none";
 
+            case "list-style":
+                return IsListStyle(SplitCssValues(SeparateParts(v)));
+
             case "border-style":
                 return IsBorderStyleList(v, 4);
 
