@@ -131,8 +131,13 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
 
         if (compound.Type is { } type && !AsciiEquals(element.LocalName, type))
             return false;
-        if (compound.Id is { } id && !string.Equals(element.Id, id, StringComparison.Ordinal))
-            return false;
+        // An element has one id, so two different ones match nothing.
+        foreach (var id in compound.Ids)
+        {
+            if (!string.Equals(element.Id, id, StringComparison.Ordinal))
+                return false;
+        }
+
         if (compound.Classes.Length > 0 && !HasClasses(element.ClassName, compound.Classes))
             return false;
 
@@ -160,7 +165,7 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
     /// <param name="StripsPseudoElement">Whether a <c>::</c> pseudo-element was cut off the end.</param>
     /// <param name="PseudoClasses">Its pseudo-classes in order, each name in lower case and its argument trimmed.</param>
     /// <param name="Type">The type selector, unescaped, or null for none or <c>*</c>.</param>
-    /// <param name="Id">The id selector, unescaped, or null.</param>
+    /// <param name="Ids">The id selectors, unescaped.</param>
     /// <param name="Classes">The class selectors, unescaped.</param>
     /// <param name="Attributes">The attribute selectors outside any pseudo-class.</param>
     /// <param name="ScannedLeniently">Whether the scan skipped something it does not model.</param>
@@ -169,7 +174,7 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
         bool StripsPseudoElement,
         PseudoClass[] PseudoClasses,
         string? Type,
-        string? Id,
+        string[] Ids,
         string[] Classes,
         AttributeFilter[] Attributes,
         bool ScannedLeniently);
@@ -261,7 +266,7 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
         }
 
         string? type = null;
-        string? id = null;
+        var ids = new List<string>();
         var classes = new List<string>();
         var scannedLeniently = false;
         for (var index = 0; index < compound.Length;)
@@ -269,7 +274,7 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
             switch (compound[index])
             {
                 case '#':
-                    id = ReadName(compound, ref index);
+                    ids.Add(Unescape(ReadName(compound, ref index)));
                     break;
                 case '.':
                     classes.Add(Unescape(ReadName(compound, ref index)));
@@ -305,7 +310,7 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
             stripsPseudoElement,
             pseudoClasses,
             type is not null && type != "*" ? Unescape(type) : null,
-            id is null ? null : Unescape(id),
+            [.. ids],
             [.. classes],
             [.. attributes],
             scannedLeniently);
@@ -691,12 +696,16 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
             return false;
         if (filter.InNoNamespace && !HasAttributeInNoNamespace(element, filter.Name))
             return false;
+        return MatchesValue(actual, filter,
+            filter.CaseInsensitive ?? (filter.Operator is not null && HasCaseInsensitiveValue(element, filter.Name)));
+    }
+
+    private static bool MatchesValue(string actual, AttributeFilter filter, bool ignoresCase)
+    {
         if (filter.Operator is null || filter.Value is null)
             return true;
 
-        var comparison = filter.CaseInsensitive ?? HasCaseInsensitiveValue(element, filter.Name)
-            ? StringComparison.OrdinalIgnoreCase
-            : StringComparison.Ordinal;
+        var comparison = ignoresCase ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
         return filter.Operator switch
         {
             "=" => string.Equals(actual, filter.Value, comparison),
@@ -707,6 +716,29 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
             "*=" => actual.Contains(filter.Value, comparison),
             _ => false,
         };
+    }
+
+    /// <summary>
+    /// Whether <paramref name="selector"/>, an attribute selector on <c>class</c> with its brackets, answers
+    /// differently for two values of the attribute; <see langword="null"/> stands for an element without
+    /// one. True as well for a selector this cannot read.
+    /// </summary>
+    /// <remarks>
+    /// For <see cref="CascadeInvalidationSet"/>, and answered by the matcher's own test, so that the two
+    /// cannot disagree. Only for <c>class</c>: whether the case of its value counts does not depend on the
+    /// element.
+    /// </remarks>
+    internal static bool ClassSelectorTellsApart(string selector, string? first, string? second)
+    {
+        if (ParseCompound(selector) is not { ScannedLeniently: false, Attributes: [var filter] } ||
+            !AsciiEquals(filter.Name, "class"))
+        {
+            return true;
+        }
+
+        return Matches(first) != Matches(second);
+
+        bool Matches(string? value) => value is not null && MatchesValue(value, filter, filter.CaseInsensitive ?? false);
     }
 
     // On its own, so that MatchesAttribute has no closure to allocate for every selector it tests.
@@ -919,8 +951,13 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
         return true;
     }
 
-    private static bool IsEmpty(DomElement element) =>
-        element.ChildNodes.All(child => child is DomComment || child is DomText text && text.Data.Length == 0);
+    private static bool IsEmpty(DomElement element) => !element.ChildNodes.Any(IsContent);
+
+    /// <summary>
+    /// Whether <paramref name="child"/> keeps its parent from being <c>:empty</c>: anything does but a
+    /// comment, or a text node without text.
+    /// </summary>
+    internal static bool IsContent(DomNode child) => child is not (DomComment or DomText { Data.Length: 0 });
 
     private static bool IsRoot(DomElement element) =>
         element.ParentNode is DomDocument || element.ParentNode is DomElement parent && parent.LocalName.StartsWith('#');

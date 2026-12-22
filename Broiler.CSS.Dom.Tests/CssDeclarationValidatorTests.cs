@@ -33,9 +33,11 @@ public sealed class CssDeclarationValidatorTests
     [InlineData("position", "revert-layer", true)]
     [InlineData("display", "var(--d)", true)]
     [InlineData("color", "env(safe-area-inset-top)", true)]
-    // Empty / whitespace is never acceptable.
+    // Empty / whitespace is acceptable for a custom property alone.
     [InlineData("color", "", false)]
     [InlineData("color", "   ", false)]
+    [InlineData("--custom", "", true)]
+    [InlineData("--custom", "   ", true)]
     // Unknown vendor-prefixed color values are rejected; standard prefixes pass.
     [InlineData("color", "-acid3-bogus", false)]
     [InlineData("color", "-webkit-link", true)]
@@ -104,5 +106,6 @@ public sealed class CssDeclarationValidatorTests
     public void IsAcceptableDeclarationValue_Treats_Null_Value_As_Unacceptable()
     {
         Assert.False(CssDeclarationValidator.IsAcceptableDeclarationValue("color", null!));
+        Assert.False(CssDeclarationValidator.IsAcceptableDeclarationValue("--custom", null!));
     }
 }

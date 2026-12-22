@@ -27,7 +27,7 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
 {
     private readonly CssSelectorMatcher _matcher = new(stateProvider);
     // Guards the fields that are read-modify-written as a unit — _sheets, _observedDocuments,
-    // _registrations, _cacheGeneration, _sheetGeneration, and the rule index. The engine is
+    // _registrations, _cacheGeneration, _hasMemoizedResults, _sheetGeneration, and the rule index. The engine is
     // re-entered concurrently: the HtmlBridge's GetComputedProps routes through this engine's
     // sparse projection, and JS continuations dispatched on ThreadPool threads run that
     // computed-style/geometry work concurrently with the main-thread layout pass — a plain
@@ -99,9 +99,15 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
     // stylesheet re-sync (host callback during selector matching, see the _sheets
     // snapshot note in GetCascadedDeclarationMap) can never store a stale entry.
     private int _cacheGeneration;
+    // Whether a memo has held a result since InvalidateAll last cleared them. It runs for every DOM change,
+    // and a run of changes finds nothing to clear after the first. Asking the memos themselves is slow:
+    // ConcurrentDictionary.IsEmpty takes every lock of an empty dictionary, and one that has held a
+    // document's styles keeps hundreds of them.
+    private bool _hasMemoizedResults;
     // Bumped only when the *stylesheets* or the environment change — never by a DOM mutation.
     // The rule index is a function of the sheets alone, and _cacheGeneration is bumped on every
-    // mutation, so keying the index on that would rebuild it constantly for no reason.
+    // mutation that could affect a style, so keying the index on that would rebuild it constantly for
+    // no reason.
     private int _sheetGeneration;
     // The cascade rule indexes for _sheetGeneration, one per render mode, each built on first use
     // (multithreading roadmap item #11). Building evaluates @media and @supports, and both read the
@@ -140,52 +146,6 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
         InvalidateAll();
     }
 
-    /// <summary>
-    /// Clears all memoized cascade/computed-style results. The HtmlBridge calls this when
-    /// it mutates the inline source supplied via <see cref="SetInlineStyleSource"/> — a
-    /// change the engine's DOM-mutation subscription does not observe.
-    /// </summary>
-    public void InvalidateComputedStyleCaches() => InvalidateAll();
-
-    /// <summary>
-    /// Clears the memoized results of <paramref name="elements"/>, and of no other element: for a host
-    /// that knows how far a change reaches. Every element whose style can depend on the change must be
-    /// in the set — those a selector reaches through it, and those that inherit from them.
-    /// </summary>
-    /// <remarks>
-    /// A pointer that moves from one table row to the next changes the state of a few elements, and a
-    /// sheet that styles <c>tr:hover &gt; td</c> restyles them and their descendants. Clearing every
-    /// element's results for it made the next query of any element in the document resolve it again.
-    /// The generation still moves, so a result being computed while the change happened is not stored.
-    /// </remarks>
-    public void InvalidateComputedStyleCaches(IReadOnlySet<DomElement> elements)
-    {
-        ArgumentNullException.ThrowIfNull(elements);
-        if (elements.Count == 0)
-            return;
-
-        lock (_sync)
-        {
-            _cacheGeneration++;
-            Remove(_cache, elements, static key => key.Element);
-            Remove(_sparseCache, elements, static key => key.Element);
-            Remove(_declaredCascadeCache, elements, static key => key.Element);
-            Remove(_cascadedStyleCache, elements, static key => key.Element);
-            Remove(_customPropertyCache, elements, static key => key.Element);
-        }
-
-        static void Remove<TKey, TValue>(ConcurrentDictionary<TKey, TValue> cache, IReadOnlySet<DomElement> elements,
-            Func<TKey, DomElement> elementOf)
-            where TKey : notnull
-        {
-            foreach (var entry in cache)
-            {
-                if (elements.Contains(elementOf(entry.Key)))
-                    cache.TryRemove(entry.Key, out _);
-            }
-        }
-    }
-
     /// <summary>Registers a parsed stylesheet under the given cascade origin.</summary>
     public void AddStyleSheet(CssStyleSheet sheet, CssOrigin origin = CssOrigin.Author)
     {
@@ -194,6 +154,7 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
         {
             _sheets.Add(new StyleSheetEntry(sheet, origin));
             _sheetGeneration++;
+            ForgetWhatRulesSee();
             InvalidateAll();
         }
     }
@@ -223,6 +184,7 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
                 return;
             _sheets.Clear();
             _sheetGeneration++;
+            ForgetWhatRulesSee();
             InvalidateAll();
         }
     }
@@ -526,27 +488,6 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
     private static readonly IReadOnlyDictionary<string, string> EmptyReadOnlyMap =
         new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
 
-    // The generation guard every memo in this engine publishes through (see the _sync note at the
-    // top): capture _cacheGeneration before computing, and store only if no InvalidateAll ran in
-    // between. The compare and the store take _sync, the lock InvalidateAll bumps and clears under,
-    // so an invalidation lands either before the store (which then rejects the result) or after it
-    // (which then clears the entry), never between the two.
-    private int CaptureCacheGeneration()
-    {
-        lock (_sync)
-            return _cacheGeneration;
-    }
-
-    private void StoreIfCurrent<TKey, TValue>(ConcurrentDictionary<TKey, TValue> cache, TKey key, TValue value, int generation)
-        where TKey : notnull
-    {
-        lock (_sync)
-        {
-            if (generation == _cacheGeneration)
-                cache[key] = value;
-        }
-    }
-
     private Dictionary<string, string> ComputeCascadedStyle(
         DomElement element,
         string? pseudoElement,
@@ -564,14 +505,13 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
         // the inline declaration block at author origin with inline specificity.
         // 2. Custom properties: inheritance, registered defaults, var().
         var computed = CreateStyleMap(element, pseudoElement, includeInlineStyle);
-        ResolveKnownCustomProperties(computed);
 
         // 3. CSS-wide keywords (initial/unset/revert resolved; inherit preserved here).
         ResolveCssWideKeywordProperties(computed, parentProps);
 
         // 4. Shorthand expansion and attr() length substitution.
         ExpandCssShorthands(computed);
-        ResolveLengthAttrFunctions(computed, element);
+        ResolveLengthAttrFunctions(computed, element, _attributesReadByAttr);
 
         // 5. Relative font-weight keywords need the inherited numeric weight.
         ResolveFontWeightKeywords(computed, parentProps);
@@ -844,14 +784,13 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
         // 3. Custom properties: resolve inheritance, registered defaults, and var().
         var computed = CreateStyleMap(element, pseudoElement, includeInlineStyle: true,
             room: backfillInitials ? CssInitialValues.Count : CssInheritedProperties.Count);
-        ResolveKnownCustomProperties(computed);
 
         // 4. CSS-wide keywords (initial / unset / revert; inherit preserved).
         ResolveCssWideKeywordProperties(computed, parentStyle);
 
         // 5. Shorthand expansion and attr() length substitution.
         ExpandCssShorthands(computed);
-        ResolveLengthAttrFunctions(computed, element);
+        ResolveLengthAttrFunctions(computed, element, _attributesReadByAttr);
 
         // 6. Relative font-weight keywords need the inherited numeric weight.
         ResolveFontWeightKeywords(computed, parentStyle);
@@ -900,7 +839,8 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
 
     /// <summary>
     /// The map a style is computed in: the cascaded declarations of the element (or of its
-    /// pseudo-element), with its resolved custom properties in place of the declared ones.
+    /// pseudo-element), their <c>var()</c> and <c>env()</c> functions substituted, with its resolved
+    /// custom properties in place of the declared ones. An invalid value is empty.
     /// </summary>
     /// <param name="room">How many more properties the caller expects to add.</param>
     private Dictionary<string, string> CreateStyleMap(
@@ -912,15 +852,23 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
         var declared = GetCascadedDeclarationMap(element, pseudoElement, includeInlineStyle);
         var customProperties = GetResolvedCustomProperties(element, pseudoElement, declared);
         var map = new Dictionary<string, string>(declared.Count + customProperties.Count + room, StringComparer.OrdinalIgnoreCase);
+        Func<string, string?> valueOf = name => customProperties.GetValueOrDefault(name);
         foreach (var kv in declared)
         {
+            // A reference to an empty property leaves the space around it, which is no part of a value
+            // at either end.
             if (!IsCustomProperty(kv.Key))
-                map.Add(kv.Key, kv.Value);
+                Add(kv.Key, ResolveKnownCustomProperties(kv.Value, valueOf).Trim());
         }
 
+        // A custom property is there also when it is invalid. The renderer would look for one that is
+        // missing further up the tree.
         foreach (var kv in customProperties)
-            map.Add(kv.Key, kv.Value);
+            Add(kv.Key, kv.Value);
         return map;
+
+        void Add(string name, string value) =>
+            map.Add(name, value == CustomPropertyInvalidMarker ? string.Empty : value);
     }
 
     /// <summary>

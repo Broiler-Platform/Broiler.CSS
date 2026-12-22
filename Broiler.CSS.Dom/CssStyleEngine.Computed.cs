@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
@@ -10,15 +11,19 @@ using Broiler.Dom;
 namespace Broiler.CSS.Dom;
 
 // Property metadata tables, custom-property resolution, attr() substitution,
-// form-control sizing, logical-size aliases, and mutation-driven cache
-// invalidation for the computed-style engine.
+// form-control sizing and logical-size aliases for the computed-style engine.
 public sealed partial class CssStyleEngine
 {
     private sealed class CustomPropertyRegistration
     {
         public bool Inherits { get; init; } = true;
 
+        /// <summary>Null if none is registered, which makes it the guaranteed-invalid value.</summary>
         public string? InitialValue { get; init; }
+
+        /// <summary>Whether its syntax is <c>*</c>. Such a property keeps an invalid value, and one of
+        /// another syntax is <c>unset</c> instead.</summary>
+        public bool IsUniversal { get; init; } = true;
     }
 
     private Dictionary<string, CustomPropertyRegistration>? _registrations;
@@ -72,11 +77,14 @@ public sealed partial class CssStyleEngine
                 if (name.StartsWith("--", StringComparison.Ordinal))
                 {
                     var inheritsValue = declarations.GetPropertyValue("inherits");
+                    var initialValue = declarations.GetPropertyValue("initial-value");
                     registrations[name] = new CustomPropertyRegistration
                     {
                         Inherits = inheritsValue is null ||
                                    !inheritsValue.Trim().Equals("false", StringComparison.OrdinalIgnoreCase),
-                        InitialValue = declarations.GetPropertyValue("initial-value"),
+                        InitialValue = string.IsNullOrWhiteSpace(initialValue) ? null : initialValue,
+                        IsUniversal = declarations.GetPropertyValue("syntax") is not { } syntax ||
+                                      syntax.AsSpan().Trim().Trim("\"'").Trim() is "*",
                     };
                 }
             }
@@ -187,113 +195,157 @@ public sealed partial class CssStyleEngine
     /// <summary>
     /// The resolved custom properties of an element or a pseudo-element: <paramref name="parentResolved"/>,
     /// those of the element it inherits from, less the registered ones that do not inherit, with the
-    /// custom properties among <paramref name="declared"/>, its cascade, over them, finalized.
+    /// custom properties among <paramref name="declared"/>, its cascade, over them. One whose value is
+    /// invalid has the <see cref="CustomPropertyInvalidMarker"/>, for a child to inherit.
     /// </summary>
     private static IReadOnlyDictionary<string, string> ResolveCustomProperties(IReadOnlyDictionary<string, string> declared,
         IReadOnlyDictionary<string, string> parentResolved, Dictionary<string, CustomPropertyRegistration> registrations)
     {
-        // An element that declares none has its parent's, already finalized, unless an @property rule
+        // An element that declares none has its parent's, already resolved, unless an @property rule
         // stops one from inheriting. Most elements are like that: a page keeps its variables on :root.
         if (registrations.Count == 0 && !DeclaresCustomProperty(declared))
             return parentResolved;
 
+        // First what each property is without a declaration: inherited, or its initial value.
         var resolved = new Dictionary<string, string>(parentResolved.Count, StringComparer.OrdinalIgnoreCase);
         foreach (var kv in parentResolved)
         {
-            if (!registrations.TryGetValue(kv.Key, out var registration) || registration.Inherits)
-                resolved[kv.Key] = kv.Value;
+            resolved[kv.Key] = registrations.TryGetValue(kv.Key, out var registration) && !registration.Inherits
+                ? registration.InitialValue ?? CustomPropertyInvalidMarker
+                : kv.Value;
         }
 
+        foreach (var (name, registration) in registrations)
+        {
+            if (registration.InitialValue is { } initial)
+                resolved.TryAdd(name, initial);
+        }
+
+        // Then the declarations, and last those that refer to other properties, which need the values
+        // these have here and not the text they are declared with.
+        Dictionary<string, PendingCustomProperty>? pending = null;
         foreach (var kv in declared)
         {
-            if (IsCustomProperty(kv.Key))
-                resolved[kv.Key] = kv.Value;
+            if (!IsCustomProperty(kv.Key))
+                continue;
+
+            if (ContainsSubstitutionFunction(kv.Value))
+                (pending ??= new(StringComparer.OrdinalIgnoreCase)).Add(kv.Key, new PendingCustomProperty(kv.Key, kv.Value));
+            else
+                DeclareCustomProperty(kv.Key, kv.Value, resolved, parentResolved, registrations);
         }
 
-        FinalizeResolvedCustomProperties(resolved, parentResolved, registrations);
+        if (pending is not null)
+            SubstituteCustomProperties(pending, resolved, parentResolved, registrations);
+
         return resolved;
     }
 
-    private static void FinalizeResolvedCustomProperties(Dictionary<string, string> resolved,
-        IReadOnlyDictionary<string, string>? parentResolved, Dictionary<string, CustomPropertyRegistration> registrations)
+    /// <summary>
+    /// Gives <paramref name="name"/> its declared <paramref name="value"/> in <paramref name="resolved"/>,
+    /// which holds what it is without a declaration. That is also what <c>unset</c> and the revert
+    /// keywords make of it.
+    /// </summary>
+    private static void DeclareCustomProperty(string name, string value, Dictionary<string, string> resolved,
+        IReadOnlyDictionary<string, string> parentResolved, Dictionary<string, CustomPropertyRegistration> registrations)
     {
-        for (var pass = 0; pass < MaxCustomPropertyResolutionPasses; pass++)
+        if (!IsCssWideKeyword(value))
+            resolved[name] = value;
+        else if (IsKeyword(value, "initial"))
+            resolved[name] = registrations.GetValueOrDefault(name)?.InitialValue ?? CustomPropertyInvalidMarker;
+        else if (IsKeyword(value, "inherit") && parentResolved.TryGetValue(name, out var inherited))
+            resolved[name] = inherited;
+    }
+
+    /// <summary>A declared custom property that has a <c>var()</c> or an <c>env()</c> to substitute.</summary>
+    private sealed class PendingCustomProperty(string name, string value)
+    {
+        public string Name => name;
+
+        public string Value => value;
+
+        /// <summary>Its index among the properties that wait for one another, or -1 before it is begun.</summary>
+        public int Position { get; set; } = -1;
+
+        /// <summary>The properties it refers to that have to come first.</summary>
+        public Queue<PendingCustomProperty> Awaited { get; } = new();
+
+        public bool InCycle { get; set; }
+    }
+
+    /// <summary>
+    /// Declares each of the <paramref name="pending"/> properties with its functions substituted, after
+    /// the ones it refers to.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Which ones it refers to shows only as it is substituted, because a fallback counts where it is
+    /// used and nowhere else. A property that comes upon others still pending waits for them, and is
+    /// substituted again when it has them all. It waits in a list, and not on the stack: a page can
+    /// chain more properties than a stack has room for.
+    /// </para>
+    /// <para>
+    /// One that comes upon a property waiting for it closes a cycle, and all from there on are in it.
+    /// They are invalid whatever fallbacks they have (CSS Variables 1 §2.3).
+    /// </para>
+    /// </remarks>
+    private static void SubstituteCustomProperties(Dictionary<string, PendingCustomProperty> pending,
+        Dictionary<string, string> resolved, IReadOnlyDictionary<string, string> parentResolved,
+        Dictionary<string, CustomPropertyRegistration> registrations)
+    {
+        // Each waits for the next.
+        var waiting = new List<PendingCustomProperty>();
+        foreach (var first in pending.Values.ToArray())
         {
-            var changed = false;
-            foreach (var (key, value) in SnapshotWhere(resolved, static (_, value) => ContainsSubstitutionFunction(value)))
+            Begin(first);
+            while (waiting.Count > 0)
             {
-                var normalized = ResolveKnownCustomProperties(value, resolved);
-                if (string.Equals(normalized, value, StringComparison.Ordinal))
+                var property = waiting[^1];
+                if (property.Awaited.TryDequeue(out var awaited))
+                {
+                    Begin(awaited);
+                    continue;
+                }
+
+                var value = ResolveKnownCustomProperties(property.Value, name =>
+                {
+                    if (!pending.TryGetValue(name, out var other))
+                        return resolved.GetValueOrDefault(name, CustomPropertyInvalidMarker);
+
+                    if (other.Position < 0)
+                    {
+                        property.Awaited.Enqueue(other);
+                    }
+                    else
+                    {
+                        for (var index = other.Position; index < waiting.Count; index++)
+                            waiting[index].InCycle = true;
+                    }
+
+                    // What this comes to is not used. Any valid value does, so that no fallback is read.
+                    return string.Empty;
+                });
+
+                if (property.Awaited.Count > 0)
                     continue;
 
-                resolved[key] = normalized;
-                changed = true;
+                waiting.RemoveAt(waiting.Count - 1);
+                pending.Remove(property.Name);
+                if (!property.InCycle && value != CustomPropertyInvalidMarker)
+                    DeclareCustomProperty(property.Name, value, resolved, parentResolved, registrations);
+                else if (registrations.GetValueOrDefault(property.Name) is not { IsUniversal: false })
+                    resolved[property.Name] = CustomPropertyInvalidMarker;
             }
-
-            if (ResolveCssWideKeywordCustomProperties(resolved, parentResolved, registrations))
-                changed = true;
-            if (ApplyRegisteredCustomPropertyDefaults(resolved, parentResolved, registrations))
-                changed = true;
-
-            if (!changed)
-                break;
         }
-    }
 
-    private static bool ApplyRegisteredCustomPropertyDefaults(Dictionary<string, string> resolved,
-        IReadOnlyDictionary<string, string>? parentResolved, Dictionary<string, CustomPropertyRegistration> registrations)
-    {
-        var changed = false;
-        foreach (var (propertyName, registration) in registrations)
+        void Begin(PendingCustomProperty property)
         {
-            if (resolved.ContainsKey(propertyName))
-                continue;
+            if (property.Position >= 0)
+                return;
 
-            if (registration.Inherits &&
-                parentResolved != null &&
-                parentResolved.TryGetValue(propertyName, out var inheritedValue))
-            {
-                resolved[propertyName] = inheritedValue;
-                changed = true;
-            }
-            else if (!string.IsNullOrWhiteSpace(registration.InitialValue))
-            {
-                resolved[propertyName] = registration.InitialValue!;
-                changed = true;
-            }
+            property.Position = waiting.Count;
+            waiting.Add(property);
         }
-
-        return changed;
-    }
-
-    private static bool ResolveCssWideKeywordCustomProperties(Dictionary<string, string> resolved, 
-        IReadOnlyDictionary<string, string>? parentResolved, Dictionary<string, CustomPropertyRegistration> registrations)
-    {
-        var changed = false;
-        foreach (var (key, value) in SnapshotWhere(resolved, static (_, value) => IsCssWideKeyword(value)))
-        {
-            registrations.TryGetValue(key, out var registration);
-            string? parentValue = null;
-            parentResolved?.TryGetValue(key, out parentValue);
-
-            // `unset` and the revert keywords inherit unless the property is registered not to.
-            var inherits = IsKeyword(value, "inherit") ||
-                (!IsKeyword(value, "initial") && registration is not { Inherits: false });
-            var replacement = (inherits ? parentValue : null) ?? registration?.InitialValue;
-
-            if (string.IsNullOrWhiteSpace(replacement))
-            {
-                resolved.Remove(key);
-                changed = true;
-            }
-            else if (!string.Equals(value, replacement, StringComparison.Ordinal))
-            {
-                resolved[key] = replacement;
-                changed = true;
-            }
-        }
-
-        return changed;
     }
 
     // ---- attr() length substitution ---------------------------------------
@@ -304,7 +356,15 @@ public sealed partial class CssStyleEngine
     /// fallback), keeping only recognizable lengths. Exposed as the single canonical
     /// implementation so bridge/layout consumers no longer maintain a private copy.
     /// </summary>
-    public static void ResolveLengthAttrFunctions(IDictionary<string, string> computed, DomElement element)
+    public static void ResolveLengthAttrFunctions(IDictionary<string, string> computed, DomElement element) =>
+        ResolveLengthAttrFunctions(computed, element, read: null);
+
+    // The attributes attr() has read for a result, wherever it was written: in a sheet, in an inline
+    // style, or put together from a custom property. A write of one of them can change that result.
+    private readonly ConcurrentDictionary<string, bool> _attributesReadByAttr = new(StringComparer.OrdinalIgnoreCase);
+
+    private static void ResolveLengthAttrFunctions(IDictionary<string, string> computed, DomElement element,
+        ConcurrentDictionary<string, bool>? read)
     {
         foreach (var (key, value) in SnapshotWhere(computed, static (_, value) =>
             value is not null && value.Contains("attr(", StringComparison.OrdinalIgnoreCase)))
@@ -317,6 +377,7 @@ public sealed partial class CssStyleEngine
                     var fallback = match.Groups["fallback"].Success
                         ? match.Groups["fallback"].Value.Trim()
                         : string.Empty;
+                    read?.TryAdd(attrName, true); // Before the value is read, so that a write after that finds it.
                     var attributeValue = Attr(element, attrName)?.Trim() ?? string.Empty;
 
                     if (!string.IsNullOrEmpty(attributeValue) && IsRecognizedLengthValue(attributeValue))
@@ -410,6 +471,17 @@ public sealed partial class CssStyleEngine
         if (!HasExplicitPhysicalOrLogicalSize(computed, "height", vertical ? "inline-size" : "block-size") && physicalHeight > 0)
             computed["height"] = FormatPx(physicalHeight);
     }
+
+    /// <summary>
+    /// Whether <see cref="ApplyApproximateFormControlComputedSizes"/> reads <paramref name="attribute"/> of
+    /// <paramref name="element"/>. It also reads the text of a button.
+    /// </summary>
+    private static bool IsReadForFormControlSize(DomElement element, string attribute) => TagLower(element) switch
+    {
+        "input" => IsKeyword(attribute, "type") || IsKeyword(attribute, "value"),
+        "select" => IsKeyword(attribute, "multiple") || IsKeyword(attribute, "size"),
+        _ => false,
+    };
 
     private static void ApplyButtonLikeMultilineSizing(ref double logicalBlockSize, string? rawText)
     {
@@ -526,50 +598,6 @@ public sealed partial class CssStyleEngine
 
     private static string FormatPx(double value) =>
         $"{Math.Round(value).ToString(CultureInfo.InvariantCulture)}px";
-
-    // ---- Mutation-driven invalidation -------------------------------------
-
-    private void ObserveDocument(DomElement element)
-    {
-        if (element.OwnerDocument is not { } document)
-            return;
-
-        bool firstObservation;
-        lock (_sync)
-            firstObservation = _observedDocuments.Add(document);
-
-        // Subscribe outside the lock (event add is itself synchronized); the Add guard ensures
-        // exactly one subscription per document even under concurrent first-time observation.
-        if (firstObservation)
-            document.Mutated += OnDocumentMutated;
-    }
-
-    private void OnDocumentMutated(DomMutationRecord record) => InvalidateAll();
-
-    private void InvalidateAll()
-    {
-        // The generation bump and _registrations reset are under _sync (reentrant: callers such as
-        // AddStyleSheet already hold it). Bump first, inside the lock, and clear the memos inside
-        // it too: the caches are concurrent now and would not need the lock for their own sake,
-        // but the generation-guarded stores in GetCascadedStyle / GetCascadedDeclarationMap
-        // compare and publish under this same lock, and a clear that slipped between their
-        // compare and their store would leave a stale entry behind for good.
-        lock (_sync)
-        {
-            _cacheGeneration++;
-            _registrations = null;
-            if (!_cache.IsEmpty)
-                _cache.Clear();
-            if (!_declaredCascadeCache.IsEmpty)
-                _declaredCascadeCache.Clear();
-            if (!_cascadedStyleCache.IsEmpty)
-                _cascadedStyleCache.Clear();
-            if (!_sparseCache.IsEmpty)
-                _sparseCache.Clear();
-            if (!_customPropertyCache.IsEmpty)
-                _customPropertyCache.Clear();
-        }
-    }
 
     // ---- Property metadata -------------------------------------------------
 

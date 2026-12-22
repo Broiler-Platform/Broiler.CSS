@@ -76,6 +76,7 @@ public sealed class CssStyleEngineContainerQueryTests
     [InlineData("99px > width", false)]
     [InlineData("-5px < width", true)]
     [InlineData("width > calc(50px + 1px)", true)]
+    [InlineData("width > calc(min(50px, 200px))", true)]
     [InlineData("50px < width < 150px", true)]
     [InlineData("150px >= width >= 100px", true)]
     [InlineData("100px < width < 150px", false)]
@@ -92,6 +93,7 @@ public sealed class CssStyleEngineContainerQueryTests
     [InlineData("50px < 100px", false)]
     // Not a size this can compare with.
     [InlineData("width > 50%", false)]
+    [InlineData("width > min(0, 200px)", false)] // 0 is a number inside a function, and no length
     [InlineData("width > height", false)]
     [InlineData("height > 1px", false)]
     [InlineData("aspect-ratio > 1/2", false)]
@@ -306,6 +308,26 @@ public sealed class CssStyleEngineContainerQueryTests
             "@container style(--flag: on) { div { color: rgb(1, 2, 3); } }"));
 
         Assert.Equal("rgb(1, 2, 3)", engine.GetComputedStyle(target).GetPropertyValue("color"));
+    }
+
+    // The query compares the value the property has on the container. It compared the text it is declared
+    // with there, so that `--flag: inherit` matched nothing. The outcomes are Chromium's.
+    [Theory]
+    [InlineData("", "--flag: inherit;", true)]
+    [InlineData("", "--flag: unset;", true)]
+    [InlineData("", "--flag: initial;", false)]
+    [InlineData("", "--other: on; --flag: var(--other);", true)]
+    [InlineData("", "--flag: var(--none, on);", true)]
+    [InlineData("", "--flag: var(--none);", false)]
+    [InlineData("@property --flag { syntax: \"*\"; inherits: false; }", "color: red;", false)]
+    [InlineData("@property --flag { syntax: \"*\"; inherits: false; }", "--flag: inherit;", true)]
+    public void Style_Query_Compares_The_Resolved_Value(string registration, string containerInlineStyle, bool matches)
+    {
+        var (engine, target) = BuildStyleScoped(
+            registration + "html { --flag: on; } @container style(--flag: on) { div div { color: rgb(1, 2, 3); } }",
+            containerInlineStyle + "color: rgb(9, 9, 9);");
+
+        Assert.Equal(matches ? "rgb(1, 2, 3)" : "rgb(9, 9, 9)", ColorOf(engine, target));
     }
 
     // A style query on a non-custom property is not supported; it must fall through to
