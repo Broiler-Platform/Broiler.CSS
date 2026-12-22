@@ -399,8 +399,8 @@ public sealed class CssKernelTests
 
     /// <summary>
     /// The rule has the parent's selector as it is, and not what <c>&amp;</c> would make of it. There is one for
-    /// each run of declarations, in its place among the nested rules. The parent's own declarations go in front
-    /// of all nested rules, except for those that come after a group, which has to lose to them.
+    /// each run of declarations, in its place among the nested rules. Only what comes before all of these is the
+    /// parent's own. What came after a nested style rule used to be gathered in front of it as well.
     /// </summary>
     [Theory]
     [InlineData(".btn { &.x { @media all { color: red } } }", ".btn { } .btn.x { } @media all { .btn.x { color: red; } }")]
@@ -426,11 +426,18 @@ public sealed class CssKernelTests
     [InlineData(
         ".btn { @media all { .y { color: red }; ; .z { color: blue } } }",
         ".btn { } @media all { .btn .y { color: red; } .btn .z { color: blue; } }")]
+    [InlineData(".btn { .y { color: blue } color: red }", ".btn { } .btn .y { color: blue; } .btn { color: red; }")]
+    [InlineData(
+        ".btn { color: blue; & { color: red } color: green; margin: 0; .y { .z { width: 1px } height: 1px } height: 2px }",
+        ".btn { color: blue; } .btn { color: red; } .btn { color: green; margin: 0; } .btn .y { } .btn .y .z { width: 1px; } .btn .y { height: 1px; } .btn { height: 2px; }")]
+    // Only a style rule or a group comes between declarations. Other at-rules are not valid here.
+    [InlineData(".btn { .y { width: 1px } color: red; @layer base; margin: 0 }", ".btn { } .btn .y { width: 1px; } @layer base; .btn { color: red; margin: 0; }")]
+    [InlineData(".btn { color: blue; @font-face { src: url(x) } color: red }", ".btn { color: blue; color: red; } @font-face { src: url(x); }")]
+    [InlineData(".btn { @layer base; color: red }", ".btn { color: red; } @layer base;")]
     // As they were before
     [InlineData(".btn { @media all { & { color: red } } }", ".btn { } @media all { .btn { color: red; } }")]
     [InlineData("@media all { .btn { color: red } }", "@media all { .btn { color: red; } }")]
-    [InlineData(".btn { .y { color: blue } color: red }", ".btn { color: red; } .btn .y { color: blue; }")]
-    [InlineData(".btn { @layer base; color: red }", ".btn { color: red; } @layer base;")]
+    [InlineData(".btn { color: red; .y { color: blue } }", ".btn { color: red; } .btn .y { color: blue; }")]
     public void Nested_Declarations_Keep_Selector_And_Place(string css, string expected)
     {
         var sheet = new CssParser().ParseStyleSheet(css);
@@ -495,6 +502,17 @@ public sealed class CssKernelTests
         var sheet = new CssParser().ParseStyleSheet(":where(:scope) { @media all { .y { color: red } } }");
 
         Assert.Equal(":where(:scope) { } @media all { :where(:scope) .y { color: red; } }", OneLine(sheet));
+    }
+
+    [Fact]
+    public void Declarations_After_A_Nested_Rule_Have_A_Source_Range_Of_Their_Own()
+    {
+        const string css = ".a { top: 0; .b { top: 1px } left: 0; ; right: 0 }";
+        var sheet = new CssParser().ParseStyleSheet(css);
+
+        Assert.Equal(
+            [css, ".b { top: 1px }", "left: 0; ; right: 0"],
+            sheet.Rules.Cast<CssStyleRule>().Select(static rule => css.Substring(rule.Range.Start, rule.Range.Length)));
     }
 
     [Fact]
