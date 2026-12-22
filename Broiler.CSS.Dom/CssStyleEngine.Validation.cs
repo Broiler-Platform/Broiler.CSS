@@ -641,7 +641,7 @@ public sealed partial class CssStyleEngine
                     break;
 
                 var openParen = open + name.Length;
-                var closeParen = FindMatchingClosingParen(value, openParen);
+                var closeParen = CssSyntax.FindMatching(value, openParen, '(', ')');
                 if (closeParen < 0)
                     break;
 
