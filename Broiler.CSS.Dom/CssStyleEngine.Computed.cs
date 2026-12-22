@@ -270,17 +270,35 @@ public sealed partial class CssStyleEngine
     /// <param name="slot">The slot in the cascade that has the value, if it may come to a revert keyword.</param>
     private sealed class PendingCustomProperty(string name, string value, CascadeSlot? slot)
     {
+        private List<CustomPropertyReference> _references = ReferencesIn(value);
+        private int _read;
+
         public string Name => name;
 
         public string Value => value;
 
-        /// <summary>Its index among the properties that wait for one another, or -1 before it is begun.</summary>
-        public int Position { get; set; } = -1;
+        /// <summary>The reference that it has got to, or null when it has been through all that count.</summary>
+        public CustomPropertyReference? Reference => _read < _references.Count ? _references[_read] : null;
 
-        /// <summary>The properties it refers to that have to come first.</summary>
-        public Queue<PendingCustomProperty> Awaited { get; } = new();
+        /// <summary>Its number in the order in which the properties are begun, or 0 before it is.</summary>
+        public int Number { get; set; }
 
-        public bool InCycle { get; set; }
+        /// <summary>
+        /// The lowest number of the properties that it is known to be in a cycle with. That is its own if it
+        /// was begun before the others.
+        /// </summary>
+        public int Low { get; set; } = int.MaxValue;
+
+        public bool InCycle => Low <= Number;
+
+        /// <summary>
+        /// Whether it is begun, and is or may be in a cycle with a property that still waits. Who refers to it
+        /// is in that cycle too then.
+        /// </summary>
+        public bool IsOpen { get; set; }
+
+        /// <summary>Goes on to the next reference, in the fallback of this one or behind that.</summary>
+        public void GoOn(bool useFallback) => _read = useFallback ? _read + 1 : _references[_read].Next;
 
         /// <summary>
         /// Takes the value of the declaration below, which is then to be substituted, if this one's has come
@@ -294,6 +312,8 @@ public sealed partial class CssStyleEngine
 
             slot = lower;
             value = lower.Value;
+            _references = ReferencesIn(value);
+            _read = 0;
             return true;
         }
     }
@@ -304,63 +324,54 @@ public sealed partial class CssStyleEngine
     /// </summary>
     /// <remarks>
     /// <para>
-    /// Which ones it refers to shows only as it is substituted, because a fallback counts where it is
-    /// used and nowhere else. A property that comes upon others still pending waits for them, and is
-    /// substituted again when it has them all. It waits in a list, and not on the stack: a page can
-    /// chain more properties than a stack has room for.
+    /// Which ones it refers to shows only on the way, because a fallback counts where it is used and nowhere
+    /// else. So each goes through its references in the order they are written, and waits where it comes upon
+    /// a property that is not begun yet. This does not recurse, because a page can chain more properties than
+    /// the call stack has room for.
     /// </para>
     /// <para>
-    /// One that comes upon a property waiting for it closes a cycle, and all from there on are in it.
-    /// They are invalid whatever fallbacks they have (CSS Variables 1 §2.3).
+    /// One that comes upon a property waiting for it closes a cycle, with all in between. It is in that cycle
+    /// as well if it comes upon one that is done but was found in it: the cycles are the strongly connected
+    /// components of what refers to what, and this is Tarjan's algorithm for them. Those in a cycle are
+    /// invalid whatever fallbacks they have (CSS Variables 1 §2.3).
+    /// </para>
+    /// <para>
+    /// A property that is known to be in a cycle uses no more fallbacks. As in Chromium, what it would refer to
+    /// in one of them is not in the cycle for that, and neither is what refers to it.
     /// </para>
     /// </remarks>
     private static void SubstituteCustomProperties(Dictionary<string, PendingCustomProperty> pending,
         Dictionary<string, string> resolved, IReadOnlyDictionary<string, string> parentResolved,
         Dictionary<string, CustomPropertyRegistration> registrations)
     {
-        // Each waits for the next.
-        var waiting = new List<PendingCustomProperty>();
-        foreach (var first in pending.Values.ToArray())
+        // Each waits for the next. The open ones are these and those done whose cycle one of these is in.
+        var waiting = new Stack<PendingCustomProperty>();
+        var open = new Stack<PendingCustomProperty>();
+        var begun = 0;
+        Func<string, string?> valueOf = name => resolved.GetValueOrDefault(name, CustomPropertyInvalidMarker);
+        foreach (var first in pending.Values)
         {
-            Begin(first);
-            while (waiting.Count > 0)
+            if (first.Number == 0)
+                Begin(first);
+
+            while (waiting.TryPeek(out var property))
             {
-                var property = waiting[^1];
-                if (property.Awaited.TryDequeue(out var awaited))
+                if (property.Reference is { } reference)
                 {
-                    Begin(awaited);
+                    Follow(property, reference.Name);
                     continue;
                 }
 
-                var value = ResolveKnownCustomProperties(property.Value, name =>
-                {
-                    if (!pending.TryGetValue(name, out var other))
-                        return resolved.GetValueOrDefault(name, CustomPropertyInvalidMarker);
+                var value = property.InCycle
+                    ? CustomPropertyInvalidMarker
+                    : ResolveKnownCustomProperties(property.Value, valueOf, isCustom: true);
 
-                    if (other.Position < 0)
-                    {
-                        property.Awaited.Enqueue(other);
-                    }
-                    else
-                    {
-                        for (var index = other.Position; index < waiting.Count; index++)
-                            waiting[index].InCycle = true;
-                    }
-
-                    // What this comes to is not used. Any valid value does, so that no fallback is read.
-                    return string.Empty;
-                }, isCustom: true);
-
-                if (property.Awaited.Count > 0)
+                // It goes on waiting then. The value below may refer to one that waits for it.
+                if (property.RollBack(value))
                     continue;
 
-                // It stays where it is among those that wait. The value below may refer to one of them.
-                if (!property.InCycle && property.RollBack(value))
-                    continue;
-
-                waiting.RemoveAt(waiting.Count - 1);
-                pending.Remove(property.Name);
-                if (!property.InCycle && value != CustomPropertyInvalidMarker)
+                End(property);
+                if (value != CustomPropertyInvalidMarker)
                     DeclareCustomProperty(property.Name, value, resolved, parentResolved, registrations);
                 else if (registrations.GetValueOrDefault(property.Name) is not { IsUniversal: false })
                     resolved[property.Name] = CustomPropertyInvalidMarker;
@@ -369,11 +380,49 @@ public sealed partial class CssStyleEngine
 
         void Begin(PendingCustomProperty property)
         {
-            if (property.Position >= 0)
-                return;
+            property.Number = ++begun;
+            property.IsOpen = true;
+            waiting.Push(property);
+            open.Push(property);
+        }
 
-            property.Position = waiting.Count;
-            waiting.Add(property);
+        void Follow(PendingCustomProperty property, string name)
+        {
+            if (pending.TryGetValue(name, out var other))
+            {
+                // The reference is followed again when that one is done.
+                if (other.Number == 0)
+                {
+                    Begin(other);
+                    return;
+                }
+
+                if (other.IsOpen)
+                    property.Low = Math.Min(property.Low, other.Number);
+            }
+
+            property.GoOn(useFallback: !property.InCycle && valueOf(name) == CustomPropertyInvalidMarker);
+        }
+
+        void End(PendingCustomProperty property)
+        {
+            waiting.Pop();
+
+            // It is in a cycle with one that was begun before it. The one that waits for it is so too then.
+            if (property.Low < property.Number)
+            {
+                var next = waiting.Peek();
+                next.Low = Math.Min(next.Low, property.Low);
+                return;
+            }
+
+            // The cycle that it began is complete, or it is in none.
+            while (open.TryPop(out var other))
+            {
+                other.IsOpen = false;
+                if (other == property)
+                    break;
+            }
         }
     }
 

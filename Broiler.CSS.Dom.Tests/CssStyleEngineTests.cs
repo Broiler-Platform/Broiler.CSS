@@ -1812,6 +1812,10 @@ public sealed class CssStyleEngineTests
     // A registered initial value counts before a fallback does.
     [InlineData("@property --c { syntax: \"*\"; inherits: false; initial-value: teal; } div { --c: red; } p { --d: var(--c, blue); }", "teal")]
     [InlineData("@property --c { syntax: \"*\"; inherits: false; initial-value: teal; } div { --c: red; } p { --c: inherit; --d: var(--c, blue); }", "red")]
+    // It is looked at first here, and refers to one that is not substituted yet. Only the end of the sheet
+    // closes the second one.
+    [InlineData("p { --d: var(--c); --c: var(--e); --e: blue; }", "blue")]
+    [InlineData("p { --d: red; --c: var(--e); --e: blue; --d: var(--c", "blue")]
     public void A_Custom_Property_Takes_The_Value_Of_The_One_It_Refers_To(string css, string expected) =>
         AssertColorOfD(css, expected);
 
@@ -1840,6 +1844,56 @@ public sealed class CssStyleEngineTests
     [InlineData("p { --d: var(--c, var(--d)); --c: blue; }", "blue")]
     public void A_Custom_Property_In_A_Cycle_Has_No_Value(string css, string expected) =>
         AssertColorOfD(css, expected);
+
+    // `--a` and `--s` are in a cycle, and `--d` refers to it: `var(--a, blue)`. It is in the cycle too if
+    // `--a` refers to it, but a property that is known to be in a cycle uses no more fallbacks. The colors
+    // here and in the next test are Chromium's.
+    [Theory]
+    [InlineData("var(--s, var(--d))", "blue")]
+    [InlineData("var(--s) var(--none, var(--d))", "blue")]
+    [InlineData("var(--none, var(--s, var(--d)))", "blue")]
+    [InlineData("var(--none, var(--s) var(--none, var(--d)))", "blue")]
+    [InlineData("env(none, var(--s, var(--d)))", "blue")]
+    [InlineData("var(--a) var(--none, var(--d))", "blue")]
+    [InlineData("var(--s) env(safe-area-inset-top, var(--d))", "blue")]
+    // It is no fallback, or comes first, or is in one that is used already. That of an env() is always used.
+    [InlineData("var(--s) var(--d)", "lime")]
+    [InlineData("var(--none, var(--d)) var(--s)", "lime")]
+    [InlineData("var(--none, var(--s) var(--d))", "lime")]
+    [InlineData("var(--s) env(none, var(--d))", "lime")]
+    // An invalid value is read to its end too.
+    [InlineData("var(--none) var(--none, var(--d)) var(--s)", "lime")]
+    public void A_Custom_Property_In_A_Cycle_Uses_No_More_Fallbacks(string a, string expected) =>
+        AssertColorOfDInEveryOrder("", expected, $"--a: {a}", "--s: var(--a)", "--d: var(--a, blue)");
+
+    // Whether a property is in a cycle does not depend on which one is looked at first. `--d` took its fallback
+    // for one in a cycle if that was done by then, although the cycle went on to `--d`.
+    [Theory]
+    [InlineData("", "lime", "--e: var(--c) var(--d)", "--c: var(--e)", "--d: var(--c, blue)")]
+    [InlineData("", "lime", "--e: var(--c) var(--f)", "--c: var(--e)", "--f: var(--d)", "--d: var(--c, blue)")]
+    [InlineData("", "lime", "--c: var(--e) var(--d)", "--e: var(--none, red)", "--d: var(--c, blue)")]
+    [InlineData("", "blue", "--e: var(--c) var(--f)", "--c: var(--e)", "--f: red", "--d: var(--c, blue)")]
+    // There is none here. `--c` has no value, and what is in the fallback comes first then.
+    [InlineData("", "blue", "--d: var(--c, var(--e))", "--c: var(--none)", "--e: var(--f)", "--f: blue")]
+    // It is between two cycles, and in none.
+    [InlineData("", "blue", "--c: var(--c) var(--d)", "--b: var(--b)", "--d: var(--b, blue)")]
+    // One registered with a type is `unset` in a cycle, and has a value for who refers to it.
+    [InlineData("@property --c { syntax: \"<color>\"; inherits: false; initial-value: teal; }", "teal",
+        "--c: var(--s, var(--d))", "--s: var(--c)", "--d: var(--c, blue)")]
+    // The declaration that `--a` goes back to is in the cycle.
+    [InlineData("@layer a { p { --a: var(--s) var(--none, var(--d)); } }", "blue",
+        "--a: var(--none, revert-layer)", "--s: var(--a)", "--d: var(--a, blue)")]
+    public void Custom_Properties_Are_In_A_Cycle_Whichever_Comes_First(string css, string expected, params string[] declarations) =>
+        AssertColorOfDInEveryOrder(css, expected, declarations);
+
+    private static void AssertColorOfDInEveryOrder(string css, string expected, params string[] declarations)
+    {
+        Assert.All(Orders(declarations), order => AssertColorOfD($"{css} p {{ {string.Join("; ", order)}; }}", expected));
+
+        static IEnumerable<string[]> Orders(string[] items) => items.Length < 2
+            ? [items]
+            : items.SelectMany((item, index) => Orders([.. items[..index], .. items[(index + 1)..]]), (item, rest) => (string[])[item, .. rest]);
+    }
 
     /// <summary>Asserts what <c>p { color: var(--d, lime); }</c> makes of a paragraph in a div.</summary>
     private static void AssertColorOfD(string css, string expected)
