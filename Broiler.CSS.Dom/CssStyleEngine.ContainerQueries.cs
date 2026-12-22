@@ -214,8 +214,7 @@ public sealed partial class CssStyleEngine
     /// Whether a word is a <c>&lt;container-name&gt;</c>, in a query or in a declaration: an identifier
     /// other than <c>none</c>, <c>and</c>, <c>or</c>, <c>not</c>, <c>default</c> and the CSS-wide keywords,
     /// also if one of them is written with an escape. The segments of a layer's name are identifiers that
-    /// exclude the last two as well, but for <c>revert-rule</c>, a CSS-wide keyword that the engine does not
-    /// support.
+    /// exclude the CSS-wide keywords as well, but for <c>revert-rule</c>, which the engine does not support.
     /// </summary>
     private static bool IsContainerName(string word)
     {
@@ -224,6 +223,7 @@ public sealed partial class CssStyleEngine
 
         var name = RendererStyleQueries.UnescapeIdentifier(word);
         return !name.Equals("none", StringComparison.OrdinalIgnoreCase) &&
+            !name.Equals("default", StringComparison.OrdinalIgnoreCase) &&
             !name.Equals("revert-rule", StringComparison.OrdinalIgnoreCase);
     }
 
