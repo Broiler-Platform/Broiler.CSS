@@ -65,11 +65,16 @@ internal ref struct CssLengthExpression<TBases>
     public static bool TryEvaluate(ReadOnlySpan<char> text, TBases bases, out CssLengthResult result)
     {
         var expression = new CssLengthExpression<TBases>(text, bases);
-        if (!expression.TryReadSum(out result))
-            return false;
+        return expression.TryReadSum(out result) && expression.IsAtEnd();
+    }
 
-        expression.SkipWhiteSpace();
-        return expression._position == text.Length;
+    /// <summary>Evaluates <paramref name="text"/> if it is a math function, and nothing besides.</summary>
+    public static bool TryEvaluateFunction(ReadOnlySpan<char> text, TBases bases, out CssLengthResult result)
+    {
+        result = default;
+        text = text.TrimStart();
+        var expression = new CssLengthExpression<TBases>(text, bases);
+        return !text.IsEmpty && char.IsAsciiLetter(text[0]) && expression.TryReadFunction(out result) && expression.IsAtEnd();
     }
 
     private bool TryReadSum(out CssLengthResult result)
@@ -117,9 +122,14 @@ internal ref struct CssLengthExpression<TBases>
     private bool TryReadValue(out CssLengthResult result)
     {
         SkipWhiteSpace();
-        if (CssLengthParser.TryScanCssNumber(_text[_position..], out var length))
-            return TryReadNumber(length, out result);
+        return CssLengthParser.TryScanCssNumber(_text[_position..], out var length)
+            ? TryReadNumber(length, out result)
+            : TryReadFunction(out result);
+    }
 
+    /// <summary>Reads a function, or parentheses, which are a <c>calc()</c> without its name.</summary>
+    private bool TryReadFunction(out CssLengthResult result)
+    {
         result = default;
         var function = ReadLetters();
         if (_position == _text.Length || _text[_position] != '(' || _nesting == MaxNesting)
@@ -203,6 +213,12 @@ internal ref struct CssLengthExpression<TBases>
 
         _position++;
         return true;
+    }
+
+    private bool IsAtEnd()
+    {
+        SkipWhiteSpace();
+        return _position == _text.Length;
     }
 
     private void SkipWhiteSpace()

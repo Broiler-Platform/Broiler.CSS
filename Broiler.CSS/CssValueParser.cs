@@ -196,6 +196,32 @@ public static class CssValueParser
         return true;
     }
 
+    /// <summary>
+    /// Evaluates a math function of CSS Values 4 §10 — <c>calc()</c>, <c>min()</c>, <c>max()</c> or
+    /// <c>clamp()</c> — over plain numbers, which comes out the same wherever it is used. False for any
+    /// other, whose value can depend on where it is, for one that has no finite value, and for what is no
+    /// math function.
+    /// </summary>
+    public static bool TryCalculate(string? text, out CssNumericValue value)
+    {
+        value = default;
+        if (!CssLengthExpression<NoUnits>.TryEvaluateFunction(text, default, out var result) || !double.IsFinite(result.Value))
+            return false;
+
+        value = new CssNumericValue(result.Value, CssUnit.None);
+        return true;
+    }
+
+    /// <summary>For an expression in which no unit stands for anything.</summary>
+    private readonly struct NoUnits : ICssLengthBases
+    {
+        public bool TryToPixels(double number, string unit, out double pixels)
+        {
+            pixels = 0;
+            return false;
+        }
+    }
+
     public static bool TryParseColor(string? text, out CssColor color)
     {
         color = default;
