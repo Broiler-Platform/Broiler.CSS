@@ -373,7 +373,8 @@ public sealed class CssParser
             name = "--" + name[hyphensEnd..];
         // The end of the source closes what is open there, and an `!important` in that is no priority.
         // A custom property keeps its text as it is written, as in Chromium, and so does the initial value
-        // that an @property gives it. What it leaves open is closed where a var() puts it.
+        // that an @property gives it. What it leaves open is closed where a var() puts it. Only these two may
+        // have any {} blocks.
         var keepsText = isCustom || name.Equals("initial-value", StringComparison.OrdinalIgnoreCase);
         var closed = segmentOffset + raw.Length == _sourceEnd
             ? CssSyntax.RemoveComments(CssSyntax.CloseOpenConstructs(raw))
@@ -385,11 +386,12 @@ public sealed class CssParser
         // (`border: 5em solid red ! error`, one of Acid2's parser tests) makes the whole
         // declaration malformed, so it is dropped and the previously cascaded value stands.
         // CSS Variables 1 §2: a custom property may be empty, and no other property may.
-        if (!IsValidPropertyName(name) || (valueText.Length == 0 && !isCustom) || HasStrayBang(valueText, isCustom))
+        if (!IsValidPropertyName(name) || (valueText.Length == 0 && !isCustom) || HasStrayBang(valueText) ||
+            (!keepsText && HasStrayBlock(valueText)))
         {
             AddDiagnostic(
                 "CSS2002",
-                "Declaration has an invalid property name or empty value.",
+                "Declaration has an invalid property name or value.",
                 CssDiagnosticSeverity.Warning,
                 segmentOffset + leading,
                 trimmed.Length);
@@ -498,6 +500,10 @@ public sealed class CssParser
             var (delimiterIndex, delimiter) = StartsCustomProperty(text, position)
                 ? (FindOutsideBlocks(text, position, ';'), ';')
                 : FindTopLevelDelimiter(text, position, '{', ';');
+
+            // So does the one of `color: { a: var(--x) };`, where the block is all of the value.
+            if (delimiter == '{' && IsWholeValue(text, position, delimiterIndex))
+                (delimiterIndex, delimiter) = (FindOutsideBlocks(text, delimiterIndex, ';'), ';');
 
             // A `;` before any `{` closes a declaration. With no further `{` or `;`, the remainder
             // is a trailing declaration with no semicolon.
@@ -925,6 +931,20 @@ public sealed class CssParser
         return position < text.Length && text[position] == ':';
     }
 
+    // Whether the {} block at <paramref name="open"/> is all of the value of a declaration that starts at
+    // <paramref name="start"/>. A `!` after it is that of an `!important`, or else makes the declaration malformed.
+    private static bool IsWholeValue(string text, int start, int open)
+    {
+        var name = CssSyntax.RemoveComments(text[start..open]).TrimEnd();
+        if (name.Length == 0 || FindTopLevelColon(name) != name.Length - 1)
+            return false;
+
+        var close = FindClosingBrace(text, open);
+        var end = close < 0 ? text.Length : close + 1;
+        SkipTrivia(text, ref end);
+        return end == text.Length || text[end] is ';' or '!';
+    }
+
     // The index past the two hyphens at <paramref name="index"/> that the name of a custom property begins
     // with, or -1. They may be escaped: `\--x` and `\2d-x` are both `--x`.
     private static int CustomPropertyHyphensEnd(string text, int index)
@@ -967,12 +987,37 @@ public sealed class CssParser
     /// </summary>
     /// <remarks>
     /// Only bangs outside strings, <c>url()</c> and other function arguments count: a
-    /// <c>content: "!"</c> or a <c>url(a!b.png)</c> is perfectly valid. So is one inside a block in
-    /// the value of a custom property, such as <c>{ a: b !important }</c>.
+    /// <c>content: "!"</c> or a <c>url(a!b.png)</c> is perfectly valid. So is one inside a block, such as
+    /// <c>{ a: b !important }</c>. Whether the property may have the block is for
+    /// <see cref="HasStrayBlock"/> to say.
     /// </remarks>
-    private static bool HasStrayBang(string value, bool isCustom) =>
-        value.Contains('!', StringComparison.Ordinal)
-        && (isCustom ? FindOutsideBlocks(value, 0, '!') : FindTopLevelDelimiter(value, 0, '!').Index) >= 0;
+    private static bool HasStrayBang(string value) =>
+        value.Contains('!', StringComparison.Ordinal) && FindOutsideBlocks(value, 0, '!') >= 0;
+
+    /// <summary>
+    /// Whether <paramref name="value"/> has a <c>{}</c> block that makes it invalid for every property but a
+    /// custom one: <c>red { }</c>, <c>{ a: b }</c>. A block inside of <c>()</c> or <c>[]</c> is not looked at,
+    /// and a brace in a string, an escape or the address of a url makes none.
+    /// </summary>
+    /// <remarks>
+    /// CSS Syntax 3, "consume a declaration": beside such a block there may only be white space. One that is
+    /// the whole value is left for the property to take, and none does. With a <c>var()</c> or an <c>env()</c>
+    /// in it that shows only when it is substituted, which is too late for an earlier declaration to come back
+    /// (CSS Variables 1 §3), so it is not invalid yet.
+    /// </remarks>
+    public static bool HasStrayBlock(string value)
+    {
+        ArgumentNullException.ThrowIfNull(value);
+        var open = value.Contains('{', StringComparison.Ordinal) ? FindTopLevelDelimiter(value, 0, '{').Index : -1;
+        if (open < 0)
+            return false;
+
+        var close = FindClosingBrace(value, open);
+        var isWholeValue = value.AsSpan(0, open).IsWhiteSpace() &&
+            (close < 0 || value.AsSpan(close + 1).IsWhiteSpace());
+        return !isWholeValue || !(value.Contains("var(", StringComparison.OrdinalIgnoreCase) ||
+            value.Contains("env(", StringComparison.OrdinalIgnoreCase));
+    }
 
     private static bool IsValidPropertyName(string name)
     {
@@ -1021,12 +1066,25 @@ public sealed class CssParser
     // the rule would be for every a. Only the white space of CSS is nothing: a no-break space is the name of an
     // element, if one that no page has.
     //
+    // What is no declaration for its block comes here too: `transition: color 1s, i { … }` would be for every i.
+    //
     // In the list of an :is() or a :where() only the entry is invalid. A stray closer there is not told apart.
     private bool IsDroppedForItsList(string prelude, CssSelectorList selectors, int start, int length)
     {
         if (CssSyntax.HasStrayCloser(prelude))
         {
             ReportStrayCloser(start, length);
+            return true;
+        }
+
+        if (HasColonWithoutName(CssSyntax.RemoveComments(prelude)))
+        {
+            AddDiagnostic(
+                "CSS1001",
+                "Rule with a colon and no name behind it in its selectors was ignored.",
+                CssDiagnosticSeverity.Error,
+                start,
+                length);
             return true;
         }
 
@@ -1046,6 +1104,23 @@ public sealed class CssParser
             start,
             length);
         return true;
+    }
+
+    // Whether a colon in the selectors has something else right behind it than the name of a pseudo-class or a
+    // pseudo-element, as in `color: red` and `width:1px`. Which names there are is not known here, so that
+    // `color:red` may be a selector.
+    private static bool HasColonWithoutName(string selectors)
+    {
+        for (var colon = selectors.Contains(':') ? FindTopLevelColon(selectors) : -1; colon >= 0;)
+        {
+            var name = colon + 1;
+            if (name < selectors.Length && selectors[name] == ':')
+                name++;
+            if (name == selectors.Length || !(CssSyntax.IsNameStart(selectors[name]) || selectors[name] is '-' or '\\'))
+                return true;
+            colon = FindTopLevelDelimiter(selectors, name, ':').Index;
+        }
+        return false;
     }
 
     // For a rule that is dropped because a closer in its prelude closes nothing.

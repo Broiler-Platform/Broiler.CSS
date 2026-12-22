@@ -61,6 +61,9 @@ public sealed partial class CssStyleEngine
         // supported declaration per CSS Properties & Values.
         if (property.StartsWith("--", StringComparison.Ordinal))
             return true;
+        // With a {} block beside something else it is no declaration, whatever functions it has.
+        if (CssParser.HasStrayBlock(value))
+            return false;
         // var()/env() substitution functions are always valid declaration syntax;
         // whether they resolve is a computed-value-time question @supports does not ask.
         if (value.Contains("var(", StringComparison.OrdinalIgnoreCase)

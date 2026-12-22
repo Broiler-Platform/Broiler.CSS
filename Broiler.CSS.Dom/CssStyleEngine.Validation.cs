@@ -19,7 +19,9 @@ public sealed partial class CssStyleEngine
     /// previously cascaded valid value wins (CSS Syntax §4 / CSS 2.1 §4.1.8). Only
     /// properties with a closed set of keyword values are validated; everything
     /// else accepts any non-empty value, and a custom property an empty one too.
-    /// Nothing is valid for <c>-ms-</c>, <c>-moz-</c> and <c>-o-writing-mode</c>.
+    /// Nothing is valid for <c>-ms-</c>, <c>-moz-</c> and <c>-o-writing-mode</c>,
+    /// and a <c>{}</c> block (<see cref="CssParser.HasStrayBlock"/>) only for a
+    /// custom property.
     /// The supplied value must already have its <c>!important</c> flag stripped (the
     /// engine tracks importance separately).
     /// </summary>
@@ -48,6 +50,10 @@ public sealed partial class CssStyleEngine
         // CSS-wide keywords are always valid.
         if (IsCssWideKeyword(v))
             return true;
+
+        // The parser drops such a declaration, but it has not seen what a var() puts together or a script sets.
+        if (!IsCustomProperty(property) && CssParser.HasStrayBlock(v))
+            return false;
 
         // Custom-property references and env() are validated after substitution,
         // not during raw cascade, so keep them for the later resolution step.

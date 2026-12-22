@@ -1080,7 +1080,9 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
         // either end.
         value = ResolveKnownCustomProperties(value,
             name => customProperties.GetValueOrDefault(name, CustomPropertyInvalidMarker)).Trim();
-        return value != CustomPropertyInvalidMarker && IsAcceptableDeclarationValue(property, value)
+        // A {} block had a var() in it to wait for, and is invalid now, also with the text of one: `{ a: "var(--x)" }`.
+        return value != CustomPropertyInvalidMarker && !value.StartsWith('{') &&
+            IsAcceptableDeclarationValue(property, value)
             ? Calculate(property, value)
             : null;
     }

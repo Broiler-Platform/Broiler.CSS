@@ -683,6 +683,7 @@ public sealed class CssKernelTests
     [InlineData(".btn { color: blue; @font-face { src: url(x) } color: red }", ".btn { color: blue; color: red; } @font-face { src: url(x); }")]
     [InlineData(".btn { @layer base; color: red }", ".btn { color: red; } @layer base;")]
     [InlineData(".btn { color: blue; { top: 0 } color: red }", ".btn { color: blue; color: red; }")]
+    [InlineData(".btn { color: blue; { top: 0 }; color: red }", ".btn { color: blue; color: red; }")]
     [InlineData(".btn { .y { } color: blue; { top: 0 } color: red }", ".btn { } .btn .y { } .btn { color: blue; color: red; }")]
     // Nor does a custom property that holds a block.
     [InlineData(
@@ -778,8 +779,8 @@ public sealed class CssKernelTests
         }
     }
 
-    // Anything else before a block is a selector: that of a nested rule, or one that matches nothing. `--x` alone
-    // is a type selector.
+    // Anything else before a block that can be a selector is one, that of a nested rule. `--x` alone is a type
+    // selector.
     [Theory]
     [InlineData("a:hover { color: blue }", ".b a:hover { color: blue; }")]
     [InlineData("&:hover { color: blue }", ".b:hover { color: blue; }")]
@@ -789,21 +790,271 @@ public sealed class CssKernelTests
     [InlineData("--x { color: blue }", ".b --x { color: blue; }")]
     [InlineData("--x a:hover { color: blue }", ".b --x a:hover { color: blue; }")]
     [InlineData(@"--x\: { color: blue }", @".b --x\: { color: blue; }")]
-    [InlineData("color: red { }", ".b color: red { }")]
-    public void Only_A_Custom_Property_May_Hold_Blocks(string nested, string expected)
+    // The name of a pseudo-class or a pseudo-element comes right behind its colons, where only a comment can be too.
+    [InlineData("a:/* c */hover { color: blue }", ".b a:hover { color: blue; }")]
+    [InlineData(@"a:\68over { color: blue }", @".b a:\68over { color: blue; }")]
+    [InlineData("a::before { color: blue }", ".b a::before { color: blue; }")]
+    [InlineData("::-webkit-scrollbar { color: blue }", ".b ::-webkit-scrollbar { color: blue; }")]
+    [InlineData("a :not(i):hover::after { color: blue }", ".b a :not(i):hover::after { color: blue; }")]
+    // These are no colons of the selector's own.
+    [InlineData("[title=\": {\"] { color: blue }", ".b [title=\": {\"] { color: blue; }")]
+    [InlineData(@"a\: { color: blue }", @".b a\: { color: blue; }")]
+    [InlineData(@"a\: b { color: blue }", @".b a\: b { color: blue; }")]
+    // Which pseudo-classes there are the parser does not know.
+    [InlineData("color:red { }", ".b color:red { }")]
+    public void What_Can_Be_A_Selector_Before_A_Block_Is_One(string nested, string expected)
     {
-        var sheet = new CssParser().ParseStyleSheet($".b {{ {nested} margin: 0 }}");
+        foreach (var css in new[] { $".b {{ {nested} margin: 0 }}", $".b {{ {nested}; margin: 0 }}" })
+        {
+            var sheet = new CssParser().ParseStyleSheet(css);
 
-        Assert.Empty(sheet.Diagnostics);
-        Assert.Equal($".b {{ }} {expected} .b {{ margin: 0; }}", OneLine(sheet));
+            Assert.Empty(sheet.Diagnostics);
+            Assert.Equal($".b {{ }} {expected} .b {{ margin: 0; }}", OneLine(sheet));
+        }
+    }
+
+    /// <summary>
+    /// For any property but a custom one a <c>{}</c> block makes a declaration invalid. There may be nothing
+    /// beside it (CSS Syntax 3 §"consume-declaration"), and alone it is a value that no property takes. A
+    /// <c>style</c> attribute and an at-rule kept the declaration, which won over an earlier valid one, and in a
+    /// style rule it was taken for a nested one. What is left is what Chromium keeps.
+    /// </summary>
+    [Theory]
+    [InlineData("color: red { }")]
+    [InlineData("color: red{}")]
+    [InlineData("color: red /* c */ { a: b; c: d }")]
+    [InlineData("color: { }")]
+    [InlineData("color:{a:b;c:d}")]
+    [InlineData("COLOR/* c */ : { a: b }")]
+    [InlineData("color: { a: b } red")]
+    [InlineData("color: { } { }")]
+    [InlineData("color: \"}\" { '}' } url(a}b)")]
+    [InlineData("color: (red) { }")]
+    // It is still there without its priority. In the block a `!` may be anything.
+    [InlineData("color: red { } !important")]
+    [InlineData("color: { a: b } !important")]
+    [InlineData("color: red !important { }")]
+    [InlineData("color: { a ! b }")]
+    [InlineData("-x: { a: b !important }")]
+    // With something else beside the block a var() does not help.
+    [InlineData("color: red { a: var(--x) }")]
+    [InlineData("color: { a: var(--x) } red")]
+    [InlineData("color: { a: var(--x) } { }")]
+    [InlineData("color: var(--x) { }")]
+    [InlineData("color: var(--x){ }")] // Chromium 159 counts the var() only if a space parts the two, and keeps this.
+    [InlineData("color: { } env(x)")]
+    [InlineData("color: { a: var(--x) } ! x")]
+    public void Only_A_Custom_Property_May_Hold_Blocks(string faulty)
+    {
+        var block = $"top: 1px; {faulty}; margin: 0";
+
+        Assert.Equal("top: 1px; margin: 0;", OneLine(CssSerializer.Serialize(new CssParser().ParseDeclarations(block))));
+
+        // The parser goes through the block of a style rule in another way.
+        foreach (var css in new[]
+        {
+            "a { # } p { left: 1px; }",
+            "@media all { a { # } } p { left: 1px; }",
+            "@keyframes k { to { # } } p { left: 1px; }",
+            "@font-face { # } p { left: 1px; }",
+            "@counter-style c { # } p { left: 1px; }",
+            "@page { # } p { left: 1px; }",
+        })
+        {
+            Assert.Equal(css.Replace("#", "top: 1px; margin: 0;"), OneLine(new CssParser().ParseStyleSheet(css.Replace("#", block))));
+        }
+        Assert.Equal(
+            "a { } a b { top: 1px; margin: 0; } @media all { a { top: 1px; margin: 0; } }",
+            OneLine(new CssParser().ParseStyleSheet($"a {{ b {{ {block} }} @media all {{ {block} }} }}")));
+    }
+
+    // The block may be left open by the end of a sheet or of an attribute.
+    [Theory]
+    [InlineData("color: red {")]
+    [InlineData("color: {")]
+    [InlineData("color: red { a: b; margin: 0")]
+    [InlineData("color: red { a: var(--x")]
+    [InlineData("color: red { \"a\nb")]
+    [InlineData("color: { url(a b")]
+    public void So_It_Is_With_A_Block_Left_Open(string faulty)
+    {
+        Assert.Equal("top: 1px;", OneLine(CssSerializer.Serialize(new CssParser().ParseDeclarations("top: 1px; " + faulty))));
+        Assert.Equal("a { top: 1px; }", OneLine(new CssParser().ParseStyleSheet("a { top: 1px; " + faulty)));
+        Assert.Equal("@page { top: 1px; }", OneLine(new CssParser().ParseStyleSheet("@page { top: 1px; " + faulty)));
+    }
+
+    /// <summary>
+    /// Without a <c>;</c> behind the block, what follows up to the next one is in the same declaration and is
+    /// dropped with it. A style rule could have a nested rule there, and what follows that is read by itself.
+    /// </summary>
+    [Theory]
+    [InlineData("color: red { } margin: 0; top: 1px")]
+    [InlineData("color: { a: b } margin: 0; top: 1px")]
+    [InlineData("color: { a: var(--x) } margin: 0; top: 1px")]
+    [InlineData("color: var(--x) { } margin: 0; top: 1px")]
+    public void What_Follows_A_Block_Is_Read_On_In_A_Style_Rule_Only(string body)
+    {
+        Assert.Equal("top: 1px;", OneLine(CssSerializer.Serialize(new CssParser().ParseDeclarations(body))));
+        Assert.Equal("@page { top: 1px; }", OneLine(new CssParser().ParseStyleSheet($"@page {{ {body} }}")));
+        Assert.Equal(".b { margin: 0; top: 1px; }", OneLine(new CssParser().ParseStyleSheet($".b {{ {body} }}")));
+    }
+
+    /// <summary>
+    /// A block with a <c>var()</c> or an <c>env()</c> in it is a valid value until that is substituted, if it is
+    /// the whole value (CSS Variables 1 §3). In a style rule it was taken for a nested one, with a selector
+    /// <c>color:</c>. White space and an <c>!important</c> behind it are no part of the value in CSS Syntax 3.
+    /// Chromium 159 counts the white space, and drops the declaration for it.
+    /// </summary>
+    [Theory]
+    [InlineData("color: { a: var(--x) }", "color: { a: var(--x) };")]
+    [InlineData("color:{VAR(--x)}", "color: {VAR(--x)};")]
+    [InlineData("color/* : { */: /* c */ { a: b; c: { env(x) } } /* c */", "color: { a: b; c: { env(x) } };")]
+    [InlineData("color: { a: var(--x) } !important", "color: { a: var(--x) } !important;")]
+    [InlineData("color: { a: var(--x) }/* c */! /* c */IMPORTANT ", "color: { a: var(--x) } !important;")]
+    [InlineData("color: { a ! var(--x) !important }", "color: { a ! var(--x) !important };")]
+    public void A_Block_With_A_Variable_May_Be_The_Whole_Value(string declaration, string expected)
+    {
+        var body = $"top: 1px; {declaration}; margin: 0";
+        expected = $"top: 1px; {expected} margin: 0;";
+
+        Assert.Equal(expected, OneLine(CssSerializer.Serialize(new CssParser().ParseDeclarations(body))));
+        foreach (var (css, rules) in new[]
+        {
+            ($".b {{ {body} }}", $".b {{ {expected} }}"),
+            ($".b {{ i {{ left: 1px }} {body} }}", $".b {{ }} .b i {{ left: 1px; }} .b {{ {expected} }}"),
+            ($".b {{ @media all {{ {body} }} }}", $".b {{ }} @media all {{ .b {{ {expected} }} }}"),
+            ($"@keyframes k {{ to {{ {body} }} }}", $"@keyframes k {{ to {{ {expected} }} }}"),
+            ($"@page {{ {body} }}", $"@page {{ {expected} }}"),
+        })
+        {
+            var sheet = new CssParser().ParseStyleSheet(css);
+
+            Assert.Empty(sheet.Diagnostics);
+            Assert.Equal(rules, OneLine(sheet));
+            Assert.Equal(rules, OneLine(new CssParser().ParseStyleSheet(CssSerializer.Serialize(sheet))));
+        }
+    }
+
+    [Theory]
+    [InlineData("color: { a: var(--x)", "color: { a: var(--x)};")]
+    [InlineData("color: { a: var(--x", "color: { a: var(--x)};")]
+    [InlineData("color: { a: var(--x); b: c !important", "color: { a: var(--x); b: c !important};")]
+    [InlineData("color: { a: var(--x) } !important", "color: { a: var(--x) } !important;")]
+    [InlineData("color: { a: var(--x) }", "color: { a: var(--x) };")]
+    public void So_It_May_At_The_End_Of_The_Text(string text, string expected)
+    {
+        Assert.Equal(expected, OneLine(CssSerializer.Serialize(new CssParser().ParseDeclarations(text))));
+        Assert.Equal($".b {{ {expected} }}", OneLine(new CssParser().ParseStyleSheet(".b { " + text)));
+    }
+
+    // A brace in a string, an escape or a url is text, and a block in a function or in brackets is theirs.
+    [Theory]
+    [InlineData("content: \"{}\"")]
+    [InlineData("content: '}' \"{\"")]
+    [InlineData(@"content: ""\""{""")]
+    [InlineData(@"font-family: a\{b\}")]
+    [InlineData(@"font-family: \{")]
+    [InlineData("background: url(a{b}.png)")]
+    [InlineData("background: url(a{b.png) red")]
+    [InlineData("background: url(\"a{b\")")]
+    [InlineData("width: calc({ a: b })")]
+    [InlineData("grid-area: [a { b; c }]")]
+    [InlineData("color: var(--x, { a: b })")]
+    [InlineData("color: red var(--x, red { })")]
+    [InlineData("color: red/* { } */", "color: red")]
+    public void A_Brace_In_Something_Else_Makes_No_Block(string declaration, string? expected = null)
+    {
+        var body = $"top: 1px; {declaration}; margin: 0";
+        expected = $"top: 1px; {expected ?? declaration}; margin: 0;";
+
+        Assert.Equal(expected, OneLine(CssSerializer.Serialize(new CssParser().ParseDeclarations(body))));
+        foreach (var css in new[] { ".b { # }", "@font-face { # }", "@counter-style c { # }", "@page { # }" })
+        {
+            var sheet = new CssParser().ParseStyleSheet(css.Replace("#", body));
+
+            Assert.Empty(sheet.Diagnostics);
+            Assert.Equal(css.Replace("#", expected), OneLine(sheet));
+        }
+    }
+
+    /// <summary>
+    /// The <c>initial-value</c> of an <c>@property</c> is the value of a custom property, and may have any blocks as
+    /// well. Chromium has them beside something else too, which the text of CSS Syntax 3 does not allow. The other
+    /// descriptors may not.
+    /// </summary>
+    [Theory]
+    [InlineData("{ a: b }")]
+    [InlineData("{}")]
+    [InlineData("{ a: b; c: d } { }")]
+    [InlineData("a { b; c } d")]
+    [InlineData("{ a: b !important }")]
+    public void An_Initial_Value_May_Hold_Blocks(string value)
+    {
+        var sheet = new CssParser().ParseStyleSheet(
+            "@property --x { syntax: \"*\"; syntax: \"<length>\" { }; inherits: false; inherits: { true }; " +
+            $"initial-value: 1px; Initial-Value: {value} }}");
+
+        var declarations = Assert.IsType<CssAtRule>(Assert.Single(sheet.Rules)).Declarations!;
+        Assert.Equal("\"*\"", declarations.GetPropertyValue("syntax"));
+        Assert.Equal("false", declarations.GetPropertyValue("inherits"));
+        Assert.Equal(value, declarations.GetPropertyValue("initial-value"));
+        Assert.False(declarations.GetLastDeclaration("initial-value")!.Important);
+        Assert.Equal(["CSS2002", "CSS2002"], sheet.Diagnostics.Select(static diagnostic => diagnostic.Code));
+    }
+
+    /// <summary>
+    /// What reads like a declaration in front of a block is no selector: there is a space, or something else that is
+    /// no name, behind a colon. The rule is dropped with all that is in it, and in a style rule the declarations
+    /// around it stay together. It was kept for one that matches nothing. But in a list, the selectors behind the
+    /// first comma did match, and so did a <c>:not(&amp;)</c> in the block.
+    /// </summary>
+    [Theory]
+    [InlineData("color: red { }")]
+    [InlineData("color: { a: b }")]
+    [InlineData("transition: color 1s, i { width: 1px }")]
+    [InlineData("width:1px, i { width: 1px }")]
+    [InlineData("color:#fff, i { width: 1px }")]
+    [InlineData("color:\nred { i { width: 1px } :not(&) { width: 1px } @media all { width: 1px } @layer a; }")]
+    [InlineData("color: { i { width: 1px } }")]
+    [InlineData("i:hover a: hover { width: 1px }")]
+    [InlineData("&: i { width: 1px }")]
+    [InlineData("i, a:: before { width: 1px }")]
+    [InlineData("a:/* c */ hover, i { width: 1px }")]
+    [InlineData(": { width: 1px }")]
+    [InlineData("a:, i { width: 1px }")]
+    [InlineData("i, a:{ width: 1px }")]
+    public void What_Is_Neither_A_Declaration_Nor_A_Rule_Is_Dropped_With_Its_Block(string faulty)
+    {
+        foreach (var (css, expected) in new[]
+        {
+            (".b { top: 1px; # margin: 0 }", ".b { top: 1px; margin: 0; }"),
+            (".b { u { top: 1px } left: 1px; # margin: 0 }", ".b { } .b u { top: 1px; } .b { left: 1px; margin: 0; }"),
+            (".b { @media all { # margin: 0 } }", ".b { } @media all { .b { margin: 0; } }"),
+            ("@scope (.b) { # margin: 0 }", "@scope (.b) { :where(:scope) { margin: 0; } }"),
+            ("p { top: 1px } # p { left: 1px }", "p { top: 1px; } p { left: 1px; }"),
+            ("@media all { # p { left: 1px } }", "@media all { p { left: 1px; } }"),
+        })
+        {
+            var source = css.Replace("#", faulty);
+            var sheet = new CssParser().ParseStyleSheet(source);
+
+            Assert.Equal(expected, OneLine(sheet));
+            var diagnostic = Assert.Single(sheet.Diagnostics);
+            Assert.Equal("CSS1001", diagnostic.Code);
+            Assert.Equal(faulty, source.Substring(diagnostic.Range.Start, diagnostic.Range.Length));
+        }
     }
 
     [Fact]
-    public void A_Bang_In_A_Block_Is_Malformed_For_Any_Other_Property()
+    public void A_Declaration_With_A_Block_Is_Reported_Where_It_Is()
     {
-        var declarations = new CssParser().ParseDeclarations("color: red; color: { a ! b }; -x: { a: b !important }");
+        const string css = "p { top: 1px } .b { color: { a: b }; margin: 0 } @page { size: a { }; margin: 0 }";
+        var sheet = new CssParser().ParseStyleSheet(css);
 
-        Assert.Equal("color: red;", OneLine(CssSerializer.Serialize(declarations)));
+        Assert.Equal(["CSS2002", "CSS2002"], sheet.Diagnostics.Select(static diagnostic => diagnostic.Code));
+        Assert.Equal(
+            ["color: { a: b }", "size: a { }"],
+            sheet.Diagnostics.Select(static diagnostic => css.Substring(diagnostic.Range.Start, diagnostic.Range.Length)));
     }
 
     /// <summary>
@@ -952,6 +1203,7 @@ public sealed class CssKernelTests
     [InlineData("{ a { width: 1px } }")]
     [InlineData("a) { width: 1px }")]
     [InlineData("a, { width: 1px }")]
+    [InlineData("a: b { width: 1px }")]
     [InlineData("a; b { width: 1px }")]
     public void A_Rule_That_Is_Dropped_Does_Not_End_The_Imports(string dropped)
     {
