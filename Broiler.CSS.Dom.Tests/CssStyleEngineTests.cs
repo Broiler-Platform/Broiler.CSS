@@ -2151,10 +2151,27 @@ public sealed class CssStyleEngineTests
     [InlineData("a:is(:before, b) { color: red; }")]
     [InlineData("a:not(:first-line) { color: red; }")]
     [InlineData(":host(::before) { color: red; }")]
-    [InlineData("a:-moz-whatever(::before) { color: red; }")]
+    [InlineData("a:-webkit-whatever(::before) { color: red; }")]
     [InlineData("a:nth-of-type(n::before) { color: red; }")]
     public void A_Pseudo_Element_In_An_Argument_Does_Not_Bring_Its_Rule_To_The_Element(string css) =>
         Assert.Equal("green", EngineWith("a { color: green; } " + css).GetComputedStyle(LinkTitledWithTwoColons()).GetPropertyValue("color"));
+
+    // These sheets give Firefox its focus ring back. The matcher guessed that `:-moz-focusring` matches: with
+    // Tailwind CSS every element had an outline, with normalize.css every button, and the text of a select
+    // was transparent with Bootstrap 4.
+    [Theory]
+    [InlineData(":-moz-focusring { outline: auto; }", "outline-style")]
+    [InlineData("button:-moz-focusring, [type=\"button\"]:-moz-focusring { outline: 1px dotted ButtonText; }", "outline-style")]
+    [InlineData("button:-moz-focusring { color: transparent; }", "color")]
+    public void A_Rule_For_Firefox_Styles_Nothing(string css, string property)
+    {
+        var (_, _, body) = NewDocument();
+        var button = body.OwnerDocument.CreateElement("button");
+        button.SetAttribute("type", "button");
+        body.AppendChild(button);
+
+        Assert.DoesNotContain(property, EngineWith(css).GetCascadedStyle(button).Keys);
+    }
 
     // The selector's own pseudo-element does, and its rule still leaves the element alone.
     [Theory]
