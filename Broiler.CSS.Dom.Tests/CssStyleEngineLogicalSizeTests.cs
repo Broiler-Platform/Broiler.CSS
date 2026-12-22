@@ -145,8 +145,8 @@ public sealed class CssStyleEngineLogicalSizeTests
     }
 
     /// <summary>
-    /// Asserts both sizes of an element everywhere they are read. The renderer finds each by one name, the
-    /// logical one if that is declared alone.
+    /// Asserts both sizes of an element everywhere they are read. The renderer finds each by one name, in vertical
+    /// text the logical one if that is declared alone.
     /// </summary>
     private static void AssertSizes(
         string width, string height, CssStyleEngine engine, DomElement element, bool vertical, string? pseudoElement = null)
@@ -203,18 +203,20 @@ public sealed class CssStyleEngineLogicalSizeTests
         }
     }
 
-    // The renderer is told what is declared. A name that has no other next to it stays as it is.
+    // The renderer is told only what is declared, and that by the physical names. It has set the width and the
+    // height of an <img> by its attributes before, and an `inline-size` or a `block-size: auto` would not replace
+    // those. In vertical text a logical name that has no other next to it stays as it is.
     [Theory]
     [InlineData("width: 300px; height: 200px", "width: 300px; height: 200px")]
-    [InlineData("inline-size: 300px; block-size: 200px", "inline-size: 300px; block-size: 200px")]
+    [InlineData("inline-size: 300px; block-size: 200px", "width: 300px; height: 200px")]
     [InlineData("writing-mode: vertical-rl; inline-size: 300px", "inline-size: 300px")]
-    [InlineData("width: 300px; block-size: 200px", "width: 300px; block-size: 200px")]
-    [InlineData("width: 300px; inline-size: 100px; block-size: 200px", "width: 100px; block-size: 200px")]
-    [InlineData("inline-size: auto", "inline-size: auto")]
-    [InlineData("inline-size: 100px; width: bogus", "inline-size: 100px")]
+    [InlineData("width: 300px; block-size: 200px", "width: 300px; height: 200px")]
+    [InlineData("width: 300px; inline-size: 100px; block-size: 200px", "width: 100px; height: 200px")]
+    [InlineData("block-size: auto", "height: auto")]
+    [InlineData("inline-size: 100px; width: bogus", "width: 100px")]
     [InlineData("width: bogus", "")]
     [InlineData("color: red", "")]
-    public void The_Renderer_Gets_The_Names_That_Are_Declared(string inline, string expected)
+    public void The_Renderer_Gets_Only_What_Is_Declared(string inline, string expected)
     {
         var (engine, element) = Build("", inline);
         var cascaded = engine.GetCascadedStyle(element, includeInlineStyle: true);
@@ -233,14 +235,14 @@ public sealed class CssStyleEngineLogicalSizeTests
         Assert.Equal("50px", engine.GetCascadedStyle(element, includeInlineStyle: true)["width"]);
     }
 
-    // What is declared is still there by both names for who asks for that.
+    // Who asks for what is declared finds it by both names, and by both what has won. HtmlBridge reads the width there.
     [Fact]
     public void Declared_Values_Keep_Both_Names()
     {
         var (engine, element) = Build(".x { width: 300px; inline-size: 100px }");
         var declared = engine.GetCascadedDeclaredValues(element);
 
-        Assert.Equal(("300px", "100px"), (declared["width"], declared["inline-size"]));
+        Assert.Equal(("100px", "100px"), (declared["width"], declared["inline-size"]));
     }
 
     // A pseudo-element has the writing mode of its element, or one of its own.
@@ -342,17 +344,17 @@ public sealed class CssStyleEngineLogicalSizeTests
         }
     }
 
-    // To find the inherited writing mode can take a walk up to the root. Only where two names meet, or one
-    // inherits, is it needed.
+    // To find the inherited writing mode can take a walk up to the root. Only where a logical name is declared is
+    // it needed.
     [Theory]
     [InlineData("color: red", 0)]
     [InlineData("width: 300px; height: 200px", 0)]
-    [InlineData("inline-size: 300px; block-size: 200px", 0)]
-    [InlineData("writing-mode: vertical-rl; width: 300px; inline-size: 100px", 0)]
+    [InlineData("writing-mode: vertical-rl; width: 300px", 0)]
+    [InlineData("inline-size: 300px; block-size: 200px", 1)]
     [InlineData("width: 300px; inline-size: 100px", 1)]
     [InlineData("width: 300px; block-size: 100px", 1)]
     [InlineData("inline-size: inherit", 1)]
-    public void The_Writing_Mode_Is_Looked_For_Only_Where_Names_Meet(string inline, int expected)
+    public void The_Writing_Mode_Is_Looked_For_Only_For_A_Logical_Name(string inline, int expected)
     {
         var (engine, element) = Build("", inline);
         engine.GetComputedStyle(element);
@@ -360,6 +362,6 @@ public sealed class CssStyleEngineLogicalSizeTests
         engine.GetCascadedStyle(element, includeInlineStyle: true);
 
         // The parent is the one element that is further out, and is asked once.
-        Assert.Equal(expected, engine.WritingModeResolutionCount);
+        Assert.Equal(expected, engine.FlowResolutionCount);
     }
 }

@@ -299,6 +299,53 @@ public sealed class CssDeclarationValidatorTests
         }
     }
 
+    // The other flow-relative properties can win over physical ones as well, and are checked for the same reason.
+    // PatternFly has a class for each side with `padding-inline-start: auto`. The answers are Chromium's.
+    [Theory]
+    [InlineData("margin-inline-start", "auto", true)]
+    [InlineData("margin-inline-start", "-5px", true)]
+    [InlineData("margin-inline-start", "5px 5px", false)]
+    [InlineData("margin-inline-start", "auto 5px", false)]
+    [InlineData("margin-inline-start", "calc(1px)calc(1px)", false)]
+    [InlineData("margin-inline-start", "none", false)]
+    [InlineData("margin-inline", "5px auto", true)]
+    [InlineData("margin-inline", "1px 2px 3px", false)]
+    [InlineData("padding-inline-start", "5%", true)]
+    [InlineData("padding-inline-start", "auto", false)]
+    [InlineData("PADDING-Inline-Start", "Auto", false)]
+    [InlineData("padding-inline-start", "-5px", false)]
+    [InlineData("padding-inline", "auto", false)]
+    [InlineData("inset-block-end", "auto", true)]
+    [InlineData("inset-block-end", "anchor(--a left)", true)]
+    [InlineData("inset-block-end", "red", false)]
+    [InlineData("inset-block", "1px 2px", true)]
+    [InlineData("scroll-margin-block-start", "-5px", true)]
+    [InlineData("scroll-margin-block-start", "5%", false)]
+    [InlineData("scroll-padding-block-start", "auto", true)]
+    [InlineData("scroll-padding-block-start", "-5px", false)]
+    [InlineData("border-inline-start-width", "thin", true)]
+    [InlineData("border-inline-start-width", "5%", false)]
+    [InlineData("border-inline-start-style", "dotted", true)]
+    [InlineData("border-inline-start-style", "dotted solid", false)]
+    [InlineData("border-inline-start-color", "currentcolor", true)]
+    [InlineData("border-inline-start-color", "bogus", false)]
+    [InlineData("border-inline-color", "red blue", true)]
+    [InlineData("border-inline-start", "1px solid red", true)]
+    [InlineData("border-inline-start", "1px solid bogus", false)]
+    [InlineData("min-inline-size", "auto", true)]
+    [InlineData("min-inline-size", "none", false)]
+    [InlineData("max-inline-size", "none", true)]
+    [InlineData("max-inline-size", "auto", false)]
+    [InlineData("max-block-size", "-moz-fit-content", false)]
+    [InlineData("contain-intrinsic-inline-size", "none", true)]
+    [InlineData("contain-intrinsic-inline-size", "auto 5px", true)]
+    [InlineData("contain-intrinsic-inline-size", "5px auto", false)]
+    [InlineData("contain-intrinsic-inline-size", "5px 5px", false)]
+    [InlineData("contain-intrinsic-inline-size", "5%", false)]
+    [InlineData("contain-intrinsic-inline-size", "thin", false)]
+    public void A_Flow_Relative_Property_Is_Checked_In_Full(string property, string value, bool acceptable) =>
+        Assert.Equal(acceptable, CssDeclarationValidator.IsAcceptableDeclarationValue(property, value));
+
     // As in Chromium, a unit can be missing in quirks mode, but not by the names that quirks mode is older than.
     [Theory]
     [InlineData("width", "10", true)]
@@ -312,6 +359,11 @@ public sealed class CssDeclarationValidatorTests
     [InlineData("inline-size", "10", false)]
     [InlineData("block-size", "10", false)]
     [InlineData("inline-size", "10px", true)]
+    [InlineData("max-inline-size", "10", false)]
+    [InlineData("margin-inline-start", "10", false)]
+    [InlineData("margin-inline-start", "0", true)]
+    [InlineData("padding-inline", "0 10", false)]
+    [InlineData("border-inline-start", "10 solid", false)]
     public void A_Size_In_Quirks_Mode(string property, string value, bool acceptable)
     {
         var before = CssDocumentMode.QuirksMode;

@@ -81,20 +81,28 @@ public sealed partial class CssStyleEngine
         return shorthand.ToLowerInvariant() switch
         {
             "margin" or "inset" => parts.Length <= 4 && parts.All(IsMargin),
-            "margin-block" or "margin-inline" => parts.Length <= 2 && parts.All(IsMargin),
+            "margin-block" or "margin-inline" or "inset-block" or "inset-inline" =>
+                parts.Length <= 2 && parts.All(IsMargin),
             "padding" => parts.Length <= 4 && parts.All(IsPadding),
             "padding-block" or "padding-inline" => parts.Length <= 2 && parts.All(IsPadding),
+            "scroll-margin-block" or "scroll-margin-inline" => parts.Length <= 2 && parts.All(IsScrollMargin),
+            "scroll-padding-block" or "scroll-padding-inline" =>
+                parts.Length <= 2 && parts.All(static part => part == "auto" || IsPadding(part)),
             "border-width" => parts.Length <= 4 && parts.All(IsLineWidth),
+            "border-block-width" or "border-inline-width" => parts.Length <= 2 && parts.All(IsLineWidth),
             "border-color" => parts.Length <= 4 && parts.All(IsColorPart),
+            "border-block-color" or "border-inline-color" => parts.Length <= 2 && parts.All(IsColorPart),
             "border" or "border-top" or "border-right" or "border-bottom" or "border-left"
-                or "border-block" or "border-inline" => IsLine(parts, isOutline: false),
+                or "border-block" or "border-block-start" or "border-block-end"
+                or "border-inline" or "border-inline-start" or "border-inline-end" => IsLine(parts, isOutline: false),
             "outline" => IsLine(parts, isOutline: true),
             "font" => IsFont(NormalizeFontSlashTokens(parts)),
             "background" => IsBackground(value),
-            _ => true, // border-style and container have been checked in full
+            _ => true, // border-style, also that of an axis, and container have been checked in full
         };
 
         static bool IsMargin(string part) => part == "auto" || IsLengthPart(part);
+        static bool IsScrollMargin(string part) => IsLengthPart(part) && KindOf(part) != PartKind.Percentage;
         static bool IsPadding(string part) => IsLengthPart(part) && !IsNegative(part);
     }
 

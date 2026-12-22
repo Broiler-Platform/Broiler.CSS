@@ -13,24 +13,33 @@ public sealed class CssStyleEngineShorthandTests
     [InlineData("inset: 1px 2px 3px 4px", "top: 1px; right: 2px; bottom: 3px; left: 4px")]
     [InlineData("inset: calc(1px + 2px) auto", "top: calc(1px + 2px); right: auto; bottom: calc(1px + 2px); left: auto")]
     [InlineData("margin: 1px 2px 3px", "margin-top: 1px; margin-right: 2px; margin-bottom: 3px; margin-left: 2px")]
-    // One or two values stand for the two sides of an axis.
-    [InlineData("margin-block: 1px", "margin-top: 1px; margin-bottom: 1px")]
-    [InlineData("margin-block: 1px 2px", "margin-top: 1px; margin-bottom: 2px")]
-    [InlineData("margin-inline: auto", "margin-left: auto; margin-right: auto")]
-    [InlineData("margin-inline: 1px 2px", "margin-left: 1px; margin-right: 2px")]
-    [InlineData("padding-block: 1px", "padding-top: 1px; padding-bottom: 1px")]
-    [InlineData("padding-block: 1px 2px", "padding-top: 1px; padding-bottom: 2px")]
-    [InlineData("padding-inline: 1px", "padding-left: 1px; padding-right: 1px")]
-    [InlineData("padding-inline: 1px 2px", "padding-left: 1px; padding-right: 2px")]
-    // The whole value goes to each side of the axis, which then takes it apart.
+    // One or two values stand for the two ends of an axis. Which sides of an element these are is not in the map.
+    [InlineData("margin-block: 1px", "margin-block-start: 1px; margin-block-end: 1px")]
+    [InlineData("margin-block: 1px 2px", "margin-block-start: 1px; margin-block-end: 2px")]
+    [InlineData("margin-inline: auto", "margin-inline-start: auto; margin-inline-end: auto")]
+    [InlineData("margin-inline: 1px 2px", "margin-inline-start: 1px; margin-inline-end: 2px")]
+    [InlineData("padding-block: 1px", "padding-block-start: 1px; padding-block-end: 1px")]
+    [InlineData("padding-block: 1px 2px", "padding-block-start: 1px; padding-block-end: 2px")]
+    [InlineData("padding-inline: 1px", "padding-inline-start: 1px; padding-inline-end: 1px")]
+    [InlineData("padding-inline: 1px 2px", "padding-inline-start: 1px; padding-inline-end: 2px")]
+    [InlineData("inset-block: 1px", "inset-block-start: 1px; inset-block-end: 1px")]
+    [InlineData("inset-inline: calc(1px + 2px) auto", "inset-inline-start: calc(1px + 2px); inset-inline-end: auto")]
+    [InlineData("scroll-margin-block: 1px 2px", "scroll-margin-block-start: 1px; scroll-margin-block-end: 2px")]
+    [InlineData("scroll-padding-inline: 1px", "scroll-padding-inline-start: 1px; scroll-padding-inline-end: 1px")]
+    [InlineData("border-inline-width: thin 2px", "border-inline-start-width: thin; border-inline-end-width: 2px")]
+    [InlineData("border-block-style: solid", "border-block-start-style: solid; border-block-end-style: solid")]
+    [InlineData("border-inline-color: red rgb(0 0 0)", "border-inline-start-color: red; border-inline-end-color: rgb(0 0 0)")]
+    // The whole value goes to each end of the axis, which then takes it apart.
+    [InlineData("border-block-end: 1px solid red",
+        "border-block-end-width: 1px; border-block-end-style: solid; border-block-end-color: red")]
+    [InlineData("border-inline-start: solid",
+        "border-inline-start-width: medium; border-inline-start-style: solid; border-inline-start-color: rgb(0, 0, 0)")]
     [InlineData("border-inline: 1px solid red",
-        "border-left: 1px solid red; border-right: 1px solid red; " +
-        "border-left-width: 1px; border-left-style: solid; border-left-color: red; " +
-        "border-right-width: 1px; border-right-style: solid; border-right-color: red")]
+        "border-inline-start-width: 1px; border-inline-start-style: solid; border-inline-start-color: red; " +
+        "border-inline-end-width: 1px; border-inline-end-style: solid; border-inline-end-color: red")]
     [InlineData("border-block: 1px solid red",
-        "border-top: 1px solid red; border-bottom: 1px solid red; " +
-        "border-top-width: 1px; border-top-style: solid; border-top-color: red; " +
-        "border-bottom-width: 1px; border-bottom-style: solid; border-bottom-color: red")]
+        "border-block-start-width: 1px; border-block-start-style: solid; border-block-start-color: red; " +
+        "border-block-end-width: 1px; border-block-end-style: solid; border-block-end-color: red")]
     // Border sets all its longhands: what the value omits is initial, and a border not drawn has no width.
     [InlineData("border-left: solid", "border-left-width: medium; border-left-style: solid; border-left-color: rgb(0, 0, 0)")]
     [InlineData("border-left: calc(min(1px, 2px)) solid red",
@@ -104,6 +113,9 @@ public sealed class CssStyleEngineShorthandTests
         "border-top-style: unset; border-right-style: unset; border-bottom-style: unset; border-left-style: unset; " +
         "border-top-color: unset; border-right-color: unset; border-bottom-color: unset; border-left-color: unset")]
     [InlineData("border-left: revert", "border-left-width: revert; border-left-style: revert; border-left-color: revert")]
+    [InlineData("inset-inline: inherit", "inset-inline-start: inherit; inset-inline-end: inherit")]
+    [InlineData("border-block-start: Unset",
+        "border-block-start-width: unset; border-block-start-style: unset; border-block-start-color: unset")]
     [InlineData("outline: REVERT-LAYER", "outline-width: revert-layer; outline-style: revert-layer; outline-color: revert-layer")]
     [InlineData("container: Inherit", "container-name: inherit; container-type: inherit")]
     [InlineData("background: inherit; background-clip: content-box",
@@ -115,12 +127,15 @@ public sealed class CssStyleEngineShorthandTests
     [Theory]
     [InlineData("inset: 1px 2px; left: 9px", "top: 1px; right: 2px; bottom: 1px")]
     [InlineData("INSET: 1px; Top: 9px", "right: 1px; bottom: 1px; left: 1px")]
-    [InlineData("margin-inline: 1px; margin-left: 9px", "margin-right: 1px")]
-    [InlineData("padding-block: 1px 2px; padding-bottom: 9px", "padding-top: 1px")]
+    [InlineData("margin-inline: 1px; margin-inline-start: 9px", "margin-inline-end: 1px")]
+    [InlineData("PADDING-BLOCK: 1px 2px; Padding-Block-End: 9px", "padding-block-start: 1px")]
     [InlineData("border-left: 1px solid red; border-left-style: dotted", "border-left-width: 1px; border-left-color: red")]
-    [InlineData("border-inline: 1px solid red; border-left: 2px dotted blue",
-        "border-left-width: 2px; border-left-style: dotted; border-left-color: blue; border-right: 1px solid red; " +
-        "border-right-width: 1px; border-right-style: solid; border-right-color: red")]
+    // The shorthand for fewer longhands comes first, wherever it is in the map.
+    [InlineData("border-inline: 1px solid red; border-inline-start: 2px dotted blue",
+        "border-inline-start-width: 2px; border-inline-start-style: dotted; border-inline-start-color: blue; " +
+        "border-inline-end-width: 1px; border-inline-end-style: solid; border-inline-end-color: red")]
+    [InlineData("border-block-end: 1px solid red; border-block-width: 3px",
+        "border-block-start-width: 3px; border-block-end-width: 3px; border-block-end-style: solid; border-block-end-color: red")]
     [InlineData("outline: 1px solid; outline-width: 9px", "outline-style: solid")]
     [InlineData("container: main; container-type: size", "container-name: main")]
     [InlineData("container: main / size; container-name: side", "container-type: size")]

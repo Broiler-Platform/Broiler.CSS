@@ -3,7 +3,6 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Runtime.CompilerServices;
 using System.Text;
-using System.Threading;
 using Broiler.CSS.Cssom;
 using Broiler.Dom;
 
@@ -248,25 +247,14 @@ public sealed partial class CssStyleEngine
     }
 
     /// <summary>
-    /// A size of a container as it is in a horizontal writing mode and as it is in a vertical one, each
-    /// null if it needs layout. The width and the height differ in the two only if the container declares a
-    /// logical size.
+    /// An element that is a size container, with its sizes, each null if it needs layout. An
+    /// <c>inline-size</c> container has no block axis.
     /// </summary>
-    private readonly record struct ContainerSize(double? Horizontal, double? Vertical);
-
-    /// <summary>
-    /// An element that is a size container. An <c>inline-size</c> container has no block axis.
-    /// </summary>
-    private sealed record ContainerBox(
-        DomElement Element, ContainerSize Width, ContainerSize Height, bool HasBlockAxis)
+    private sealed record ContainerBox(DomElement Element, double? Width, double? Height, bool HasBlockAxis)
     {
-        public ContainerSize InlineSize => new(Width.Horizontal, Height.Vertical);
-
-        public ContainerSize BlockSize => new(Height.Horizontal, Width.Vertical);
-
         /// <summary>
-        /// Which of the two sizes is on its inline axis, or <see cref="ContainerAxes.None"/> while that is up
-        /// to an ancestor that no query has asked yet: see <see cref="InlineAxisOf"/>.
+        /// Which of the two sizes is on its inline axis, or <see cref="ContainerAxes.None"/> while no query
+        /// has asked: see <see cref="InlineAxisOf"/>.
         /// </summary>
         public ContainerAxes InlineAxis { get; set; }
     }
@@ -351,26 +339,9 @@ public sealed partial class CssStyleEngine
         if (!hasBlockAxis && !HasKeyword(type, "inline-size"))
             return null;
 
-        return new ContainerBox(
-            element,
-            SizeOf("width", horizontal: "inline-size", vertical: "block-size"),
-            SizeOf("height", horizontal: "block-size", vertical: "inline-size"),
-            hasBlockAxis)
-        {
-            InlineAxis = DeclaredInlineAxis(element, cascade),
-        };
+        return new ContainerBox(element, SizeOf("width"), SizeOf("height"), hasBlockAxis);
 
-        // With the logical name that `physical` has in a horizontal writing mode, and that in a vertical one.
-        ContainerSize SizeOf(string physical, string horizontal, string vertical)
-        {
-            var size = Resolve(physical, horizontal);
-            return new ContainerSize(size, cascade.HasLogicalSize ? Resolve(physical, vertical) : size);
-        }
-
-        double? Resolve(string physical, string logical) => ResolveContainerLength(
-            cascade.ValueOf(physical, logical, out var slot) is { } value
-                ? Substitute(element, physical, value, slot: slot)
-                : null);
+        double? SizeOf(string property) => ResolveContainerLength(SubstitutedValueOf(element, cascade, property));
     }
 
     /// <summary>
@@ -440,93 +411,8 @@ public sealed partial class CssStyleEngine
         // The answer can be kept here without a look at the generation: what makes it out of date drops the
         // container too.
         if (container.InlineAxis == ContainerAxes.None)
-            container.InlineAxis = InheritedInlineAxis(ParentOf(container.Element));
+            container.InlineAxis = FlowOf(container.Element).IsVertical ? ContainerAxes.Height : ContainerAxes.Width;
         return container.InlineAxis;
-    }
-
-    /// <summary>
-    /// The inline axis that <paramref name="parent"/> passes down to its children with its writing mode.
-    /// </summary>
-    /// <remarks>
-    /// The writing mode is found in the cascades of the ancestors, and not in <c>GetComputedStyle</c>, for
-    /// the reason <see cref="ResolveStyleQueryProperty"/> gives. Any of them can declare one, if only in an
-    /// inline style that the host alone knows, so all of them have to be asked, but each only once. They
-    /// are walked up to the nearest one already known and resolved downwards from there, as in
-    /// <see cref="GetResolvedCustomProperties(DomElement, Dictionary{string, CustomPropertyRegistration})"/>.
-    /// </remarks>
-    private ContainerAxes InheritedInlineAxis(DomElement? parent)
-    {
-        var mode = RenderMode.Current;
-        var axis = ContainerAxes.Width; // Of horizontal-tb, the initial value.
-        var chain = new List<DomElement>();
-        int generation;
-        bool inSheets;
-        Dictionary<DomElement, ContainerAxes>? known;
-        lock (_sync)
-        {
-            generation = _cacheGeneration;
-            inSheets = GetOrBuildRuleIndex(mode).DeclaresWritingMode;
-            if (!_inheritedInlineAxes.TryGetValue(mode, out known))
-                _inheritedInlineAxes[mode] = known = [];
-
-            for (var current = parent; current is not null; current = ParentOf(current))
-            {
-                if (known.TryGetValue(current, out var found))
-                {
-                    axis = found;
-                    break;
-                }
-
-                chain.Add(current);
-            }
-        }
-
-        Interlocked.Add(ref _writingModeResolutionCount, chain.Count);
-        for (var index = chain.Count - 1; index >= 0; index--)
-        {
-            var current = chain[index];
-
-            // Where no rule declares a writing mode, only an inline style can. The cascade of an ancestor may
-            // not be known yet, and to compute it for all of them, only to find none, took a single
-            // GetCascadedDeclaredValues 28 times as long, 40 elements deep.
-            if (inSheets || InlineStyleOf(current)?.Contains("writing-mode", StringComparison.OrdinalIgnoreCase) == true)
-            {
-                var cascade = GetCascadedDeclarationMap(current, null, includeInlineStyle: true);
-                if (DeclaredInlineAxis(current, cascade) is not ContainerAxes.None and var declared)
-                    axis = declared;
-            }
-
-            StoreIfCurrent(known, current, axis, generation);
-        }
-
-        return axis;
-    }
-
-    /// <summary>How many ancestors have been asked for their writing mode: a test's measure of the memo.</summary>
-    internal int WritingModeResolutionCount => _writingModeResolutionCount;
-
-    private int _writingModeResolutionCount;
-
-    /// <summary>
-    /// The inline axis in the writing mode that <paramref name="element"/> declares in its cascade, or
-    /// <see cref="ContainerAxes.None"/> if it takes that of its parent: where it declares none, a keyword
-    /// such as <c>unset</c>, or what is no writing mode, which a browser drops.
-    /// </summary>
-    private ContainerAxes DeclaredInlineAxis(DomElement element, CascadedDeclarations cascade) =>
-        InlineAxisIn(SubstitutedValueOf(element, cascade, "writing-mode"));
-
-    /// <summary>
-    /// The inline axis in <paramref name="writingMode"/>, or <see cref="ContainerAxes.None"/> if that is not one
-    /// that an element has of its own.
-    /// </summary>
-    private static ContainerAxes InlineAxisIn(string? writingMode)
-    {
-        if (CssWritingMode.IsVertical(writingMode))
-            return ContainerAxes.Height;
-
-        return CssWritingMode.Normalize(writingMode) == "horizontal-tb" || IsKeyword(writingMode, "initial")
-            ? ContainerAxes.Width
-            : ContainerAxes.None;
     }
 
     /// <summary>
@@ -1001,24 +887,23 @@ public sealed partial class CssStyleEngine
         if (containers.Size is not { } container)
             return false;
 
-        ContainerSize asked;
         switch (name)
         {
             case "width":
                 containers.Needed |= ContainerAxes.Width;
-                asked = container.Width;
-                break;
+                size = container.Width;
+                return true;
             case "height":
                 containers.Needed |= ContainerAxes.Height;
-                asked = container.Height;
-                break;
+                size = container.Height;
+                return true;
             case "inline-size":
-                asked = container.InlineSize;
-                break;
+                size = IsHorizontal() ? container.Width : container.Height;
+                return true;
             case "block-size":
                 containers.Needed |= ContainerAxes.Block;
-                asked = container.BlockSize;
-                break;
+                size = IsHorizontal() ? container.Height : container.Width;
+                return true;
             case "aspect-ratio" or "orientation":
                 // The engine does not evaluate these two. They take both axes though, which decides what
                 // container the rest of the query is asked of.
@@ -1029,10 +914,8 @@ public sealed partial class CssStyleEngine
         }
 
         // The writing mode is looked for only where the answer is up to it.
-        size = asked.Horizontal == asked.Vertical || InlineAxisOf(container) == ContainerAxes.Width
-            ? asked.Horizontal
-            : asked.Vertical;
-        return true;
+        bool IsHorizontal() =>
+            container.Width == container.Height || InlineAxisOf(container) == ContainerAxes.Width;
     }
 
     /// <summary>
