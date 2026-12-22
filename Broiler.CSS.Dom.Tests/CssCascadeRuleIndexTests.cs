@@ -32,7 +32,7 @@ public sealed class CssCascadeRuleIndexTests
 
     /// <summary>
     /// Asserts the indexed and exhaustive cascades agree for every element in the document that
-    /// <paramref name="build"/> populates.
+    /// <paramref name="build"/> populates, and for its pseudo-elements.
     /// </summary>
     private static void AssertCascadesAgree(string css, Action<DomElement> build, CssEnvironment? environment = null)
     {
@@ -51,12 +51,15 @@ public sealed class CssCascadeRuleIndexTests
 
         for (var i = 0; i < indexedElements.Count; i++)
         {
-            var expected = scanned.GetCascadedStyle(scannedElements[i]);
-            var actual = indexed.GetCascadedStyle(indexedElements[i]);
+            foreach (var pseudoElement in new[] { null, "::before", "::after", "::marker" })
+            {
+                var expected = scanned.GetCascadedStyle(scannedElements[i], pseudoElement);
+                var actual = indexed.GetCascadedStyle(indexedElements[i], pseudoElement);
 
-            Assert.Equal(
-                expected.OrderBy(kv => kv.Key, StringComparer.Ordinal).ToList(),
-                actual.OrderBy(kv => kv.Key, StringComparer.Ordinal).ToList());
+                Assert.Equal(
+                    expected.OrderBy(kv => kv.Key, StringComparer.Ordinal).ToList(),
+                    actual.OrderBy(kv => kv.Key, StringComparer.Ordinal).ToList());
+            }
         }
     }
 
@@ -255,6 +258,7 @@ public sealed class CssCascadeRuleIndexTests
             css.Append(CultureInvariant($"#id-{i} {{ margin: {i}px; }}"));
             css.Append(CultureInvariant($"div.gen-{i} span {{ color: rgb({i % 256}, 0, 0); }}"));
             css.Append(CultureInvariant($"[data-gen=\"{i}\"] {{ border-width: {i}px; }}"));
+            css.Append(CultureInvariant($".gen-{i}::before, #id-{i}:after, .gen-{i}::before:hover {{ order: {i}; }}"));
         }
 
         AssertCascadesAgree(css.ToString(), body =>
@@ -291,6 +295,24 @@ public sealed class CssCascadeRuleIndexTests
 
         Assert.Equal(6, index.RuleCount);
         Assert.Equal(2, index.UniversalRuleCount);
+    }
+
+    /// <summary>The other half of the claim: a rule is read once, and a selector that reaches nothing is not kept.</summary>
+    [Fact]
+    public void A_Rule_Is_Read_Once_And_Says_What_It_Is_For()
+    {
+        var index = CssCascadeRuleIndex.Build(
+            [(new CssParser().ParseStyleSheet(
+                "div, .c::before, p:AFTER, a::before:hover, x-button::part(label)::before, li::marker { color: red; }"), CssOrigin.Author)],
+            _ => true,
+            _ => true);
+
+        var targets = index.TargetsAt(0);
+
+        Assert.Equal([null, "::before", "::after", "::marker"], targets.Select(target => target.PseudoElement));
+        Assert.Equal(["0,0,1", "0,1,1", "0,0,2", "0,0,2"], targets.Select(target =>
+            $"{target.Specificity.Ids},{target.Specificity.Classes},{target.Specificity.Types}"));
+        Assert.Same(targets, index.TargetsAt(0));
     }
 
     [Fact]

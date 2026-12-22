@@ -30,11 +30,11 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
     /// <para>
     /// <see cref="Matches"/> is deliberately lenient: a pseudo-class the specs define but this
     /// matcher does not implement (<c>:read-only</c>, <c>:indeterminate</c>, <c>:host</c>, …) and
-    /// a vendor-prefixed one other than Mozilla's match every element, and a <c>::</c> pseudo-element
-    /// is stripped so its rule reaches the originating element. For the cascade that is the right trade — an
-    /// over-applied declaration beats a dropped one — but it makes a <c>true</c> from those paths
-    /// a guess rather than a fact. That distinction is invisible in a <see cref="bool"/>, which is
-    /// what this method adds.
+    /// a vendor-prefixed one other than Mozilla's and Microsoft's match every element, and a
+    /// <c>::</c> pseudo-element is stripped so its rule reaches the originating element. For the
+    /// cascade that is the right trade — an over-applied declaration beats a dropped one — but it
+    /// makes a <c>true</c> from those paths a guess rather than a fact. That distinction is
+    /// invisible in a <see cref="bool"/>, which is what this method adds.
     /// </para>
     /// <para>
     /// Only leniency that actually decided the outcome counts. A selector is evaluated from the
@@ -66,21 +66,20 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
     public bool Matches(DomElement element, string selector, DomElement? scope = null)
     {
         ArgumentNullException.ThrowIfNull(element);
-        if (string.IsNullOrWhiteSpace(selector))
-            return false;
-
-        var parts = SplitParts(CssSyntax.TrimPreservingEscapes(selector));
-        if (parts.Count == 0 || !MatchesCompound(element, parts[^1].Compound, scope))
-            return false;
-        return parts.Count == 1 || MatchBackwards(parts, parts.Count - 2, element, scope);
+        return !string.IsNullOrWhiteSpace(selector) &&
+            MatchesParts(element, SplitParts(CssSyntax.TrimPreservingEscapes(selector)), scope);
     }
 
-    private bool MatchBackwards(IReadOnlyList<SelectorPart> parts, int index, DomElement current, DomElement? scope)
+    private bool MatchesParts(DomElement element, SelectorPart[] parts, DomElement? scope) =>
+        parts.Length > 0 && MatchesCompound(element, parts[^1], scope) &&
+        (parts.Length == 1 || MatchBackwards(parts, parts.Length - 2, element, scope));
+
+    private bool MatchBackwards(SelectorPart[] parts, int index, DomElement current, DomElement? scope)
     {
         if (index < 0)
             return true;
 
-        var compound = parts[index].Compound;
+        var compound = parts[index];
         switch (parts[index + 1].Combinator)
         {
             case ' ':
@@ -114,12 +113,9 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
         }
     }
 
-    private bool MatchesCompound(DomElement element, string source, DomElement? scope)
+    private bool MatchesCompound(DomElement element, SelectorPart part, DomElement? scope)
     {
-        if (source.Length == 0)
-            return false;
-
-        var compound = ParseCompound(source);
+        var compound = part.Parsed;
         // An invalid selector matches nothing, which is the specs' answer and not a lenient one.
         if (compound.IsInvalid)
             return false;
@@ -317,10 +313,12 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
     }
 
     /// <summary>
-    /// Whether <paramref name="pseudo"/> makes the selector it is in invalid, so that nothing matches it.
-    /// No pseudo-class takes a pseudo-element, modeled here or not. <c>:not()</c>, <c>:has()</c> and the
-    /// <c>of S</c> of <c>:nth-child()</c> take a list that has to be valid as a whole (Selectors 4 §4.3,
-    /// §4.5), and <c>:not()</c> and <c>:has()</c> need a selector in it.
+    /// Whether <paramref name="pseudo"/> makes the selector it is in invalid, so that nothing matches it. An
+    /// unknown name does, or one of Mozilla's or Microsoft's, also in the argument of another:
+    /// <c>:not(:bogus)</c> is as invalid as <c>:bogus</c>. No pseudo-class takes a pseudo-element, modeled
+    /// here or not. <c>:not()</c>, <c>:has()</c> and the <c>of S</c> of <c>:nth-child()</c> take a list that
+    /// has to be valid as a whole (Selectors 4 §4.3, §4.5), and <c>:not()</c> and <c>:has()</c> need a
+    /// selector in it.
     /// </summary>
     /// <remarks>
     /// <c>:is()</c> and <c>:where()</c> never do: their list is forgiving, so
@@ -331,6 +329,8 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
     private static bool MakesSelectorInvalid(Pseudo pseudo, int depth)
     {
         var name = pseudo.Name.ToLowerInvariant();
+        if (ClassifyPseudoClass(name) is CssSelectorGapKind.Invalid)
+            return true;
         if (pseudo.Argument is not { } argument || TakesForgivingList(name))
             return false;
 
@@ -350,22 +350,16 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
 
     /// <summary>
     /// Whether <paramref name="selector"/> is valid in the argument of a pseudo-class: it names no
-    /// pseudo-element, in either spelling, nor a pseudo-class of Mozilla's, and nothing in it is invalid.
+    /// pseudo-element, in either spelling, and nothing in it is invalid.
     /// </summary>
     /// <remarks>
-    /// <para>
-    /// A pseudo-class that is merely unknown here does not count. A browser may know it, as Chromium does
-    /// <c>:target-current</c>, and <c>:not(:target-current)</c> is then right to match.
-    /// </para>
-    /// <para>
     /// As in <see cref="DescribeGaps(string?)"/>, a page's selectors do not nest deeply and a hostile one is
     /// cut off: followed all the way down, it would overflow the stack.
-    /// </para>
     /// </remarks>
     private static bool IsValidArgument(string selector, int depth) =>
         PseudoElementStart(selector) < 0 &&
-        (depth >= 32 || !SplitParts(selector).Any(part => ExtractPseudos(part.Compound).Exists(pseudo =>
-            IsMozillaPseudoClass(pseudo.Name) || MakesSelectorInvalid(pseudo, depth + 1))));
+        (depth >= 32 || !SplitParts(selector).Any(part =>
+            ExtractPseudos(part.Compound).Exists(pseudo => MakesSelectorInvalid(pseudo, depth + 1))));
 
     /// <summary>
     /// The list <c>:is()</c> and <c>:where()</c> match against: <paramref name="list"/> without the
@@ -615,7 +609,7 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
     private static bool MatchesUnmodeledPseudo(string name)
     {
         // An unknown name is not a guess: it is an invalid selector, and matching nothing is what
-        // the specs ask for.
+        // the specs ask for. Nor is one of NeverMatchedPseudoClasses, which nothing here can match.
         if (!IsGuessed(name))
             return false;
 
@@ -625,16 +619,19 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
 
     /// <summary>Whether the pseudo-class <paramref name="name"/> (lower-case), if the matcher does not model it, is guessed to match.</summary>
     private static bool IsGuessed(string name) =>
-        name.StartsWith('-') ? !IsMozillaPseudoClass(name) : RecognizedPseudoClasses.Contains(name);
+        name.StartsWith('-') ? !IsForeignPseudoClass(name) : RecognizedPseudoClasses.Contains(name);
 
     /// <summary>
-    /// Whether the pseudo-class <paramref name="name"/> is one of Mozilla's own. Chromium, which the
-    /// matcher follows, knows none of them, so a selector with one is invalid. They used to be guessed to
-    /// match like any other prefixed name, and Tailwind CSS has <c>:-moz-focusring { outline: auto }</c>:
-    /// every element on such a page had an outline.
+    /// Whether the pseudo-class <paramref name="name"/> is one of Mozilla's or Microsoft's own. Chromium,
+    /// which the matcher follows, knows none of them, so a selector with one is invalid. They used to be
+    /// guessed to match like any other prefixed name. Tailwind CSS has
+    /// <c>:-moz-focusring { outline: auto }</c>, and every element on such a page had an outline. Bootstrap
+    /// colors placeholders with <c>.form-control:-ms-input-placeholder</c>, and that was the color of the
+    /// text in every field.
     /// </summary>
-    private static bool IsMozillaPseudoClass(string name) =>
-        name.StartsWith("-moz-", StringComparison.OrdinalIgnoreCase);
+    private static bool IsForeignPseudoClass(string name) =>
+        name.StartsWith("-moz-", StringComparison.OrdinalIgnoreCase) ||
+        name.StartsWith("-ms-", StringComparison.OrdinalIgnoreCase);
 
     private bool MatchesAny(DomElement element, string selectorList, DomElement? scope)
     {
@@ -651,7 +648,7 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
         foreach (var selector in SplitList(selectorList))
         {
             var parts = SplitParts(selector);
-            if (parts.Count == 0)
+            if (parts.Length == 0)
                 continue;
             foreach (var candidate in RelativeCandidates(element, parts[0]))
             {
@@ -662,9 +659,9 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
         return false;
     }
 
-    private bool MatchRelative(IReadOnlyList<SelectorPart> parts, int index, DomElement current, DomElement scope)
+    private bool MatchRelative(SelectorPart[] parts, int index, DomElement current, DomElement scope)
     {
-        if (index >= parts.Count)
+        if (index >= parts.Length)
             return true;
         foreach (var candidate in RelativeCandidates(current, parts[index], scope))
         {
@@ -688,7 +685,7 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
             '~' => SiblingsBefore(element, fromEnd: true),
             _ => [],
         };
-        return candidates.Where(candidate => MatchesCompound(candidate, part.Compound, scope ?? element));
+        return candidates.Where(candidate => MatchesCompound(candidate, part, scope ?? element));
     }
 
     private bool MatchesNth(DomElement element, NthArgument? nth, bool fromEnd, bool ofType)
@@ -981,13 +978,14 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
     private static bool IsRoot(DomElement element) =>
         element.ParentNode is DomDocument || element.ParentNode is DomElement parent && parent.LocalName.StartsWith('#');
 
-    // The split of a selector is a function of its text alone, and the cascade asks for the same few
-    // hundred selectors once per element it styles: splitting each one again was a fifth of every
-    // restyle on html5test.com. Bounded so that a page generating selectors cannot grow it for ever.
+    // The split of a selector is a function of its text alone, and the same few hundred are asked for once
+    // per element: splitting each one again was a fifth of every restyle on html5test.com. The cascade
+    // keeps those of its rules (ParsedSelector), so this is for the arguments in them and for everyone who
+    // asks by text. Bounded so that a page generating selectors cannot grow it for ever.
     private static readonly ConcurrentDictionary<string, SelectorPart[]> SplitCache = new(StringComparer.Ordinal);
     private const int SplitCacheLimit = 8192;
 
-    private static IReadOnlyList<SelectorPart> SplitParts(string selector)
+    private static SelectorPart[] SplitParts(string selector)
     {
         if (SplitCache.TryGetValue(selector, out var cached))
             return cached;
@@ -1382,7 +1380,7 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
     /// </remarks>
     internal static int PseudoElementStart(string source, bool oneColon = true)
     {
-        // The cascade asks for two colons for every element, and hardly any selector has them.
+        // Hardly any selector has one.
         if (!source.Contains(oneColon ? ":" : "::", StringComparison.Ordinal))
             return -1;
 
@@ -1498,9 +1496,9 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
     // :first-letter, which reach the pseudo-class switch because only "::" forms
     // are stripped upstream). Names the matcher already models explicitly are
     // included too so the set doubles as the full "is this a real selector"
-    // vocabulary. A pseudo-class outside this set (and not vendor-prefixed, or
-    // prefixed by Mozilla) is an invalid selector and its rule must be ignored
-    // rather than matched.
+    // vocabulary, with NeverMatchedPseudoClasses. A pseudo-class outside both (and not
+    // vendor-prefixed, or prefixed by Mozilla or Microsoft) is an invalid selector and its
+    // rule must be ignored rather than matched.
     private static readonly HashSet<string> RecognizedPseudoClasses = new(StringComparer.Ordinal)
     {
         // Structural
@@ -1536,7 +1534,48 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
         "before", "after", "first-line", "first-letter",
     };
 
-    private readonly record struct SelectorPart(char Combinator, string Compound);
+    // Pseudo-classes browsers know that need something no document has here, such as a view transition, a
+    // scroll marker, a WebXR session or a scrollbar drawn from ::-webkit-scrollbar rules. They match nothing,
+    // as an unknown name does, but they are valid: `:not(:active-view-transition)` matches every element and
+    // `:not(:bogus)` none.
+    private static readonly HashSet<string> NeverMatchedPseudoClasses = new(StringComparer.Ordinal)
+    {
+        "active-view-transition", "active-view-transition-type",
+        "target-current", "target-before", "target-after",
+        "interest-source", "interest-target",
+        "navigation-source", "granted", "unbounded", "xr-overlay",
+        "horizontal", "vertical", "start", "end", "increment", "decrement",
+        "single-button", "double-button", "no-button", "corner-present", "window-inactive",
+    };
+
+    /// <summary>A compound of a selector, and the combinator before it.</summary>
+    private sealed class SelectorPart(char combinator, string compound)
+    {
+        private ParsedCompound? _parsed;
+
+        public char Combinator { get; } = combinator;
+
+        public string Compound { get; } = compound;
+
+        /// <summary>
+        /// What <see cref="Compound"/> says, read when an element is first tested against it. Reading it with
+        /// the split would follow the arguments of a hostile selector down past the end of the stack.
+        /// </summary>
+        public ParsedCompound Parsed => _parsed ??= ParseCompound(Compound);
+    }
+
+    /// <summary>
+    /// A selector for a caller that asks about it for one element after another. It is read for the first of
+    /// them, where <see cref="Matches(DomElement, string, DomElement?)"/> looks it up by its text for each.
+    /// </summary>
+    internal sealed class ParsedSelector(string selector)
+    {
+        private SelectorPart[]? _parts;
+
+        internal bool Matches(CssSelectorMatcher matcher, DomElement element) => matcher.MatchesParts(
+            element, _parts ??= SplitParts(CssSyntax.TrimPreservingEscapes(selector)), scope: null);
+    }
+
     /// <param name="CaseInsensitive">The selector's <c>i</c> (true) or <c>s</c> (false) flag
     /// (Selectors 4 §6.3), or null for the document language's default.</param>
     /// <param name="InNoNamespace">Whether the name was written with an escape. <c>[xlink\:href]</c> is the

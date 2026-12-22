@@ -795,21 +795,134 @@ public sealed class CssStyleEngineContainerQueryTests
         AssertAnswer(query.Replace("width", "height"), answer, "container-type: size; width: 100px;");
     }
 
+    // ──────── a bound in viewport units ────────
+    // Such a bound could not be read, whatever the viewport.
+
+    private static readonly CssEnvironment Viewport = new(1000, 800);
+
+    // The answers are Chromium's, here and for every unit below.
+    [Theory]
+    [InlineData("(min-width: 5vw)", true)]
+    [InlineData("(min-width: 50vw)", false)]
+    [InlineData("(max-width: 5vw)", false)]
+    [InlineData("(width: 10vw)", true)]
+    [InlineData("(width > 5VW)", true)]
+    [InlineData("(50vw <= width)", false)]
+    [InlineData("(5vw < width < 50vw)", true)]
+    [InlineData("(50px < width < 5vw)", false)]
+    // In a math function.
+    [InlineData("(width = calc(5vw + 50px))", true)]
+    [InlineData("(width = calc(2 * (10vw - 50px)))", true)]
+    [InlineData("(width = min(10vw, 200px))", true)]
+    [InlineData("(width = max(5vh, 10vw))", true)]
+    [InlineData("(width = clamp(50px, 10vw, 200px))", true)]
+    [InlineData("(min-width: calc(50vw - 10px))", false)]
+    public void Bound_In_Viewport_Units_Is_Read(string query, bool answer) =>
+        AssertAnswer(query, answer, viewport: Viewport);
+
+    // What 1% is in a viewport of 1000 by 800, and in one of 800 by 1000. The small, the large and the
+    // dynamic viewport are the same one here.
+    [Theory]
+    [InlineData("vw", 10, 8)]
+    [InlineData("vh", 8, 10)]
+    [InlineData("vi", 10, 8)]
+    [InlineData("vb", 8, 10)]
+    [InlineData("vmin", 8, 8)]
+    [InlineData("vmax", 10, 10)]
+    public void Every_Viewport_Unit_Is_Read_In_A_Bound(string unit, int landscape, int portrait)
+    {
+        foreach (var variant in new[] { "", "s", "l", "d" })
+        {
+            var query = $"(width = 10{variant}{unit})";
+            AssertAnswer(query, true, $"container-type: inline-size; width: {10 * landscape}px;", new(1000, 800));
+            AssertAnswer(query, true, $"container-type: inline-size; width: {10 * portrait}px;", new(800, 1000));
+        }
+    }
+
+    // The container's own size is resolved against the same viewport, also in paged media, where a media
+    // query has the page area instead.
+    [Theory]
+    [InlineData("(width = 10vw)", true)]
+    [InlineData("(height = 10vh)", true)]
+    [InlineData("(min-width: 11vw)", false)]
+    [InlineData("(min-height: 11vh)", false)]
+    public void Bound_Is_Resolved_Against_The_Viewport_Of_The_Container(string query, bool answer)
+    {
+        const string container = "container-type: size; width: 10vw; height: 10vh;";
+        AssertAnswer(query, answer, container, Viewport);
+        using (CssPagedMedia.Pin(480, 288))
+            AssertAnswer(query, answer, container, Viewport);
+    }
+
+    // Without a viewport such a bound is unknown, also where the other bound has failed already, and where
+    // the container's own size is in viewport units too.
+    [Theory]
+    [InlineData("(min-width: 5vw)")]
+    [InlineData("(max-width: 5svh)")]
+    [InlineData("(width > 5vmin)")]
+    [InlineData("(500px < width < 50vw)")]
+    [InlineData("(min-width: calc(5vw + 10px))")]
+    [InlineData("(min-width: max(50px, 0vw))")]
+    public void Bound_In_Viewport_Units_Is_Unknown_Without_A_Viewport(string query)
+    {
+        AssertAnswer(query, null, viewport: CssEnvironment.Headless);
+        AssertAnswer(query, null, "container-type: inline-size; width: 10vw;", CssEnvironment.Headless);
+    }
+
+    // A viewport does not help with a length that is relative to something else. Chromium reads a container
+    // unit here, this engine does not.
+    [Theory]
+    [InlineData("(min-width: 50%)")]
+    [InlineData("(min-width: 5cqw)")]
+    [InlineData("(min-width: 5cqh)")]
+    [InlineData("(min-width: 5cqi)")]
+    [InlineData("(min-width: 5cqb)")]
+    [InlineData("(min-width: 5cqmin)")]
+    [InlineData("(min-width: 5cqmax)")]
+    [InlineData("(min-width: calc(5vw + 1%))")]
+    [InlineData("(min-width: max(5vw, 1cqw))")]
+    [InlineData("(50vw < width < 50%)")]
+    public void Percentage_Or_Container_Unit_In_A_Bound_Stays_Unknown(string query) =>
+        AssertAnswer(query, null, viewport: Viewport);
+
+    [Fact]
+    public void Bound_In_Viewport_Units_Follows_The_Viewport()
+    {
+        var (engine, target) = BuildScoped(
+            "div { color: rgb(9, 9, 9); } @container (min-width: 5vw) { div { color: rgb(1, 2, 3); } }",
+            "inline-size", "width: 100px;");
+        Assert.Equal("rgb(9, 9, 9)", ColorOf(engine, target));
+
+        engine.UpdateEnvironment(new CssEnvironment(1000, 800)); // 5vw is 50px
+        Assert.Equal("rgb(1, 2, 3)", ColorOf(engine, target));
+
+        engine.UpdateEnvironment(new CssEnvironment(3000, 800)); // and 150px
+        Assert.Equal("rgb(9, 9, 9)", ColorOf(engine, target));
+    }
+
+    // Now that it is read, a size that needs layout fails it, as it fails a bound in pixels.
+    [Fact]
+    public void Size_That_Needs_Layout_Fails_A_Bound_In_Viewport_Units() =>
+        AssertAnswer("(min-width: 5vw)", false, "container-type: inline-size; width: auto;", Viewport);
+
     private const string FlaggedContainer = "container-type: inline-size; width: 100px; --flag: on;";
 
     private const string NamedContainer = FlaggedContainer + "container-name: main;";
 
-    private static void AssertAnswer(string query, bool? answer, string container = FlaggedContainer)
+    private static void AssertAnswer(
+        string query, bool? answer, string container = FlaggedContainer, CssEnvironment? viewport = null)
     {
-        Assert.Equal(answer == true, Applies(query, container));
-        Assert.Equal(answer == false, Applies($"not {query}", container));
+        Assert.Equal(answer == true, Applies(query, container, viewport));
+        Assert.Equal(answer == false, Applies($"not {query}", container, viewport));
     }
 
-    private static bool Applies(string prelude, string container = FlaggedContainer)
+    private static bool Applies(
+        string prelude, string container = FlaggedContainer, CssEnvironment? viewport = null)
     {
         var (engine, target) = BuildStyleScoped(
             $"div {{ color: rgb(9, 9, 9); }} @container {prelude} {{ div {{ color: rgb(1, 2, 3); }} }}",
             container);
+        engine.UpdateEnvironment(viewport ?? CssEnvironment.Headless);
         return ColorOf(engine, target) == "rgb(1, 2, 3)";
     }
 

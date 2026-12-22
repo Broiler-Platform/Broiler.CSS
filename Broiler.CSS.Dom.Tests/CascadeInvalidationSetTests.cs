@@ -157,7 +157,7 @@ public class CascadeInvalidationSetTests
     {
         const string interacted = "user-interacted user-edited";
         var names = CssSelectorMatcher.RecognizedPseudoClassNames
-            .Concat(["-webkit-any", "matches", "any", "-moz-any", "-moz-focusring", "bogus"])
+            .Concat(["-webkit-any", "matches", "any", "-moz-any", "-moz-focusring", "-ms-input-placeholder", "bogus"])
             .ToArray();
         var seen = names.ToDictionary(static name => name, static _ => new SortedSet<string>(StringComparer.Ordinal));
 

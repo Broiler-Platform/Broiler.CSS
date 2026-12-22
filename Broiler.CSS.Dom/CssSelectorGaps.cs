@@ -8,16 +8,16 @@ public enum CssSelectorGapKind
 {
     /// <summary>
     /// A pseudo-class the specs define and the matcher does not implement, or a vendor-prefixed one
-    /// (<c>:read-only</c>, <c>:-webkit-autofill</c>, <c>:-ms-input-placeholder</c>): it matches EVERY
-    /// element, so its rule applies where a browser would apply it only to some.
+    /// (<c>:read-only</c>, <c>:-webkit-autofill</c>): it matches EVERY element, so its rule applies
+    /// where a browser would apply it only to some.
     /// </summary>
     Guessed,
 
     /// <summary>
-    /// A pseudo-class no spec defines, one browsers removed, or one of Mozilla's own (<c>:bogus</c>,
-    /// <c>:matches()</c>, <c>:-moz-focusring</c>), or one its argument makes invalid
-    /// (<c>:host(::before)</c>): it matches nothing. A browser drops the whole rule; the cascade here
-    /// drops only the selector it is in, so the rest of a selector list still applies.
+    /// A pseudo-class no spec defines, one browsers removed, or one of Mozilla's or Microsoft's own
+    /// (<c>:bogus</c>, <c>:matches()</c>, <c>:-moz-focusring</c>, <c>:-ms-input-placeholder</c>), or one
+    /// its argument makes invalid (<c>:host(::before)</c>): it matches nothing. A browser drops the whole
+    /// rule; the cascade here drops only the selector it is in, so the rest of a selector list still applies.
     /// </summary>
     Invalid,
 
@@ -36,8 +36,9 @@ public enum CssSelectorGapKind
     Interactive,
 
     /// <summary>
-    /// A pseudo-class the matcher answers "no" for, where a browser could match it: <c>:target-within</c>,
-    /// which no browser implements.
+    /// A pseudo-class the matcher answers "no" for, where a browser could match it:
+    /// <c>:active-view-transition</c>, <c>:target-current</c>, <c>:window-inactive</c> and the like, which need
+    /// something no document has here, and <c>:target-within</c>, which no browser implements.
     /// </summary>
     NotModeled,
 
@@ -135,7 +136,7 @@ public sealed partial class CssSelectorMatcher
         }
     }
 
-    /// <summary>The selectors a modeled functional pseudo-class matches its argument against.</summary>
+    /// <summary>The selectors in the argument of a functional pseudo-class that takes any.</summary>
     private static IEnumerable<string> SelectorArguments(string name, string? argument)
     {
         if (string.IsNullOrWhiteSpace(argument))
@@ -143,7 +144,7 @@ public sealed partial class CssSelectorMatcher
 
         switch (name)
         {
-            case "is" or "where" or "not" or "has" or "-webkit-any":
+            case "is" or "where" or "not" or "has" or "-webkit-any" or "host" or "host-context":
                 return SplitList(argument);
             case "nth-child" or "nth-last-child":
             {
@@ -177,10 +178,12 @@ public sealed partial class CssSelectorMatcher
         "hover" or "active" or "focus" or "focus-visible" or "focus-within" or "visited" or "target"
             or "autofill" or "user-valid" or "user-invalid" or "popover-open" or "modal" => CssSelectorGapKind.Interactive,
         "target-within" => CssSelectorGapKind.NotModeled,
+        _ when NeverMatchedPseudoClasses.Contains(name) => CssSelectorGapKind.NotModeled,
         _ when IsGuessed(name) => CssSelectorGapKind.Guessed,
         _ => CssSelectorGapKind.Invalid,
     };
 
-    /// <summary>Every pseudo-class name the matcher recognizes, for the test that pins the mirror.</summary>
-    internal static IReadOnlyCollection<string> RecognizedPseudoClassNames => RecognizedPseudoClasses;
+    /// <summary>Every pseudo-class name the matcher recognizes, for the tests that pin the mirrors.</summary>
+    internal static IReadOnlyCollection<string> RecognizedPseudoClassNames =>
+        [.. RecognizedPseudoClasses, .. NeverMatchedPseudoClasses];
 }

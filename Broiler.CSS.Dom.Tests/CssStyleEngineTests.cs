@@ -2158,12 +2158,14 @@ public sealed class CssStyleEngineTests
 
     // These sheets give Firefox its focus ring back. The matcher guessed that `:-moz-focusring` matches: with
     // Tailwind CSS every element had an outline, with normalize.css every button, and the text of a select
-    // was transparent with Bootstrap 4.
+    // was transparent with Bootstrap 4. The last is Bootstrap's color for a placeholder in Internet Explorer,
+    // which the text of every field had.
     [Theory]
     [InlineData(":-moz-focusring { outline: auto; }", "outline-style")]
     [InlineData("button:-moz-focusring, [type=\"button\"]:-moz-focusring { outline: 1px dotted ButtonText; }", "outline-style")]
     [InlineData("button:-moz-focusring { color: transparent; }", "color")]
-    public void A_Rule_For_Firefox_Styles_Nothing(string css, string property)
+    [InlineData("button:-ms-input-placeholder { color: #6c757d; opacity: 1; }", "color")]
+    public void A_Rule_For_Another_Browser_Styles_Nothing(string css, string property)
     {
         var (_, _, body) = NewDocument();
         var button = body.OwnerDocument.CreateElement("button");
@@ -2215,6 +2217,17 @@ public sealed class CssStyleEngineTests
         Assert.False(EngineWith(selector + " { color: red; }")
             .GetCascadedDeclaredValues(LinkTitledWithTwoColons(), pseudoElement).ContainsKey("color"));
 
+    // A browser drops the rule of a selector with a pseudo-class it does not know, also where that is inside
+    // :not(). The matcher's "no" for it came out of the :not() as a match of every element.
+    [Theory]
+    [InlineData("a:not(:bogus)", false)]
+    [InlineData("a:not(b, b:bogus)", false)]
+    [InlineData("a:not(:is(:bogus))", true)]
+    [InlineData("a:not(:target-current)", true)]
+    public void An_Unknown_Pseudo_Class_Costs_The_Rule_Inside_Not_Too(string selector, bool applies) =>
+        Assert.Equal(applies, EngineWith(selector + " { color: red; }")
+            .GetCascadedDeclaredValues(LinkTitledWithTwoColons()).ContainsKey("color"));
+
     // What a ::before query takes: a selector that ends in the first pseudo-element it names. One in an
     // argument or a value does not count. A second one makes the rule one for something else, which is not
     // styled here: `::part(label)::before` is for the ::before of an element in a shadow tree, and gave
@@ -2265,6 +2278,23 @@ public sealed class CssStyleEngineTests
     public void A_Pseudo_Element_In_A_List_Adds_No_Weight_To_A_Nested_Rule(string css, string? pseudoElement) =>
         Assert.Equal("green", EngineWith(css).GetComputedStyle(LinkTitledWithTwoColons(), null, pseudoElement).GetPropertyValue("color"));
 
+    // `&` cannot stand for a pseudo-element, so a rule nested in one for a ::before does not style the box. It
+    // did where the nested selector ended in the `&`. A selector that also has a match of its own keeps that.
+    [Theory]
+    [InlineData("a::before { & { color: red; } }", "::before", false)]
+    [InlineData("a::before { body & { color: red; } }", "::before", false)]
+    [InlineData("a:before { body & { color: red; } }", "::before", false)]
+    [InlineData("a::before { @media all { body & { color: red; } } }", "::before", false)]
+    [InlineData("a { &::before { body & { color: red; } } }", "::before", false)]
+    [InlineData("a::before { &::before { color: red; } }", "::before", false)]
+    [InlineData("a::before { &.x::after { color: red; } }", "::after", false)]
+    [InlineData("a::before { a:not(&) { color: red; } }", null, true)]
+    [InlineData("a::before { :is(&, .btn)::before { color: red; } }", "::before", true)]
+    [InlineData("a { body &::before { color: red; } }", "::before", true)]
+    public void The_Nesting_Selector_Cannot_Stand_For_A_Pseudo_Element(string css, string? pseudoElement, bool applies) =>
+        Assert.Equal(applies, EngineWith(css)
+            .GetCascadedDeclaredValues(LinkTitledWithTwoColons(), pseudoElement).ContainsKey("color"));
+
     // An escaped colon is part of the name it is in and starts no pseudo-element: `.x\:before` is the
     // class "x:before", and `#\:r1\::before` the id ":r1:", as React makes them, and a one-colon :before.
     // The first styled the ::before of every .x, and never the element it names.
@@ -2290,6 +2320,28 @@ public sealed class CssStyleEngineTests
         var engine = EngineWith(selector + " { color: green; }");
 
         Assert.Equal(applies, engine.GetCascadedDeclaredValues(div, pseudoElement).ContainsKey("color"));
+    }
+
+    // An escaped colon was taken for the start of a pseudo-class or a pseudo-element, and an escaped bracket for
+    // that of an attribute selector, so that each of these did the opposite: only the last one applied.
+    [Theory]
+    [InlineData(@".sm\:flex", "sm:flex", null, true)]
+    [InlineData(@".top-\[10px\]", "top-[10px]", null, true)]
+    [InlineData(@".\[a\:b\]", "[a:b]", null, true)]
+    [InlineData(@".a\:before", "a:before", null, true)]
+    [InlineData(@":is(.sm\:flex)", "sm:flex", null, true)]
+    [InlineData(@".sm\:flex::before", "sm:flex", "::before", true)]
+    [InlineData(@":not(.sm\:flex)", "sm:flex", null, false)]
+    public void A_Rule_Reads_An_Escaped_Class_Name_Whole(string selector, string className, string? pseudoElement, bool applies)
+    {
+        var (document, _, body) = NewDocument();
+        var link = document.CreateElement("a");
+        link.ClassName = className;
+        body.AppendChild(link);
+
+        var engine = EngineWith(selector + " { color: red; }");
+
+        Assert.Equal(applies, engine.GetCascadedDeclaredValues(link, pseudoElement).ContainsKey("color"));
     }
 
     // Acid2's second line of face. `[class=second\ two]` is the value "second two"; the same
