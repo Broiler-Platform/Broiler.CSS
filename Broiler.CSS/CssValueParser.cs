@@ -205,7 +205,7 @@ public static class CssValueParser
     public static bool TryCalculate(string? text, out CssNumericValue value)
     {
         value = default;
-        if (!CssLengthExpression<NoUnits>.TryEvaluateFunction(text, default, out var result) || !double.IsFinite(result.Value))
+        if (!CssCalculation<NoUnits>.TryEvaluateFunction(text, default, out var result) || !double.IsFinite(result.Value))
             return false;
 
         value = new CssNumericValue(result.Value, CssUnit.None);
@@ -213,11 +213,11 @@ public static class CssValueParser
     }
 
     /// <summary>For an expression in which no unit stands for anything.</summary>
-    private readonly struct NoUnits : ICssLengthBases
+    private readonly struct NoUnits : ICssUnits
     {
-        public bool TryToPixels(double number, string unit, out double pixels)
+        public bool TryResolve(double number, ReadOnlySpan<char> unit, out double value)
         {
-            pixels = 0;
+            value = 0;
             return false;
         }
     }

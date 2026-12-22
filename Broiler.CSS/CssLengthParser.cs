@@ -274,13 +274,13 @@ public static class CssLengthParser
     private static bool TryEvaluate(string length, string? defaultUnit, ElementBases bases, out double pixels)
     {
         pixels = 0;
-        if (!CssLengthExpression<ElementBases>.TryEvaluate(length, bases, out var result))
+        if (!CssCalculation<ElementBases>.TryEvaluate(length, bases, out var result))
             return false;
 
         pixels = result.Value;
         return !result.IsNumber
             || (TryParseCssNumber(length, out _)
-                && (string.IsNullOrEmpty(defaultUnit) || bases.TryToPixels(result.Value, defaultUnit, out pixels)));
+                && (string.IsNullOrEmpty(defaultUnit) || bases.TryResolve(result.Value, defaultUnit, out pixels)));
     }
 
     /// <summary>
@@ -289,10 +289,14 @@ public static class CssLengthParser
     /// <see cref="SetElementZoom"/>.
     /// </summary>
     private readonly struct ElementBases(double hundredPercent, double emFactor, double lineHeightFactor,
-        double rootLineHeightFactor, bool fontAdjust = false, bool returnPoints = false) : ICssLengthBases
+        double rootLineHeightFactor, bool fontAdjust = false, bool returnPoints = false) : ICssUnits
     {
-        public bool TryToPixels(double number, string unit, out double pixels)
+        public bool TryResolve(double number, ReadOnlySpan<char> written, out double pixels)
         {
+            pixels = 0;
+            if (CanonicalUnit(written) is not { } unit)
+                return false;
+
             if (unit == Percent)
             {
                 pixels = number / 100 * hundredPercent * PercentZoom;
@@ -574,15 +578,19 @@ public static class CssLengthParser
         string? rootWritingMode = null)
     {
         var bases = new ViewportBases(viewportWidth, viewportHeight, rootWritingMode);
-        return CssLengthExpression<ViewportBases>.TryEvaluate(value, bases, out var result) ? result.Value : double.NaN;
+        return CssCalculation<ViewportBases>.TryEvaluate(value, bases, out var result) ? result.Value : double.NaN;
     }
 
     /// <summary>What a unit stands for without an element: the default font, and the viewport the
     /// caller gives.</summary>
-    private readonly struct ViewportBases(int width, int height, string? rootWritingMode) : ICssLengthBases
+    private readonly struct ViewportBases(int width, int height, string? rootWritingMode) : ICssUnits
     {
-        public bool TryToPixels(double number, string unit, out double pixels)
+        public bool TryResolve(double number, ReadOnlySpan<char> written, out double pixels)
         {
+            pixels = 0;
+            if (CanonicalUnit(written) is not { } unit)
+                return false;
+
             var isVertical = CssWritingMode.IsVertical(rootWritingMode);
             int? axis = unit switch
             {
