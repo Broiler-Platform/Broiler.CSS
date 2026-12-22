@@ -159,8 +159,10 @@ public sealed partial class CssStyleEngine
         for (var ancestor = start; ancestor is not null; ancestor = ancestor.ParentElement)
         {
             var cascade = GetCascadedDeclarationMap(ancestor, null, includeInlineStyle: true);
-            if (ContainerNameMatches(ContainerValue(ancestor, cascade, "container-name"), name))
+            if (ContainerNameMatches(ContainerValue(ancestor, cascade, "container-name", out var source), name))
                 return ancestor;
+
+            ancestor = source; // What is in between inherits the same names.
         }
 
         return null;
@@ -286,69 +288,80 @@ public sealed partial class CssStyleEngine
         for (var ancestor = start; ancestor is not null; ancestor = ancestor.ParentElement)
         {
             var cascade = GetCascadedDeclarationMap(ancestor, null, includeInlineStyle: true);
-            if (ContainerValue(ancestor, cascade, "container-type") is not { } type)
-                continue;
-
-            var hasBlockAxis = HasKeyword(type, "size");
-            if (!hasBlockAxis && !HasKeyword(type, "inline-size"))
-                continue;
-
-            if (name is not null && !ContainerNameMatches(ContainerValue(ancestor, cascade, "container-name"), name))
-                continue;
-
-            var container = cascade.Container ??= new ContainerBox(
-                ancestor,
-                ResolveContainerLength(ContainerValue(ancestor, cascade, "width")),
-                ResolveContainerLength(ContainerValue(ancestor, cascade, "height")),
-                hasBlockAxis)
+            var source = ancestor;
+            if ((cascade.Container ??= ReadSizeContainer(ancestor, cascade, out source)) is { } container)
             {
-                InlineAxis = DeclaredInlineAxis(ancestor, cascade.Values),
-            };
-            if (!LacksAxis(container, needed))
-                return container;
+                // One further out can have the axis, also if this one inherits its type from there: that is up
+                // to the writing mode.
+                if (LacksAxis(container, needed))
+                    continue;
+
+                if (name is null || ContainerNameMatches(ContainerValue(ancestor, cascade, "container-name", out source), name))
+                    return container;
+            }
+
+            ancestor = source; // What is in between inherits the type or the names that did not do.
         }
 
         return null;
+    }
 
-        static bool HasKeyword(string type, string keyword) =>
-            CssSelectorMatcher.HasToken(type, keyword, StringComparison.OrdinalIgnoreCase);
+    /// <summary>
+    /// The size container that <paramref name="element"/> is by its cascade, <paramref name="declared"/>, or
+    /// null if it is none. Its type comes from <paramref name="source"/>.
+    /// </summary>
+    /// <remarks>
+    /// Not inlined, as <see cref="AskContainers"/>: the search goes up the tree recursively, and would take
+    /// the room for this on the stack at every level.
+    /// </remarks>
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private ContainerBox? ReadSizeContainer(DomElement element, CascadedDeclarations declared, out DomElement source)
+    {
+        var type = ContainerValue(element, declared, "container-type", out source);
+        var hasBlockAxis = HasKeyword("size");
+        if (!hasBlockAxis && !HasKeyword("inline-size"))
+            return null;
+
+        return new ContainerBox(
+            element,
+            ResolveContainerLength(ContainerValue(element, declared, "width", out _)),
+            ResolveContainerLength(ContainerValue(element, declared, "height", out _)),
+            hasBlockAxis)
+        {
+            InlineAxis = DeclaredInlineAxis(element, declared.Values),
+        };
+
+        bool HasKeyword(string keyword) =>
+            type is not null && CssSelectorMatcher.HasToken(type, keyword, StringComparison.OrdinalIgnoreCase);
     }
 
     /// <summary>
     /// The value of <paramref name="property"/> on <paramref name="element"/>, a possible container whose
-    /// cascade is <paramref name="declared"/>, or null if it has none: that of the parent for
-    /// <c>inherit</c>, and with its <c>var()</c> and <c>env()</c> substituted. The other CSS-wide keywords
-    /// are left. They are no name, no type and no length, and so make no container, like the initial values.
+    /// cascade is <paramref name="declared"/>, or null if it has none: with its <c>var()</c> and <c>env()</c>
+    /// substituted, and for <c>inherit</c> that of the parent. The other CSS-wide keywords are left. They are
+    /// no name, no type and no length, and so make no container, like the initial values.
     /// </summary>
-    /// <remarks>
-    /// Not inlined, as <see cref="AskContainers"/>: the searches that ask for it go up the tree recursively,
-    /// and would take the room for it on the stack at every level.
-    /// </remarks>
-    [MethodImpl(MethodImplOptions.NoInlining)]
-    private string? ContainerValue(DomElement element, CascadedDeclarations declared, string property)
-    {
-        var value = declared.Values.GetValueOrDefault(property);
-        return ContainsSubstitutionFunction(value) || IsKeyword(value, "inherit") ||
-            declared.Pending?.ContainsKey(property) == true
-                ? ComputeContainerValue(element, property)
-                : value;
-    }
-
-    /// <summary><see cref="ContainerValue"/> where it is not the text of the declaration.</summary>
     /// <remarks>
     /// Like the custom properties of a style query (<see cref="ResolveStyleQueryProperty"/>), this takes
     /// nothing but the cascades of the element and its ancestors, as the query is part of a cascade itself.
     /// </remarks>
-    private string? ComputeContainerValue(DomElement element, string property)
+    /// <param name="source">
+    /// The element the value comes from: the first one up from <paramref name="element"/> that does not
+    /// inherit it. A search that the value does not fit goes on from there. To follow <c>inherit</c> from
+    /// every element in between as well took 3 s for 400 nested ones.
+    /// </param>
+    [MethodImpl(MethodImplOptions.NoInlining)] // As ReadSizeContainer.
+    private string? ContainerValue(
+        DomElement element, CascadedDeclarations declared, string property, out DomElement source)
     {
-        for (var current = element; current is not null; current = current.ParentElement)
+        source = element;
+        while (true)
         {
-            var (declared, pending) = GetCascadedDeclarationMap(current, null, includeInlineStyle: true);
-            var value = declared.GetValueOrDefault(property);
-            var shorthand = pending?.GetValueOrDefault(property);
+            var value = declared.Values.GetValueOrDefault(property);
+            var shorthand = declared.Pending?.GetValueOrDefault(property);
             if (shorthand is not null || ContainsSubstitutionFunction(value))
             {
-                var customProperties = GetResolvedCustomProperties(current, CollectCustomPropertyRegistrations());
+                var customProperties = GetResolvedCustomProperties(source, CollectCustomPropertyRegistrations());
                 value = SubstituteDeclaration(shorthand?.Property ?? property, shorthand?.Value ?? value!, customProperties);
                 if (value is not null && shorthand is not null)
                 {
@@ -357,12 +370,20 @@ public sealed partial class CssStyleEngine
                 }
             }
 
-            if (!IsKeyword(value, "inherit"))
+            if (!IsKeyword(value, "inherit") || source.ParentElement is not { } parent)
                 return value;
-        }
 
-        return null;
+            Interlocked.Increment(ref _inheritedContainerValueCount);
+            source = parent;
+            declared = GetCascadedDeclarationMap(parent, null, includeInlineStyle: true);
+        }
     }
+
+    /// <summary>How often a value has been looked for on a parent: a test's measure of a search among
+    /// containers that inherit.</summary>
+    internal int InheritedContainerValueCount => _inheritedContainerValueCount;
+
+    private int _inheritedContainerValueCount;
 
     /// <summary>
     /// Whether <paramref name="container"/> lacks one of the <paramref name="needed"/> axes. An

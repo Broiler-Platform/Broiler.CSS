@@ -1071,6 +1071,72 @@ public sealed class CssStyleEngineContainerQueryTests
         Assert.Equal(applies, AppliesInNestedContainers(prelude, outer, "container: inherit; width: inherit;", "width: 100px;" + inner));
     }
 
+    // Three containers, 300px, 200px and 100px wide from the outer one in. The nearest that fits is asked,
+    // though it only inherits what makes it one, and one that inherits what does not fit is passed by.
+    [Theory]
+    [InlineData("container: main / inline-size", "container: inherit", "container: inherit", 100, 100)]
+    [InlineData("container: main / inline-size", "container: inherit", "container: none", 200, 200)]
+    [InlineData("container: main / inline-size", "container: side", "container: inherit", 300, 300)]
+    [InlineData("container: main / inline-size", "container: side / size", "container: inherit", 300, 300)]
+    [InlineData("container: main / inline-size", "container-name: inherit", "container-name: inherit", 300, 100)]
+    [InlineData("container: main / inline-size", "container: side / inherit", "container-type: inherit", 300, 300)]
+    [InlineData("container: main / inline-size", "container-type: inherit", "container-name: main; container-type: inherit", 100, 100)]
+    [InlineData("container: main / inline-size", "container: main", "container: inherit; container-type: size", 100, 100)]
+    [InlineData("container: main / inline-size", "container: main", "container: inherit", 300, 100)]
+    public void Nearest_Container_Is_Found_Among_Those_That_Inherit(
+        string outer, string middle, string inner, int byNameAndSize, int byName)
+    {
+        string[] containers = [$"{outer}; width: 300px; --w: 300;", $"{middle}; width: 200px; --w: 200;", $"{inner}; width: 100px; --w: 100;"];
+        foreach (var width in new[] { 300, 200, 100 })
+        {
+            Assert.Equal(width == byNameAndSize, AppliesInNestedContainers($"main (width = {width}px)", containers));
+            Assert.Equal(width == byName, AppliesInNestedContainers($"main style(--w: {width})", containers));
+        }
+    }
+
+    // They all inherit the type of the outermost, but only the second has its inline axis upright, and with it
+    // a height.
+    [Theory]
+    [InlineData("main (height = 200px)", true)]
+    [InlineData("main (width = 100px)", true)]
+    [InlineData("main (height = 100px)", false)]
+    public void Container_That_Inherits_Its_Type_Has_A_Writing_Mode_Of_Its_Own(string prelude, bool applies)
+    {
+        // The rule is for the target only, so that no other element has asked for the containers before.
+        var (engine, target) = BuildStyleScoped(
+            $"@container {prelude} {{ #target {{ color: rgb(1, 2, 3); }} }}",
+            "container: main / inline-size; width: 300px; height: 300px;",
+            "container: inherit; writing-mode: vertical-rl; width: 200px; height: 200px;",
+            "container: inherit; writing-mode: horizontal-tb; width: 150px; height: 150px;",
+            "container: inherit; width: 100px; height: 100px;");
+        target.Id = "target";
+
+        Assert.Equal(applies, engine.GetCascadedDeclaredValues(target).ContainsKey("color"));
+    }
+
+    // What does not fit is the same on every element that inherits it. To look for it from each of them, in
+    // every search, took 3 s for 400 nested ones. What makes an element a container is looked for once.
+    [Theory]
+    [InlineData("main", "container: other")]
+    [InlineData("main (min-width: 50px)", "container: other / inline-size")]
+    [InlineData("(min-width: 50px)", "container: other")]
+    [InlineData("(min-height: 50px)", "container: other / inline-size")]
+    public void Inherited_Value_Is_Not_Looked_For_From_Every_Element(string prelude, string outermost)
+    {
+        string[] containers = [outermost, .. Enumerable.Repeat("container: inherit", 50)];
+        var (engine, target) = BuildStyleScoped(
+            $"@container {prelude} {{ #target, #target::before {{ color: rgb(1, 2, 3); }} }}", containers);
+        target.Id = "target";
+        Assert.False(engine.GetCascadedDeclaredValues(target).ContainsKey("color"));
+        var before = engine.InheritedContainerValueCount;
+
+        // The pseudo-element is in the same containers, and has a search of its own.
+        Assert.False(engine.GetCascadedDeclaredValues(target, "::before").ContainsKey("color"));
+
+        // From all of them it would be 1,275 for each of a name, a type and the name for a style() query.
+        Assert.InRange(engine.InheritedContainerValueCount - before, 0, 3 * 50);
+    }
+
     // The sizes of a container are read like its name and its type.
     [Theory]
     [InlineData("--width: 100px; width: var(--width);", "(min-width: 50px)", true)]
