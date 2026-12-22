@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Collections.ObjectModel;
 using System.Linq;
 
 namespace Broiler.CSS.Dom;
@@ -51,9 +52,22 @@ public sealed class CssComputedStyle(IReadOnlyDictionary<string, string> propert
     /// </summary>
     internal CssFlow? Flow { get; init; }
 
+    /// <summary>
+    /// The initial values of properties that the map leaves out if nothing sets them. These are more than a hundred, and
+    /// styling took 15 % longer with a copy of them in each style.
+    /// </summary>
+    internal IReadOnlyDictionary<string, string> InitialValues { private get; init; } =
+        ReadOnlyDictionary<string, string>.Empty;
+
+    /// <summary>
+    /// Which of these properties the map has, for a child to inherit them. Most styles have none.
+    /// </summary>
+    internal IReadOnlyList<string> RareNames { get; init; } = [];
+
     /// <summary>The property names, each once and with the value that <see cref="GetPropertyValue"/> returns.</summary>
     public IEnumerable<KeyValuePair<string, string>> Properties =>
-        (Flow is null ? properties : properties.Concat(FlowRelativeProperties(Flow)))
+        properties.Concat(InitialValues.Where(entry => !properties.ContainsKey(entry.Key)))
+            .Concat(Flow is null ? [] : FlowRelativeProperties(Flow))
             .Select(entry => KeyValuePair.Create(entry.Key, Resolve(properties, entry.Key, entry.Value)));
 
     /// <summary>
@@ -66,7 +80,8 @@ public sealed class CssComputedStyle(IReadOnlyDictionary<string, string> propert
             return string.Empty;
 
         var value = properties.GetValueOrDefault(propertyName) ??
-            (Flow?.PhysicalNameOf(propertyName) is { } physical ? properties.GetValueOrDefault(physical) : null);
+            (Flow?.PhysicalNameOf(propertyName) is { } physical ? properties.GetValueOrDefault(physical) : null) ??
+            InitialValues.GetValueOrDefault(propertyName);
         return value is null ? string.Empty : Resolve(properties, propertyName, value);
     }
 

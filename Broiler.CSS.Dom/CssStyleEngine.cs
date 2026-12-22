@@ -361,15 +361,18 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
     /// inheritance backfill, form-control sizing, and logical-size aliasing that computed
     /// style needs; it differs from <see cref="GetComputedStyle"/> only by skipping the
     /// initial-value backfill. The result is a fresh, caller-owned map (not cached and not
-    /// shared) — callers that need memoization cache it on their side.
+    /// shared) — callers that need memoization cache it on their side. Of the inherited
+    /// properties, the common ones such as <c>color</c> and those of the font are always there,
+    /// and any other only if the element or an ancestor declares it.
     /// <param name="sparseInheritance">When <c>true</c>, inherited properties are backfilled
     /// from the parent's <em>sparse</em> projection (a nowhere-declared inherited property stays
     /// absent) rather than the parent's full computed style. This is the "specified + sparse
     /// inheritance" view the HtmlBridge's layout/anchor consumers depend on; the default
     /// (<c>false</c>) keeps the full-inheritance behaviour. Where <c>pointer-events</c> is absent, the
     /// hit test of HtmlBridge looks for the inherited value by itself, so it is there only where that is
-    /// certain: not for an <c>inherit</c> or an <c>unset</c> with nothing declared further up, and not
-    /// on an SVG element that does not declare it, where an attribute can set it.</param>
+    /// certain, like most inherited properties: not for an <c>inherit</c> or an <c>unset</c> with nothing
+    /// declared further up, and not on an SVG element that does not declare it, where an attribute can
+    /// set it.</param>
     /// </remarks>
     public IReadOnlyDictionary<string, string> GetSparseComputedStyle(
         DomElement element,
@@ -639,7 +642,7 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
         // the others. It fills in every longhand that is missing, so it comes before step 4, which removes
         // those that a keyword resets to nothing. Then `all`, for the properties that nothing else sets.
         ExpandPhysicalShorthands(computed);
-        ExpandAll(computed, pseudoElement, parentProps, forRenderer: true);
+        ExpandAll(computed, pseudoElement, parentProps);
 
         // 4. CSS-wide keywords (initial/unset/revert resolved; inherit preserved here), and attr() length
         // substitution.
@@ -658,9 +661,10 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
         GiveListStyleOnce(computed);
 
         // 7. Last, as what a size inherits is that of the same physical name.
-        NameForRenderer(computed, GetCascadedDeclarationMap(element, pseudoElement, includeInlineStyle));
+        var cascade = GetCascadedDeclarationMap(element, pseudoElement, includeInlineStyle);
+        NameForRenderer(computed, cascade);
         ResolveCurrentColorForRenderer(computed, element, pseudoElement);
-        if (MayHaveFontRelativeLengths(computed) && FontSizeInRenderer(computed, element, pseudoElement) is { } fontSize)
+        if (MayHaveFontRelativeLengths(computed, cascade) && FontSizeInRenderer(computed, element, pseudoElement) is { } fontSize)
             ResolveFontRelativeLengths(computed, fontSize);
 
         return computed;
@@ -728,10 +732,10 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
         foreach (var (key, _) in SnapshotWhere(computed, static (key, value) =>
             !IsCustomProperty(key) && IsKeyword(value, "inherit")))
         {
-            // The parent has not inherited what is left to the renderer. If it has the initial value, that may only be
-            // for want of another one.
+            // The parent may have the initial value here only because another one comes from an attribute, such as the
+            // type of a list. The renderer knows that, and inherits these properties by itself.
             if (parentProps.Value is { } parent && parent.TryGetValue(key, out var inherited) && !string.IsNullOrWhiteSpace(inherited) &&
-                !(forRenderer && InheritedByRenderer.GetValueOrDefault(key) == inherited))
+                !(forRenderer && RareInitialValues.GetValueOrDefault(key) == inherited))
                 computed[key] = inherited;
             else
                 computed.Remove(key);
@@ -965,18 +969,28 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
         // 1-2. Stylesheet and inline declarations share one origin-aware cascade.
         // 3. Custom properties: resolve inheritance, registered defaults, and var().
         var computed = CreateStyleMap(element, pseudoElement, includeInlineStyle: true,
-            room: backfillInitials ? CssInitialValues.Count : CssInheritedProperties.Count);
+            room: backfillInitials ? CommonInitialValues.Length : CommonInheritedProperties.Length);
+
+        // The `dir` attribute counts where nothing is declared: see DeclaredFlow.
+        if (pseudoElement is null && DirectionAttributeOf(element) is { } direction &&
+            (!computed.TryGetValue("direction", out var declaredDirection) || IsKeyword(declaredDirection, "revert-layer")))
+        {
+            computed["direction"] = direction;
+        }
 
         // 4. Shorthand expansion, before the CSS-wide keywords for the reason in ComputeCascadedStyle.
         ExpandPhysicalShorthands(computed);
         var reset = pseudoElement is null ? ResetByBrowsers(element) : [];
         ResolveResets(computed, reset);
-        ExpandAll(computed, pseudoElement, parentStyle, forRenderer: false);
+        ExpandAll(computed, pseudoElement, parentStyle);
+
+        // 4b. Inheritance of the properties that few elements declare.
+        var cascade = GetCascadedDeclarationMap(element, pseudoElement, includeInlineStyle: true);
+        var rareNames = InheritRareProperties(computed, cascade.RareNames, reset, parent,
+            leavesAttributes: sparseInheritance && element.NamespaceUri == DomNamespaces.Svg);
 
         // 5. CSS-wide keywords (initial / unset / revert; inherit preserved), and attr() length
         // substitution.
-        if (sparseInheritance)
-            ResolveInheritedPointerEvents(computed, parentProps);
         ResolveCssWideKeywordProperties(computed, parentStyle, forRenderer: false);
         ResolveLengthAttrFunctions(computed, element, _attributesReadByAttr);
 
@@ -998,25 +1012,18 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
             ResolveComputedFontSize(computed, InheritanceParent(element, pseudoElement), parentProps, ancestorsInProgress);
         }
 
-        // 7. Inheritance backfill for inherited properties not otherwise set, but for those that
-        // browsers reset. In SVG an attribute can set pointer-events too, which the engine does not
-        // read. HtmlBridge does where the property is absent, and goes on at the parent if there is no
-        // such attribute.
+        // 7. Inheritance backfill for the other inherited properties not otherwise set.
         if (parentProps != null)
         {
-            var leavesPointerEvents = sparseInheritance && element.NamespaceUri == DomNamespaces.Svg;
-            foreach (var property in CssInheritedProperties)
+            foreach (var property in CommonInheritedProperties)
             {
-                if ((leavesPointerEvents && property == PointerEvents) || Array.IndexOf(reset, property) >= 0)
-                    continue;
-
                 if (parentProps.TryGetValue(property, out var inherited) && !string.IsNullOrWhiteSpace(inherited))
                     computed.TryAdd(property, inherited);
             }
         }
 
         // 7b. As in 6b, for the other lengths that are inherited. The font size can be inherited itself.
-        if (!sparseInheritance && MayHaveFontRelativeLengths(computed))
+        if (!sparseInheritance && MayHaveFontRelativeLengths(computed, cascade))
         {
             if (TryGetComputedFontSizePx(computed, out var fontSize))
                 ResolveFontRelativeLengths(computed, fontSize);
@@ -1030,8 +1037,8 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
         // initial value — the same non-clobbering contract GetCascadedStyle keeps.
         if (backfillInitials)
         {
-            foreach (var kv in CssInitialValues)
-                computed.TryAdd(kv.Key, kv.Value);
+            foreach (var (property, value) in CommonInitialValues)
+                computed.TryAdd(property, value);
         }
 
         ApplyApproximateFormControlComputedSizes(computed, element);
@@ -1039,19 +1046,20 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
         // 9. The flow-relative names. A full style finds them by its flow when it is asked for them. That is the
         // flow of the parent's style and what the element declares, so no search up the tree is needed for it. The
         // sparse projection is a map, and has in it those of the sizes and the ones that are declared.
-        var cascade = GetCascadedDeclarationMap(element, pseudoElement, includeInlineStyle: true);
         if (backfillInitials)
         {
             CompleteRadius(computed, cascade.Values);
             return new CssComputedStyle(computed)
             {
                 Flow = DeclaredFlow(element, pseudoElement, cascade, parent?.Flow ?? CssFlow.Initial),
+                InitialValues = RareInitialValues,
+                RareNames = rareNames,
             };
         }
 
         ApplyLogicalSizeAliases(computed);
         AddLogicalNames(computed, cascade.Logical);
-        return new CssComputedStyle(computed);
+        return new CssComputedStyle(computed) { RareNames = rareNames };
     }
 
     // ---- Cascade -----------------------------------------------------------
@@ -1285,6 +1293,9 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
         IReadOnlyList<LogicalName>? Logical,
         bool DeclaresAll)
     {
+        /// <summary>Which of the <see cref="RareInitialValues"/> are declared. Most elements have none.</summary>
+        public IReadOnlyList<string> RareNames { get; init; } = [];
+
         /// <summary>
         /// The name by which <paramref name="property"/> has its value: its own, or <c>all</c> if nothing else sets it.
         /// </summary>
@@ -1477,18 +1488,21 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
         var map = new Dictionary<string, string>(winners.Count, StringComparer.OrdinalIgnoreCase);
         Dictionary<string, PendingShorthand>? pending = null;
         Dictionary<string, CascadeSlot>? slots = null;
+        List<string>? rareNames = null;
         var declaresAll = winners.ContainsKey(All);
         foreach (var (prop, head) in winners)
         {
             var current = head.RollBack();
             map[prop] = current.Value;
+            if (RareInitialValues.ContainsKey(prop))
+                (rareNames ??= []).Add(prop);
             if (current.Shorthand is { } shorthand)
                 (pending ??= new(StringComparer.OrdinalIgnoreCase)).Add(prop, shorthand);
             if (current.MayRevert || ((logical is not null || declaresAll) && current.IsSubstitutedByAnotherNameThan(prop)))
                 (slots ??= new(StringComparer.OrdinalIgnoreCase)).Add(prop, current);
         }
 
-        return new CascadedDeclarations(map, pending, slots, logical, declaresAll);
+        return new CascadedDeclarations(map, pending, slots, logical, declaresAll) { RareNames = rareNames ?? (IReadOnlyList<string>)[] };
     }
 
     /// <summary>
@@ -1810,8 +1824,8 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
     /// <summary>A declaration with what follows from it alone, whichever element it is for.</summary>
     /// <param name="IsValid">Whether its value is one for its property. If not, it does not count.</param>
     /// <param name="Others">
-    /// What it sets besides its own property: the longhands of a shorthand, and the property without its vendor
-    /// prefix.
+    /// What it sets besides its own property: the longhands of a shorthand, and the property by its other name, such
+    /// as that without a vendor prefix.
     /// </param>
     internal readonly record struct CheckedDeclaration(CssDeclaration Declaration, bool IsValid, Longhand[] Others);
 
@@ -1837,9 +1851,8 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
         // ordinary cascade comparison resolve shorthand-vs-longhand precedence.
         // `border-radius` does so only where a corner is declared: see FileRadius.
         var others = IsKeyword(property, "border-radius") ? [] : ShorthandLonghands(property, value);
-        var unprefixed = CssPropertyNames.StripVendorPrefix(property);
-        if (!string.Equals(unprefixed, property, StringComparison.Ordinal))
-            others = [.. others, new Longhand(unprefixed, value, null)];
+        if (OtherNameOf(property) is { } otherName)
+            others = [.. others, new Longhand(otherName, value, null)];
 
         return new CheckedDeclaration(declaration, IsValid: true, others);
     }
