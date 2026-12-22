@@ -78,6 +78,11 @@ public sealed class CssDeclarationValidatorTests
     [InlineData("height", "clamp(0, 50%, 100%)", false)]
     [InlineData("margin-left", "min(1, 10px)", false)]
     [InlineData("top", "max(50%, min(0, 10px))", false)]   // caught in the nested min()
+    // Unless it is numbers alone that are compared, and what they come to multiplies a length.
+    [InlineData("width", "calc(10px * max(1, 2))", true)]
+    [InlineData("margin", "1px calc(clamp(0, .5, 1) * 100%)", true)]
+    [InlineData("margin", "min(0, 1px) calc(10px * max(1, 2))", false)]
+    [InlineData("width", "calc(10px + max(1, 2))", false)]
     // Valid math is untouched: 0px is a length, calc() may carry a <number>, and a
     // number outside the length-property set (opacity/line-height) is not policed.
     [InlineData("height", "min(0px, 100%)", true)]

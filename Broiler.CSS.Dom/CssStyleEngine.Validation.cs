@@ -51,9 +51,13 @@ public sealed partial class CssStyleEngine
         // invalid and must be dropped, letting a previously-cascaded valid value
         // win (WPT css-values/max-unitless-zero-invalid: `height: min(0, 100%)`
         // yields to the earlier `height: min(100%)`). calc() is intentionally not
-        // checked: a <number> is a valid operand there (e.g. `calc(100% / 3)`).
-        if (IsLengthPercentageProperty(property) && ComparisonMathFunctionHasBareNumberArgument(v))
+        // checked: a <number> is a valid operand there (e.g. `calc(100% / 3)`), and
+        // that number can come from a comparison (e.g. `calc(10px * max(1, 2))`).
+        if (IsLengthPercentageProperty(property) && ComparisonMathFunctionHasBareNumberArgument(v) &&
+            !Array.TrueForAll(SplitCssValues(v), CssLengthParser.IsValidLength))
+        {
             return false;
+        }
 
         // CSS2.1 §4.3.2: outside quirks mode the unit identifier may only be omitted for a
         // zero length, so `width: 200` is a parse error and the declaration is dropped.
