@@ -81,10 +81,14 @@ public sealed partial class CssStyleEngine
     {
         var (name, condition) = SplitContainerName(member.Trim());
 
+        // A word that is no name, such as `none`, is outside the grammar, with a query behind it or without.
+        if (name is not null && !IsContainerName(name))
+            return false;
+
         // A name alone asks nothing of its container, so any element with the name will do, whatever its
         // container-type.
         if (condition.Length == 0)
-            return IsContainerName(name) && FindStyleQueryContainer(element, pseudoElement, name) is not null;
+            return name is not null && FindStyleQueryContainer(element, pseudoElement, name) is not null;
 
         // A size container needs container-type: size/inline-size; a STYLE container does not —
         // css-contain-3 makes every element a style query container. So the two are resolved
@@ -144,8 +148,11 @@ public sealed partial class CssStyleEngine
         for (var ancestor = start; ancestor is not null; ancestor = ancestor.ParentElement)
         {
             var declared = GetCascadedDeclarationMap(ancestor, null, includeInlineStyle: true);
-            if (ContainerNameMatches(declared.GetValueOrDefault("container-name"), name))
+            if (HasWord(ResolveContainerProperty(ancestor, declared, "container-name", out var source), name))
                 return ancestor;
+
+            // The elements in between inherit the same names.
+            ancestor = source;
         }
 
         return null;
@@ -213,11 +220,11 @@ public sealed partial class CssStyleEngine
     /// <summary>
     /// Finds the query container for (<paramref name="element"/>, <paramref name="pseudoElement"/>):
     /// the nearest ancestor establishing a size container (<c>container-type: size</c> or
-    /// <c>inline-size</c>) whose <c>container-name</c> includes <paramref name="name"/> when one is
-    /// given. For a pseudo-element the search includes the originating element itself (the pseudo is
-    /// its child); for a real element it starts at the parent. Returns the container's resolved
-    /// content-box sizes, or <c>null</c> when none is found. With <paramref name="needsBlockAxis"/> an
-    /// <c>inline-size</c> container does not do.
+    /// <c>inline-size</c>, alone or with <c>scroll-state</c> and <c>anchored</c>) whose
+    /// <c>container-name</c> includes <paramref name="name"/> when one is given. For a pseudo-element the
+    /// search includes the originating element itself (the pseudo is its child); for a real element it
+    /// starts at the parent. Returns the container's resolved content-box sizes, or <c>null</c> when none
+    /// is found. With <paramref name="needsBlockAxis"/> an <c>inline-size</c> container does not do.
     /// </summary>
     private ContainerBox? FindQueryContainer(
         DomElement element, string? pseudoElement, string? name, bool needsBlockAxis = false)
@@ -226,13 +233,12 @@ public sealed partial class CssStyleEngine
         for (var ancestor = start; ancestor is not null; ancestor = ancestor.ParentElement)
         {
             var declared = GetCascadedDeclarationMap(ancestor, null, includeInlineStyle: true);
-            var type = (declared.GetValueOrDefault("container-type") ?? "normal").Trim().ToLowerInvariant();
-            var hasBlockAxis = type == "size";
-            if (!hasBlockAxis && (needsBlockAxis || type != "inline-size"))
+            if (!IsSizeContainer(ancestor, declared, name, needsBlockAxis, out var hasBlockAxis, out var source))
+            {
+                // The elements in between inherit the same type, or the same names.
+                ancestor = source;
                 continue;
-
-            if (name is not null && !ContainerNameMatches(declared.GetValueOrDefault("container-name"), name))
-                continue;
+            }
 
             var inlineSize = ResolveContainerLength(declared.GetValueOrDefault("width"));
             var blockSize = hasBlockAxis ? ResolveContainerLength(declared.GetValueOrDefault("height")) : null;
@@ -242,13 +248,80 @@ public sealed partial class CssStyleEngine
         return null;
     }
 
-    private static bool ContainerNameMatches(string? declaredNames, string queryName)
+    /// <summary>
+    /// Whether <paramref name="element"/>, whose cascade is <paramref name="declared"/>, is a size container
+    /// that <see cref="FindQueryContainer"/> looks for. If it is not, the type or the names that do not fit
+    /// come from <paramref name="source"/>. Not inlined: that search goes up the tree recursively, and would
+    /// take more room on the stack at every level.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private bool IsSizeContainer(
+        DomElement element, IReadOnlyDictionary<string, string> declared, string? name, bool needsBlockAxis,
+        out bool hasBlockAxis, out DomElement source)
     {
-        if (string.IsNullOrWhiteSpace(declaredNames))
+        var type = ResolveContainerProperty(element, declared, "container-type", out source);
+        hasBlockAxis = HasWord(type, "size");
+        if (!hasBlockAxis && (needsBlockAxis || !HasWord(type, "inline-size")))
             return false;
-        foreach (var token in declaredNames.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries))
-            if (token.Equals(queryName, StringComparison.OrdinalIgnoreCase))
+
+        return name is null ||
+            HasWord(ResolveContainerProperty(element, declared, "container-name", out source), name);
+    }
+
+    /// <summary>
+    /// The <c>container-name</c> or <c>container-type</c> that a query finds on <paramref name="element"/>,
+    /// whose cascade is <paramref name="declared"/>: with <c>var()</c> and <c>env()</c> substituted, and the
+    /// parent's for <c>inherit</c>. Null if there is none, or if it is invalid once it is substituted: it has
+    /// won over any earlier declaration by then, and that does not come back. Another CSS-wide keyword is
+    /// returned as it is, which is neither a name nor a size.
+    /// <para>
+    /// Like <see cref="ResolveStyleQueryProperty"/>, and for the same reason, this goes by the cascades of
+    /// the element and of its ancestors, and not by a computed style.
+    /// </para>
+    /// </summary>
+    /// <param name="source">
+    /// The element it comes from. A search that it does not fit goes on from there, as the elements in between
+    /// have the same: to follow <c>inherit</c> from each of them would make a deep tree slow.
+    /// </param>
+    private string? ResolveContainerProperty(
+        DomElement element, IReadOnlyDictionary<string, string> declared, string property, out DomElement source)
+    {
+        source = element;
+        while (true)
+        {
+            if (declared.GetValueOrDefault(property) is not { } value)
+                return null;
+
+            if (ContainsSubstitutionFunction(value))
+            {
+                var customProperties = GetResolvedCustomProperties(source, CollectCustomPropertyRegistrations());
+                value = ResolveKnownCustomProperties(
+                    value, name => customProperties.GetValueOrDefault(name, CustomPropertyInvalidMarker));
+                if (value == CustomPropertyInvalidMarker || !IsAcceptableDeclarationValue(property, value))
+                    return null;
+            }
+
+            if (!IsKeyword(value, "inherit") || source.ParentElement is not { } parent)
+                return value;
+
+            source = parent;
+            declared = GetCascadedDeclarationMap(parent, null, includeInlineStyle: true);
+        }
+    }
+
+    /// <summary>
+    /// Whether <paramref name="word"/> is one of the words in <paramref name="value"/>, the names or the type
+    /// of a container.
+    /// </summary>
+    private static bool HasWord(ReadOnlySpan<char> value, string word)
+    {
+        // Without separators it is split at white space.
+        foreach (var range in value.SplitAny([]))
+        {
+            if (value[range].Equals(word, StringComparison.OrdinalIgnoreCase))
                 return true;
+        }
+
         return false;
     }
 

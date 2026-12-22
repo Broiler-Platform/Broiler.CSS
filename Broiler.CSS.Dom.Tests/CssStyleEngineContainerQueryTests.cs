@@ -690,13 +690,15 @@ public sealed class CssStyleEngineContainerQueryTests
         Assert.Equal(applies, Applies(prelude, container));
 
     // An element is a container for its pseudo-elements, and not for itself.
-    [Fact]
-    public void Name_Alone_Finds_The_Element_Itself_For_A_Pseudo_Element()
+    [Theory]
+    [InlineData("container-name: main;")]
+    [InlineData("--name: main; container-name: var(--name);")]
+    public void Name_Alone_Finds_The_Element_Itself_For_A_Pseudo_Element(string style)
     {
         var document = new DomDocument();
         var html = document.CreateElement("html");
         var target = document.CreateElement("div");
-        target.SetAttribute("style", "container-name: main;");
+        target.SetAttribute("style", style);
         document.AppendChild(html);
         html.AppendChild(target);
 
@@ -737,7 +739,11 @@ public sealed class CssStyleEngineContainerQueryTests
     [InlineData("container: / inline-size", false, false, false)]
     [InlineData("container: main / inline-size; container: other / foo", true, true, true)]
     [InlineData("container-name: main; container-type: inline-size; container: / size", true, true, true)]
-    public void Shorthand_Declares_A_Name_And_A_Type(string container, bool byName, bool byNameAndSize, bool bySize)
+    public void Shorthand_Declares_A_Name_And_A_Type(string container, bool byName, bool byNameAndSize, bool bySize) =>
+        AssertFound(container, byName, byNameAndSize, bySize);
+
+    // Whether a query finds `container`, 100px wide, by the name `main`, by the name and its size, and by its size alone.
+    private static void AssertFound(string container, bool byName, bool byNameAndSize, bool bySize)
     {
         container += "; width: 100px;";
         Assert.Equal(byName, Applies("main", container));
@@ -814,6 +820,123 @@ public sealed class CssStyleEngineContainerQueryTests
 
         var cascaded = engine.GetCascadedStyle(element, includeInlineStyle: true);
         Assert.Equal((name, type), (cascaded.GetValueOrDefault("container-name", ""), cascaded.GetValueOrDefault("container-type", "")));
+    }
+
+    // ──────── what the name and the type of a container come to ────────
+    // Both were read as they are written, valid or not. The outcomes are Chromium's, here and below.
+
+    [Theory]
+    // A type can have `scroll-state` and `anchored` beside the size, or without one.
+    [InlineData("container-name: main; container-type: inline-size scroll-state", true, true, true)]
+    [InlineData("container-name: main; container-type: scroll-state size", true, true, true)]
+    [InlineData("container-name: main; container-type: Anchored Inline-Size", true, true, true)]
+    [InlineData("container-name: main; container-type: anchored scroll-state", true, false, false)]
+    [InlineData("container: main / inline-size scroll-state", true, true, true)]
+    // An invalid value is no declaration, so that an earlier one stands.
+    [InlineData("container-name: main; container-type: inline-size; container-type: foo", true, true, true)]
+    [InlineData("container-name: main; container-type: inline-size; container-type: size inline-size", true, true, true)]
+    [InlineData("container-name: main; container-name: 5; container-type: inline-size", true, true, true)]
+    [InlineData("container-name: main; container-name: other none; container-type: inline-size", true, true, true)]
+    [InlineData("container-name: main none; container-type: inline-size", false, false, true)]
+    // A var() or an env() has its value.
+    [InlineData("--n: main; container-name: var(--n); container-type: inline-size", true, true, true)]
+    [InlineData("--n: main; container-name: other var(--n); container-type: inline-size", true, true, true)]
+    [InlineData("--m: main; --n: var(--m); container-name: var(--n); container-type: inline-size", true, true, true)]
+    [InlineData("container-name: var(--n, main); container-type: inline-size", true, true, true)]
+    [InlineData("container-name: env(n, main); container-type: inline-size", true, true, true)]
+    [InlineData("--t: inline-size; container-name: main; container-type: var(--t)", true, true, true)]
+    [InlineData("--t: scroll-state; container-name: main; container-type: inline-size var(--t)", true, true, true)]
+    [InlineData("--n: main; container: var(--n) / size", true, true, true)]
+    [InlineData("--t: size; container: main / var(--t)", true, true, true)]
+    // If that makes the declaration invalid, the earlier one does not come back.
+    [InlineData("--n: 5; container-name: main; container-name: var(--n); container-type: inline-size", false, false, true)]
+    [InlineData("--n: none; container-name: main var(--n); container-type: inline-size", false, false, true)]
+    [InlineData("container-name: main var(--n); container-type: inline-size", false, false, true)]
+    [InlineData("--t: foo; container-name: main; container-type: inline-size; container-type: var(--t)", true, false, false)]
+    [InlineData("--t: size; container-name: main; container-type: inline-size var(--t)", true, false, false)]
+    public void Container_Is_Found_By_What_Its_Name_And_Type_Come_To(
+        string container, bool byName, bool byNameAndSize, bool bySize) =>
+        AssertFound(container, byName, byNameAndSize, bySize);
+
+    // Only the word alone was checked, and a query behind it found a container that says it has that name.
+    [Theory]
+    [InlineData("none")]
+    [InlineData("None")]
+    [InlineData("inherit")]
+    [InlineData("revert-layer")]
+    [InlineData("default")]
+    [InlineData("5main")]
+    public void Word_That_Is_No_Name_Finds_No_Container(string word)
+    {
+        var container = FlaggedContainer + $"container-name: {word};";
+        Assert.False(Applies(word, container));
+        Assert.False(Applies($"{word} (min-width: 50px)", container));
+        Assert.False(Applies($"{word} not (min-width: 500px)", container));
+        Assert.False(Applies($"{word} style(--flag: on)", container));
+    }
+
+    // The outer container is called `main` and 800px wide, the inner one is 100px wide.
+    [Theory]
+    // It has what its parent has if it says so, also through a var().
+    [InlineData("container-name: inherit; container-type: inline-size;", true)]
+    [InlineData("container-name: var(--unset, inherit); container-type: inline-size;", true)]
+    [InlineData("container-name: main; container-type: Inherit;", true)]
+    [InlineData("container: inherit;", true)]
+    [InlineData("--n: other; container-name: inherit; container-type: inline-size;", true)] // the parent's `--n` counts
+    // Neither is inherited by itself.
+    [InlineData("container-type: inline-size;", false)]
+    [InlineData("container-name: unset; container-type: inline-size;", false)]
+    [InlineData("container-name: main; container-type: var(--unset, revert);", false)]
+    // A custom property is, unless there is another on the container.
+    [InlineData("container-name: var(--n); container-type: inline-size;", true)]
+    [InlineData("--n: other; container-name: var(--n); container-type: inline-size;", false)]
+    public void Container_Can_Take_Its_Name_And_Type_From_Its_Parent(string inner, bool applies) =>
+        Assert.Equal(applies, AppliesInNestedContainers(
+            "main (max-width: 150px)", "container: var(--n) / size; --n: main; width: 800px;", inner + "width: 100px;"));
+
+    // Of three containers inside one another, 300px, 200px and 100px wide, the nearest that fits is found. The
+    // search passes one that does not, with those that inherit the same from it, and no other.
+    [Theory]
+    [InlineData("container: main / size", "container: inherit", "container: inherit", 100, 100)]
+    [InlineData("container: main / size", "container: side / size", "container: inherit", 300, 300)]
+    [InlineData("container: main / size", "container: main / normal", "container: inherit", 300, 100)]
+    [InlineData("container: main / size", "container: inherit", "container-name: side; container-type: inherit", 200, 200)]
+    [InlineData("container: main / size", "container: inherit", "container-name: inherit; container-type: normal", 200, 100)]
+    public void Nearest_Container_Is_Found_Among_Those_That_Inherit(
+        string outer, string middle, string inner, int byNameAndSize, int byName)
+    {
+        int[] widths = [300, 200, 100];
+        string[] styles = [.. new[] { outer, middle, inner }.Zip(widths, static (style, width) => $"{style}; width: {width}px; --flag: {width};")];
+        Assert.Equal([byNameAndSize], widths.Where(width => AppliesInNestedContainers($"main (width = {width}px)", styles)));
+        Assert.Equal([byName], widths.Where(width => AppliesInNestedContainers($"main style(--flag: {width})", styles)));
+    }
+
+    // The property a name refers to can come from a rule for a container further out.
+    [Fact]
+    public void Name_Can_Refer_To_A_Property_From_A_Container_Rule()
+    {
+        var (engine, card) = BuildStyleScoped(
+            "div div { container-name: var(--n); } @container (min-width: 50px) { div { --n: main; } } " +
+            "@container main { p { color: rgb(1, 2, 3); } }",
+            "container-type: inline-size; width: 100px;");
+        var target = card.OwnerDocument!.CreateElement("p");
+        card.AppendChild(target);
+
+        Assert.Equal("rgb(1, 2, 3)", ColorOf(engine, target));
+    }
+
+    // A registered property has its initial value where none is declared. The cascade alone is asked for, which
+    // comes to the query before any style of the container has been computed.
+    [Theory]
+    [InlineData("", true)]
+    [InlineData("--n: other;", false)]
+    public void Name_Can_Refer_To_A_Registered_Property(string declaration, bool applies)
+    {
+        var (engine, target) = BuildStyleScoped(
+            "@property --n { syntax: \"*\"; inherits: false; initial-value: main; } @container main { div { color: rgb(1, 2, 3); } }",
+            declaration + "container-name: var(--n);");
+
+        Assert.Equal(applies, engine.GetCascadedDeclaredValues(target).ContainsKey("color"));
     }
 
     // Nesting past the engine's limit is a condition it gives up on.
