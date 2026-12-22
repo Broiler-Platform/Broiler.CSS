@@ -98,6 +98,81 @@ public sealed class CssStyleEngineCalculationTests
     public void A_Calculation_With_One_Unit_Is_A_Value_With_That_Unit(string property, string value, string expected) =>
         Assert.Equal(expected, ValueOf(property, $"{property}: {value}"));
 
+    /// <summary>
+    /// A function needs no white space next to it, and minifiers leave it out. What it comes out as is a value of its
+    /// own all the same.
+    /// <para>
+    /// REGRESSION GUARD: it was put right against its neighbour. <c>calc(1px + 1px)3px</c> was <c>2px3px</c>, which is
+    /// no length, and <c>z-index: calc(1 + 1)3</c> was 23.
+    /// </para>
+    /// </summary>
+    [Theory]
+    [InlineData("background-position", "calc(1px + 1px)3px", "2px 3px")]
+    [InlineData("background-position", "calc(1px + 1px)-3px", "2px -3px")]
+    [InlineData("background-position", "calc(1px + 1px)+3px", "2px +3px")]
+    [InlineData("background-position", "calc(1px + 1px).5px", "2px .5px")]
+    [InlineData("background-position", "calc(1px + 1px)center", "2px center")]
+    [InlineData("background-position", "calc(1px + 1px)\\63 enter", "2px \\63 enter")]
+    [InlineData("background-position", "calc(50% / 2)3px", "25% 3px")]
+    [InlineData("background-position", "calc(1px + 1px)calc(1px + 2px)", "2px 3px")]
+    [InlineData("background-position", "calc(1px + 1px)calc(100% - 3px)", "2px calc(100% - 3px)")]
+    [InlineData("box-shadow", "0 0 calc(1px + 1px)#f00", "0 0 2px #f00")]
+    [InlineData("flex", "calc(1 + 1).5 0%", "2 .5 0%")]
+    // The same goes for what comes before it.
+    [InlineData("background-position", "5%calc(1px + 1px)", "5% 2px")]
+    [InlineData("background-position", "calc(100% - 3px)calc(1px + 1px)", "calc(100% - 3px) 2px")]
+    // In a function, whichever it is.
+    [InlineData("background-color", "rgb(calc(100 * 2)0 0/calc(1 / 2))", "rgb(200 0 0/0.5)")]
+    [InlineData("background-image", "linear-gradient(red calc(10px * 2)calc(50% / 2), blue)", "linear-gradient(red 20px 25%, blue)")]
+    // With a variable in it. Where one is next to it, white space has gone in already.
+    [InlineData("background-position", "calc(var(--one) + 1px)3px", "2px 3px")]
+    [InlineData("box-shadow", "0 calc(-1*var(--one))0 red", "0 -1px 0 red")]
+    [InlineData("box-shadow", "0 0 calc(var(--one) + 1px)var(--one)red", "0 0 2px 1px red")]
+    // What is invalid stays so: this was 23, 0.5%, 2px, +2px and .5.
+    [InlineData("z-index", "calc(1 + 1)3", "2 3")]
+    [InlineData("opacity", "calc(1 / 2)%", "0.5 %")]
+    [InlineData("line-height", "calc(1 + 1)px", "2 px")]
+    [InlineData("margin-top", "+calc(1px + 1px)", "+ 2px")]
+    [InlineData("flex-grow", ".calc(1 + 4)", ". 5")]
+    public void What_Touches_A_Calculation_Stays_Apart_From_Its_Value(string property, string value, string expected) =>
+        Assert.Equal(expected, ValueOf(property, $"--one: 1px; {property}: {value}"));
+
+    [Theory]
+    [InlineData("transition-duration", "1s,calc(1s / 2),1s", "1s,0.5s,1s")]
+    [InlineData("grid-area", "1/calc(1 + 1)/3", "1/2/3")]
+    [InlineData("grid-template-columns", "[a]calc(1px + 1px)[b]", "[a]2px[b]")]
+    [InlineData("text-indent", "round(2*calc(1px + 1px)*3, 1px)", "round(2*2px*3, 1px)")]
+    [InlineData("border-radius", "5%\ncalc(1px + 1px)\t3px", "5%\n2px\t3px")]
+    public void Nothing_Goes_In_Where_The_Value_Is_Apart_Already(string property, string value, string expected) =>
+        Assert.Equal(expected, ValueOf(property, $"{property}: {value}"));
+
+    /// <summary>The shorthands are split at white space, and each side of the first one had all of <c>2px3px</c>.</summary>
+    [Theory]
+    [InlineData("margin: calc(1px + 1px)3px", "margin: 2px 3px; margin-top: 2px; margin-right: 3px; margin-bottom: 2px; margin-left: 3px")]
+    [InlineData("margin: calc(1px + 1px)/**/3px", "margin-top: 2px; margin-right: 3px")]
+    [InlineData("padding: 1px calc(2px*2)5px", "padding-top: 1px; padding-right: 4px; padding-bottom: 5px; padding-left: 4px")]
+    [InlineData("inset: 5%calc(1px + 1px)calc(50% / 2)calc(1px + 2px)", "top: 5%; right: 2px; bottom: 25%; left: 3px")]
+    [InlineData("border: calc(1px + 1px)solid red", "border-top-width: 2px; border-top-style: solid; border-top-color: red")]
+    [InlineData("border-left: calc(1px + 1px)#f00 solid", "border-left-width: 2px; border-left-style: solid; border-left-color: #f00")]
+    [InlineData("outline: rgb(0 0 0)calc(1px + 1px)solid", "outline-width: 2px; outline-style: solid; outline-color: rgb(0 0 0)")]
+    [InlineData("font: calc(300 + 400)calc(8px * 2)/calc(1.25 / .5)\"A B\"",
+        "font-weight: 700; font-size: 16px; line-height: 2.5; font-family: \"A B\"")]
+    [InlineData("font: calc(8px * 2)'A B'", "font-size: 16px; font-family: 'A B'")]
+    [InlineData("background: url(a.png)calc(1px + 1px)3px/calc(2px * 2)5px no-repeat",
+        "background-image: url(a.png); background-position: 2px 3px; background-size: 4px 5px; background-repeat: no-repeat")]
+    // The flow-relative ones are as well.
+    [InlineData("margin-inline: calc(1px + 1px)3px", "margin-left: 2px; margin-right: 3px")]
+    [InlineData("direction: rtl; padding-inline: calc(1px + 1px)3px", "padding-left: 3px; padding-right: 2px")]
+    [InlineData("inset-block: 5%calc(1px + 1px)", "top: 5%; bottom: 2px")]
+    [InlineData("scroll-margin-block: calc(1px + 1px)calc(1px + 2px)", "scroll-margin-top: 2px; scroll-margin-bottom: 3px")]
+    [InlineData("border-inline-end: calc(1px + 1px)solid red", "border-right-width: 2px; border-right-style: solid; border-right-color: red")]
+    public void A_Shorthand_Is_Split_Next_To_A_Calculation(string declarations, string expected) =>
+        Assert.All(expected.Split("; "), longhand =>
+        {
+            var property = longhand[..longhand.IndexOf(':')];
+            Assert.Equal(longhand, $"{property}: {ValueOf(property, declarations)}");
+        });
+
     [Theory]
     // These take no number, so what is calculated here is invalid, and must not turn into a valid 0.
     [InlineData("margin-top", "calc(-1 * 0)")]
@@ -115,6 +190,9 @@ public sealed class CssStyleEngineCalculationTests
     [InlineData("font", "16px \"calc(1 + 1)\", serif")]
     [InlineData("font", "16px \"\\\"calc(1 + 1)\", serif")]
     [InlineData("background-image", "url(\"rgb(calc(1 + 1)\")")]
+    [InlineData("content", "\"calc(1px + 1px)3px\"")]
+    [InlineData("background-image", "url(\"calc(1px + 1px)3px\")")]
+    [InlineData("background-image", "url(calc(1px + 1px)3px)")]
     [InlineData("opacity", "calc(1 / 0)")]
     public void Everything_Else_Stays_As_It_Is_Written(string property, string value) =>
         Assert.Equal(value, ValueOf(property, $"{property}: {value}"));
