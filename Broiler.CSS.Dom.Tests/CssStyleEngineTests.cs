@@ -2298,11 +2298,16 @@ public sealed class CssStyleEngineTests
     // `&` stands for what the parent matches, not for its text. As text, the `& + &` of a rule for `.nav .item`
     // looked for a .nav beside an .item, the `.x&` of one for li for a class "xli", and `&-primary` found the class
     // that Sass would have made of it. A selector that starts with a combinator lost the `&` that it implies.
+    // Inside `:not()` the text is right, and an `:is()` around an invalid parent would match every element there.
     [Theory]
     [InlineData(".nav .item { & + & { color: red; } }", "two three")]
     [InlineData(".nav { .item { & ~ & { color: red; } } }", "two three")]
     [InlineData(".nav .item { @media all { & + & { color: red; } } }", "two three")]
     [InlineData(".nav .item { .dark & { color: red; } }", "one two three")]
+    [InlineData(".nav .item { .nav & { color: red; } }", "one two three")]
+    [InlineData(".item { body & { body & { color: red; } } }", "one two three")]
+    [InlineData(".nav .x { li:not(&) { color: red; } }", "two three")]
+    [InlineData(".nav :bogus { li:not(&) { color: red; } }", "")]
     [InlineData(".nav .item { ul:has(> &) { color: red; } }", "list")]
     [InlineData(".nav .item { .x& { color: red; } }", "one")]
     [InlineData("li { .x& { color: red; } }", "one")]
@@ -2430,6 +2435,17 @@ public sealed class CssStyleEngineTests
     [InlineData(".btn { @media all { color: red } color: red; @media all { color: green } }")]
     [InlineData(".btn { @media all { color: red } } .btn { color: green }")]
     public void Declarations_In_A_Nested_Group_Keep_Their_Place(string css) =>
+        Assert.Equal("green", EngineWith(css).GetComputedStyle(LinkTitledWithTwoColons()).GetPropertyValue("color"));
+
+    // So do declarations after a nested style rule. They used to be moved in front of it, and lost to it.
+    [Theory]
+    [InlineData(".btn { & { color: red } color: green }")]
+    [InlineData(".btn { color: red; & { color: red } color: green }")]
+    [InlineData(".btn { :is(&) { color: red } color: green }")]
+    [InlineData(".btn { .y { & { width: 1px } } & { color: red } color: green }")]
+    [InlineData("a { &.x { & { color: red } color: green } color: red }")]
+    [InlineData(".btn { &.x { color: green } color: red }")]
+    public void Declarations_After_A_Nested_Rule_Keep_Their_Place(string css) =>
         Assert.Equal("green", EngineWith(css).GetComputedStyle(LinkTitledWithTwoColons()).GetPropertyValue("color"));
 
     // They weigh what the parent's selector does, in a list the one that matches. `&` would weigh what #nope does.
@@ -2678,6 +2694,8 @@ public sealed class CssStyleEngineTests
     [InlineData("not(unknown: unknown)", false)]                           // 038 not( is a function
     [InlineData("(color: green) or(color: blue)", false)]                  // 039 or( is a function
     [InlineData("not ()", true)]                                           // 040 not(empty)
+    [InlineData("(container: main / inline-size)", true)]                  // a shorthand with a grammar
+    [InlineData("(container: main / foo)", false)]
     public void Supports_Rule_Applies_Only_When_Condition_Evaluates_True(string condition, bool shouldApply)
     {
         var (_, html, _) = NewDocument();

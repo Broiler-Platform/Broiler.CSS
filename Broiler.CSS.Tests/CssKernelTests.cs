@@ -375,7 +375,7 @@ public sealed class CssKernelTests
     /// <summary>
     /// An <c>@layer</c> block takes the name of one layer or none (CSS Cascade 5). With anything else nothing
     /// of it is left, whatever is in it, and the rest is parsed as if it were not there: an <c>@import</c>
-    /// after it is in time, and what a style rule declares after it is still that rule's own.
+    /// after it is in time, and the declarations around it in a style rule stay together.
     /// </summary>
     [Theory]
     [InlineData("@layer a, b { @property --x { syntax: \"*\" } @font-face { font-family: F } .x { nonsense } }", "")]
@@ -383,8 +383,8 @@ public sealed class CssKernelTests
     [InlineData("@layer a . b { } .x { width: 1px }", ".x { width: 1px; }")]
     [InlineData("@media all { @layer a, { } .x { width: 1px } }", "@media all { .x { width: 1px; } }")]
     [InlineData(
-        ".x { .y { width: 1px } @layer a b { @media all { width: 2px } } width: 3px }",
-        ".x { width: 3px; } .x .y { width: 1px; }")]
+        ".x { .y { width: 1px } color: red; @layer a b { @media all { width: 2px } } width: 3px }",
+        ".x { } .x .y { width: 1px; } .x { color: red; width: 3px; }")]
     public void Parser_Diagnoses_And_Ignores_A_Layer_Block_With_An_Invalid_Name(string css, string expected)
     {
         var sheet = new CssParser().ParseStyleSheet(css);
@@ -438,8 +438,8 @@ public sealed class CssKernelTests
 
     /// <summary>
     /// The rule has the parent's selector as it is, and not what <c>&amp;</c> would make of it. There is one for
-    /// each run of declarations, in its place among the nested rules. The parent's own declarations go in front
-    /// of all nested rules, except for those that come after a group, which has to lose to them.
+    /// each run of declarations, in its place among the nested rules. Only what comes before all of these is the
+    /// parent's own. What came after a nested style rule used to be gathered in front of it as well.
     /// </summary>
     [Theory]
     [InlineData(".btn { &.x { @media all { color: red } } }", ".btn { } .btn.x { } @media all { .btn.x { color: red; } }")]
@@ -465,11 +465,18 @@ public sealed class CssKernelTests
     [InlineData(
         ".btn { @media all { .y { color: red }; ; .z { color: blue } } }",
         ".btn { } @media all { .btn .y { color: red; } .btn .z { color: blue; } }")]
+    [InlineData(".btn { .y { color: blue } color: red }", ".btn { } .btn .y { color: blue; } .btn { color: red; }")]
+    [InlineData(
+        ".btn { color: blue; & { color: red } color: green; margin: 0; .y { .z { width: 1px } height: 1px } height: 2px }",
+        ".btn { color: blue; } .btn { color: red; } .btn { color: green; margin: 0; } .btn .y { } .btn .y .z { width: 1px; } .btn .y { height: 1px; } .btn { height: 2px; }")]
+    // Only a style rule or a group comes between declarations. Other at-rules are not valid here.
+    [InlineData(".btn { .y { width: 1px } color: red; @layer base; margin: 0 }", ".btn { } .btn .y { width: 1px; } @layer base; .btn { color: red; margin: 0; }")]
+    [InlineData(".btn { color: blue; @font-face { src: url(x) } color: red }", ".btn { color: blue; color: red; } @font-face { src: url(x); }")]
+    [InlineData(".btn { @layer base; color: red }", ".btn { color: red; } @layer base;")]
     // As they were before
     [InlineData(".btn { @media all { & { color: red } } }", ".btn { } @media all { .btn { color: red; } }")]
     [InlineData("@media all { .btn { color: red } }", "@media all { .btn { color: red; } }")]
-    [InlineData(".btn { .y { color: blue } color: red }", ".btn { color: red; } .btn .y { color: blue; }")]
-    [InlineData(".btn { @layer base; color: red }", ".btn { color: red; } @layer base;")]
+    [InlineData(".btn { color: red; .y { color: blue } }", ".btn { color: red; } .btn .y { color: blue; }")]
     public void Nested_Declarations_Keep_Selector_And_Place(string css, string expected)
     {
         var sheet = new CssParser().ParseStyleSheet(css);
@@ -537,6 +544,17 @@ public sealed class CssKernelTests
     }
 
     [Fact]
+    public void Declarations_After_A_Nested_Rule_Have_A_Source_Range_Of_Their_Own()
+    {
+        const string css = ".a { top: 0; .b { top: 1px } left: 0; ; right: 0 }";
+        var sheet = new CssParser().ParseStyleSheet(css);
+
+        Assert.Equal(
+            [css, ".b { top: 1px }", "left: 0; ; right: 0"],
+            sheet.Rules.Cast<CssStyleRule>().Select(static rule => css.Substring(rule.Range.Start, rule.Range.Length)));
+    }
+
+    [Fact]
     public void Nested_Declarations_And_What_Is_Wrong_With_Them_Have_Their_Source_Range()
     {
         const string css = ".a { width: 1px } .btn { @media all { & { width: 2px } color: red; nonsense; margin: 0 } }";
@@ -593,14 +611,23 @@ public sealed class CssKernelTests
 
     /// <summary>
     /// <c>&amp;</c> is <c>:is()</c> around the parent's selector (CSS Nesting 1). The text of the selector alone
-    /// takes its place only where that means the same: at the start, or for a parent that is one compound. A name
-    /// right behind the <c>&amp;</c> is invalid, as only Sass makes a class name of <c>&amp;-primary</c>.
+    /// takes its place only where that means the same: at the start, also of a selector in an argument other than
+    /// that of <c>:has()</c>, or for a parent that is one compound. A name right behind the <c>&amp;</c> is
+    /// invalid, as only Sass makes a class name of <c>&amp;-primary</c>.
     /// </summary>
     [Theory]
     [InlineData(".nav .item", "&:hover", ".nav .item:hover")]
     [InlineData(".nav .item", "& + &", ".nav .item + :is(.nav .item)")]
     [InlineData(".nav .item", ".dark &", ".dark :is(.nav .item)")]
     [InlineData(".nav .item", ":has(&)", ":has(:is(.nav .item))")]
+    [InlineData(".nav .item", "p:has(> b, &)", "p:has(> b, :is(.nav .item))")]
+    [InlineData(".nav .item", "a:not(&)", "a:not(.nav .item)")]
+    [InlineData(".nav .item", ":is(.x, & > b)", ":is(.x, .nav .item > b)")]
+    [InlineData(".nav .item", "a:not(.x &)", "a:not(.x :is(.nav .item))")]
+    [InlineData(".nav .item", @".x\(&", @".x\(:is(.nav .item)")]
+    [InlineData(".wrap .btn", ".wrap &", ".wrap :is(.wrap .btn)")]
+    [InlineData(".wrap .btn", "&.x", ".wrap .btn.x")]
+    [InlineData(".wrap .btn", "& > .y", ".wrap .btn > .y")]
     [InlineData("li:nth-child(2n + 1)", ".dark &", ".dark li:nth-child(2n + 1)")]
     [InlineData("li", ".x&", ".x:is(li)")]
     [InlineData("li", @".a\31 &", @".a\31 :is(li)")]
