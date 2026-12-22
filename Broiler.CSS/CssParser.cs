@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using Broiler.CSS.Cssom;
 
 namespace Broiler.CSS;
 
@@ -62,6 +63,9 @@ public sealed class CssParser
             if (text[position] == '@')
             {
                 var atRule = ParseAtRule(text, ref position, sourceOffset, parentSelector);
+                if (atRule is null)
+                    continue;
+
                 if (atRule.Name.Equals("import", StringComparison.OrdinalIgnoreCase))
                 {
                     if (!allowImports || atRule.HasBlock)
@@ -170,7 +174,8 @@ public sealed class CssParser
         return rules;
     }
 
-    private CssAtRule ParseAtRule(string text, ref int position, int sourceOffset, string? parentSelector = null)
+    // Parses an at-rule, or skips one that is invalid as a whole and returns null.
+    private CssAtRule? ParseAtRule(string text, ref int position, int sourceOffset, string? parentSelector = null)
     {
         var start = position++;
         var nameStart = position;
@@ -223,6 +228,21 @@ public sealed class CssParser
                 sourceOffset + start,
                 text.Length - start);
             close = ruleEnd = text.Length;
+        }
+
+        // An @layer block takes the name of one layer or none (CSS Cascade 5). With any other prelude it is
+        // invalid, and so is all that is in it: style rules, layers, an @property or an @font-face.
+        if (name is "layer" &&
+            !CssLayerNameMetadata.IsAnonymous(preludeText) && !CssLayerNameMetadata.IsValidLayerName(preludeText))
+        {
+            AddDiagnostic(
+                "CSS1006",
+                "@layer block with an invalid name was ignored.",
+                CssDiagnosticSeverity.Warning,
+                sourceOffset + start,
+                ruleEnd - start);
+            position = ruleEnd;
+            return null;
         }
 
         var blockStart = delimiter.Index + 1;
@@ -294,13 +314,14 @@ public sealed class CssParser
         if (hyphensEnd > 2)
             name = "--" + name[hyphensEnd..];
         // The end of the source closes what is open there, and an `!important` in that is no priority.
-        // A custom property keeps its text as it is written, as in Chromium. What it leaves open is
-        // closed where a var() puts it.
+        // A custom property keeps its text as it is written, as in Chromium, and so does the initial value
+        // that an @property gives it. What it leaves open is closed where a var() puts it.
+        var keepsText = isCustom || name.Equals("initial-value", StringComparison.OrdinalIgnoreCase);
         var closed = segmentOffset + raw.Length == _sourceEnd
             ? CssSyntax.RemoveComments(CssSyntax.CloseOpenConstructs(raw))
             : text;
         var isOpen = closed != text;
-        var valueText = (isOpen && !isCustom ? closed.TrimStart() : trimmed)[(colon + 1)..].Trim();
+        var valueText = (isOpen && !keepsText ? closed.TrimStart() : trimmed)[(colon + 1)..].Trim();
         var important = !isOpen && TryRemoveImportant(ref valueText, isCustom);
         // CSS2.1 §4.1.9: `!` may only introduce `important` in a declaration. Anything else
         // (`border: 5em solid red ! error`, one of Acid2's parser tests) makes the whole
@@ -392,6 +413,9 @@ public sealed class CssParser
             if (text[position] == '@')
             {
                 var atRule = ParseAtRule(text, ref position, sourceOffset, parentSelector);
+                if (atRule is null)
+                    continue;
+
                 if (atRule.Name.Equals("import", StringComparison.OrdinalIgnoreCase))
                 {
                     AddDiagnostic(

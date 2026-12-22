@@ -1325,8 +1325,9 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
     }
 
     /// <summary>
-    /// Whether an @media rule applies its contents, for the linear scan. The rule index is built with the
-    /// environment that <see cref="GetOrBuildRuleIndex"/> reads once, under the lock.
+    /// Whether an @media rule applies its contents, for the linear scan and the @property registrations. The
+    /// rule index is built with the environment that <see cref="GetOrBuildRuleIndex"/> reads once, under the
+    /// lock.
     /// </summary>
     private bool MediaApplies(string prelude) =>
         EvaluateMediaQuery(prelude, _environment.ViewportWidth, _environment.ViewportHeight, CurrentCustomMedia());
@@ -1341,6 +1342,21 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
     /// </summary>
     private static bool SupportsApplies(string prelude) =>
         SupportsConditionSyntax.EvaluatesTrue(prelude, IsFeatureQuerySupported);
+
+    /// <summary>
+    /// Whether what is in <paramref name="group"/> can apply to any element: not in an @media or @supports
+    /// group whose condition is false. An @container group applies to some elements and not to others, while
+    /// there is one order of the layers and one set of registered properties for all of them. What it holds
+    /// always counts for these, and so does what is in @scope and @starting-style.
+    /// </summary>
+    internal static bool GroupMayApply(
+        CssAtRule group, Func<string, bool> mediaApplies, Func<string, bool> supportsApplies) =>
+        group.Name.ToLowerInvariant() switch
+        {
+            "media" => mediaApplies(group.Prelude),
+            "supports" => supportsApplies(group.Prelude),
+            _ => true,
+        };
 
     private void CollectFromRules(
         IReadOnlyList<CssRule> rules,
