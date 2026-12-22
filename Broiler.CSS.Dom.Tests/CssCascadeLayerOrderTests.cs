@@ -283,7 +283,7 @@ public sealed class CssCascadeLayerOrderTests
             """);
 
         var index = CssCascadeRuleIndex.Build(
-            [(sheet, CssOrigin.Author)],
+            [new(sheet, CssOrigin.Author)],
             _ => true,
             _ => true);
 
@@ -340,7 +340,7 @@ public sealed class CssCascadeLayerOrderTests
             """);
 
         var index = CssCascadeRuleIndex.Build(
-            [(sheet, CssOrigin.Author)],
+            [new(sheet, CssOrigin.Author)],
             _ => true,
             _ => true);
 
