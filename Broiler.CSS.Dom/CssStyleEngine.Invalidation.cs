@@ -69,7 +69,31 @@ public sealed partial class CssStyleEngine
         // Subscribe outside the lock (event add is itself synchronized); the Add guard ensures
         // exactly one subscription per document even under concurrent first-time observation.
         if (firstObservation)
-            document.Mutated += OnDocumentMutated;
+            MutationRelay.Connect(document, this);
+    }
+
+    /// <summary>
+    /// Tells an engine of a document's changes without the document keeping the engine alive.
+    /// </summary>
+    /// <remarks>
+    /// Subscribed to the document itself, an engine lived as long as the document did. A renderer builds
+    /// a new one for each render tree of a document that changes: each stayed behind with its rule index,
+    /// and until the next change with every style it had resolved, and was told of every later change.
+    /// </remarks>
+    private sealed class MutationRelay(DomDocument document, CssStyleEngine engine)
+    {
+        private readonly WeakReference<CssStyleEngine> _engine = new(engine);
+
+        public static void Connect(DomDocument document, CssStyleEngine engine) =>
+            document.Mutated += new MutationRelay(document, engine).OnMutated;
+
+        private void OnMutated(DomMutationRecord record)
+        {
+            if (_engine.TryGetTarget(out var target))
+                target.OnDocumentMutated(record);
+            else
+                document.Mutated -= OnMutated;
+        }
     }
 
     private void OnDocumentMutated(DomMutationRecord record) => InvalidateAll();
