@@ -124,6 +124,43 @@ public sealed class CssKernelTests
     }
 
     /// <summary>
+    /// <c>::slotted()</c> weighs what a pseudo-element does and <c>:host()</c> what a pseudo-class does, and
+    /// both what their argument does as well (CSS Scoping 1 §3.2).
+    /// </summary>
+    [Theory]
+    [InlineData("::slotted(p)", 0, 0, 2)]
+    [InlineData("::slotted(*)", 0, 0, 1)]
+    [InlineData("slot.wide::slotted(p.note#x)", 1, 2, 3)]
+    [InlineData("::slotted(:is(p, #x))::before", 1, 0, 2)]
+    [InlineData(":host", 0, 1, 0)]
+    [InlineData(":host(.wide)", 0, 2, 0)]
+    [InlineData(":host(x-tabs#x) ::slotted(p)", 1, 1, 3)]
+    [InlineData(":host-context(.dark)", 0, 2, 0)]
+    [InlineData("::part(label)", 0, 0, 1)]
+    public void Slotted_And_Host_Add_The_Weight_Of_Their_Argument(string selector, int ids, int classes, int types) =>
+        Assert.Equal(new CssSpecificity(ids, classes, types), CssSelectorParser.CalculateSpecificity(selector));
+
+    /// <summary>
+    /// The rule index files <c>slot.wide::slotted(p)</c> for the p elements it is for, and not for the slot.
+    /// </summary>
+    [Theory]
+    [InlineData("::slotted(p)", CssSelectorKeyKind.Type, "p")]
+    [InlineData("slot.wide::slotted(p)", CssSelectorKeyKind.Type, "p")]
+    [InlineData("#bar > slot.wide::SLOTTED( p.note )::before", CssSelectorKeyKind.Class, "note")]
+    [InlineData("::slotted([slot=tab]#x)", CssSelectorKeyKind.Id, "x")]
+    [InlineData("::slotted(*)", CssSelectorKeyKind.Universal, "")]
+    [InlineData("slot::slotted(p, b)", CssSelectorKeyKind.Universal, "")]
+    [InlineData(":host(.wide)", CssSelectorKeyKind.Universal, "")]
+    [InlineData("x-button::part(label)", CssSelectorKeyKind.Type, "x-button")]
+    public void A_Slotted_Rule_Is_Keyed_On_What_Is_In_The_Slot(string selector, CssSelectorKeyKind kind, string name)
+    {
+        var key = CssSelectorParser.GetKey(selector);
+
+        Assert.Equal(kind, key.Kind);
+        Assert.Equal(name, key.Name ?? string.Empty);
+    }
+
+    /// <summary>
     /// <c>:is()</c> drops a selector that names a pseudo-element, in either spelling, and what it drops has
     /// no weight. Two colons in a value and an escaped colon in a name do not name one, and one that follows
     /// the <c>:is()</c> weighs what a type selector does.

@@ -126,6 +126,14 @@ public static class CssSelectorParser
                     {
                         types++;
                         namesPseudoElement = true;
+                        // `::slotted(.x)` weighs what its argument does as well (CSS Scoping 1 §3.2.2).
+                        if (pseudoElement && name == "slotted")
+                        {
+                            var slotted = CalculateListSpecificity(argument, isForgiving: false, out _);
+                            ids += slotted.Ids;
+                            classes += slotted.Classes;
+                            types += slotted.Types;
+                        }
                     }
                     else
                     {
@@ -140,7 +148,8 @@ public static class CssSelectorParser
                         {
                             "where" => default,
                             "is" or "not" or "has" => ofArgument,
-                            "nth-child" or "nth-last-child" => new CssSpecificity(0, 1, 0) + ofArgument,
+                            "nth-child" or "nth-last-child" or "host" or "host-context" =>
+                                new CssSpecificity(0, 1, 0) + ofArgument,
                             _ => new CssSpecificity(0, 1, 0),
                         };
                         ids += pseudoSpecificity.Ids;
@@ -475,7 +484,8 @@ public static class CssSelectorParser
 
     /// <param name="onlyBranch">
     /// The selector of an <c>:is()</c> or <c>:where()</c> in <paramref name="compound"/> that has no other. What
-    /// matches the compound matches that as well, so its key will do for a compound without one of its own.
+    /// matches the compound matches that as well, so its key will do for a compound without one of its own. And
+    /// always that in a <c>::slotted()</c>, which the compound is for.
     /// </param>
     private static CssSelectorKey KeyOfCompound(string compound, out string? onlyBranch)
     {
@@ -548,13 +558,14 @@ public static class CssSelectorParser
                     // branch agrees. That is only decided where there is a single one, as in the
                     // `.dark :is(.nav .item)` that the parser makes of a nested `.dark &`.
                     index++;
-                    if (index < compound.Length && compound[index] == ':')
+                    var isElement = index < compound.Length && compound[index] == ':';
+                    if (isElement)
                         index++;
 
                     var end = ConsumeName(compound, index);
                     if (end == index)
                         return CssSelectorKey.Universal;
-                    var name = compound[index..end];
+                    var name = compound[index..end].ToLowerInvariant();
                     index = end;
 
                     if (index < compound.Length && compound[index] == '(')
@@ -563,8 +574,19 @@ public static class CssSelectorParser
                         if (close <= index)
                             return CssSelectorKey.Universal;
                         var argument = compound[(index + 1)..(close - 1)];
-                        if (name.ToLowerInvariant() is "is" or "where" && CssSyntax.SplitTopLevel(argument, ',').Count() == 1)
-                            branch = argument;
+                        switch (name)
+                        {
+                            // `slot.wide::slotted(p)` is for a p. What stands before it is about the slot
+                            // the p is in, and so is no key for it.
+                            case "slotted" when isElement:
+                                onlyBranch = OnlySelectorOf(argument);
+                                return CssSelectorKey.Universal;
+
+                            case "is" or "where":
+                                branch = OnlySelectorOf(argument) ?? branch;
+                                break;
+                        }
+
                         index = close;
                     }
 
@@ -587,6 +609,9 @@ public static class CssSelectorParser
         // Only here, where all of the compound has been read.
         onlyBranch = branch;
         return CssSelectorKey.Universal;
+
+        static string? OnlySelectorOf(string selectorList) =>
+            CssSyntax.SplitTopLevel(selectorList, ',').Count() == 1 ? selectorList : null;
     }
 
     /// <summary>Index just past the <paramref name="close"/> matching the <paramref name="open"/>

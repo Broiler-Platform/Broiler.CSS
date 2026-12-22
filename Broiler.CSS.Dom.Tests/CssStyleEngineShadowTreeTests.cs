@@ -1,0 +1,505 @@
+using Broiler.Dom;
+
+namespace Broiler.CSS.Dom.Tests;
+
+/// <summary>
+/// Style sheets that belong to a shadow tree: what <c>::slotted()</c>, <c>:host</c> and ordinary selectors in
+/// one reach, and which rule wins where the page has one too (CSS Scoping 1 §3, CSS Cascade 5 §6.1).
+/// <para>
+/// Every expectation is Chromium's. Each question goes to the rule index and to the full scan it replaced.
+/// </para>
+/// </summary>
+public sealed class CssStyleEngineShadowTreeTests
+{
+    /// <summary>A page with one component, and names for the elements the tests ask about.</summary>
+    private sealed class Page
+    {
+        private readonly List<(string Name, DomElement Element)> _elements = [];
+
+        public DomDocument Document { get; } = new();
+
+        public DomElement Body { get; }
+
+        public Page()
+        {
+            var html = Document.CreateElement("html");
+            Document.AppendChild(html);
+            Body = Document.CreateElement("body");
+            html.AppendChild(Body);
+        }
+
+        public DomElement this[string name] => _elements.Single(element => element.Name == name).Element;
+
+        /// <summary>Adds an element, with attributes written as <c>class=note slot=tab</c>.</summary>
+        public DomElement Add(DomNode parent, string tag, string? name = null, string attributes = "")
+        {
+            var element = Document.CreateElement(tag);
+            foreach (var attribute in attributes.Split(' ', StringSplitOptions.RemoveEmptyEntries))
+                element.SetAttribute(attribute.Split('=')[0], attribute.Split('=')[1].Replace('+', ' '));
+            parent.AppendChild(element);
+            if (name is not null)
+                _elements.Add((name, element));
+            return element;
+        }
+
+        /// <summary>The names of the elements that <paramref name="engine"/> gives a green outline.</summary>
+        public string Green(CssStyleEngine engine, string? pseudoElement = null) => string.Join(' ', _elements
+            .Where(entry => engine.GetCascadedStyle(entry.Element, pseudoElement).GetValueOrDefault("outline-color") == "green")
+            .Select(entry => entry.Name));
+    }
+
+    // <section class="dark">
+    //   <h1>
+    //   <x-tabs class="wide big" id="tabs">            host
+    //     #shadow
+    //       <slot>                                     slot
+    //       <div class="bar">                          bar
+    //         <slot name="tab"> <i> </slot>            fallback
+    //         <b>                                      inner
+    //     <p class="note"> <b> </p>                    note, in the first slot, and nested, in none
+    //     <p slot="tab">                               tab, in the second
+    //     <p slot="none">                              lost, in none
+    // <p class="note">                                 outside
+    private static (Page Page, DomShadowRoot Tree) Tabs()
+    {
+        var page = new Page();
+        var section = page.Add(page.Body, "section", attributes: "class=dark");
+        page.Add(section, "h1");
+        var host = page.Add(section, "x-tabs", "host", "class=wide+big id=tabs");
+        var tree = host.AttachShadow(DomShadowRootMode.Closed);
+        page.Add(tree, "slot", "slot");
+        var bar = page.Add(tree, "div", "bar", "class=bar");
+        page.Add(page.Add(bar, "slot", attributes: "name=tab"), "i", "fallback");
+        page.Add(bar, "b", "inner");
+        page.Add(page.Add(host, "p", "note", "class=note"), "b", "nested");
+        page.Add(host, "p", "tab", "slot=tab");
+        page.Add(host, "p", "lost", "slot=none");
+        page.Add(page.Body, "p", "outside", "class=note");
+        return (page, tree);
+    }
+
+    private static CssStyleSheet Parse(string css) => new CssParser().ParseStyleSheet(css);
+
+    /// <summary>What a component's sheet reaches, asked of the rule index and of the full scan.</summary>
+    private static string Reached(string css, string? pseudoElement = null)
+    {
+        var answers = new[] { true, false }.Select(useRuleIndex =>
+        {
+            var (page, tree) = Tabs();
+            var engine = new CssStyleEngine { UseRuleIndex = useRuleIndex };
+            engine.AddStyleSheet(Parse(css), tree);
+            return page.Green(engine, pseudoElement);
+        }).ToArray();
+
+        Assert.Equal(answers[1], answers[0]);
+        return answers[0];
+    }
+
+    /// <summary>
+    /// <c>::slotted()</c> is for what the page put into a slot, when that matches the argument. What stands
+    /// before it is matched from the slot outward, up to the host.
+    /// </summary>
+    [Theory]
+    [InlineData("::slotted(*)", "note tab")]
+    [InlineData("::slotted(p)", "note tab")]
+    [InlineData("::SLOTTED( p )", "note tab")]
+    [InlineData("::slotted(.note)", "note")]
+    [InlineData("::slotted(p:not(.note))", "tab")]
+    [InlineData("::slotted(:nth-child(2))", "tab")]
+    [InlineData("::slotted(b)", "")]
+    [InlineData("::slotted(i)", "")]
+    [InlineData("::slotted(slot)", "")]
+    [InlineData("slot::slotted(p)", "note tab")]
+    [InlineData("slot[name=tab]::slotted(p)", "tab")]
+    [InlineData("slot:not([name])::slotted(p)", "note")]
+    [InlineData("div::slotted(p)", "")]
+    [InlineData(".bar ::slotted(p)", "tab")]
+    [InlineData(".bar > slot::slotted(p)", "tab")]
+    [InlineData("slot + .bar > ::slotted(p)", "tab")]
+    [InlineData(":host ::slotted(p)", "note tab")]
+    [InlineData(":host > ::slotted(p)", "note")]
+    [InlineData(":host(.wide) ::slotted(p)", "note tab")]
+    [InlineData(":host(.wide):host(.big) .bar > ::slotted(p)", "tab")]
+    [InlineData(":host(.narrow) ::slotted(p)", "")]
+    [InlineData(":host-context(.dark) ::slotted(p)", "note tab")]
+    [InlineData(":is(:host, .none) > ::slotted(p)", "note")]
+    [InlineData(":host:has(.bar) ::slotted(p)", "note tab")]
+    [InlineData("* ::slotted(p)", "tab")]
+    [InlineData("x-tabs ::slotted(p)", "")]
+    [InlineData(".dark ::slotted(p)", "")]
+    [InlineData(":host::slotted(p)", "")]
+    [InlineData("b, ::slotted(.note), .none", "inner note")]
+    [InlineData(".bar { ::slotted(p) { outline-color: green } }", "tab")]
+    public void Slotted_Is_For_What_Is_In_A_Slot(string selector, string reached) =>
+        Assert.Equal(reached, Reached(selector.EndsWith('}') ? selector : selector + " { outline-color: green }"));
+
+    /// <summary>
+    /// It takes one compound selector, and only a pseudo-element with a box of its own may follow it. Anything
+    /// else makes the rule invalid.
+    /// </summary>
+    [Theory]
+    [InlineData("::slotted")]
+    [InlineData("::slotted()")]
+    [InlineData("::slotted(p, b)")]
+    [InlineData("::slotted(p,b)")]
+    [InlineData("::slotted(x-tabs p)")]
+    [InlineData("::slotted(> p)")]
+    [InlineData("::slotted(p::before)")]
+    [InlineData("::slotted(:bogus)")]
+    [InlineData("::slotted(p).note")]
+    [InlineData("::slotted(p):first-child")]
+    [InlineData("::slotted(p) b")]
+    [InlineData("::slotted(p)::slotted(p)")]
+    [InlineData("::slotted(p)::part(x)")]
+    [InlineData("slot::before::slotted(p)")]
+    [InlineData(":slotted(p)")]
+    [InlineData(":is(::slotted(p))")]
+    [InlineData(":not(::slotted(p))")]
+    public void An_Invalid_Slotted_Reaches_Nothing(string selector) =>
+        Assert.Equal("", Reached(selector + " { outline-color: green }"));
+
+    [Theory]
+    [InlineData("::slotted(p)::before", "::before", "note tab")]
+    [InlineData("::slotted(.note):before", "::before", "note")]
+    [InlineData(":host(.wide) .bar ::slotted(*)::after", "::after", "tab")]
+    [InlineData("::slotted(p)::marker", "::marker", "note tab")]
+    [InlineData("::slotted(p)::first-line", "::first-line", "")]
+    [InlineData("::slotted(p)::selection", "::selection", "")]
+    [InlineData(":host::before", "::before", "host")]
+    [InlineData("slot::before", "::before", "slot")]
+    public void A_Pseudo_Element_Of_What_Is_Slotted(string selector, string pseudoElement, string reached)
+    {
+        // Not outline-color, which ::first-line does not take.
+        var css = selector + " { outline-color: green; color: green }";
+
+        Assert.Equal(reached, Reached(css, pseudoElement));
+        Assert.Equal("", Reached(css));
+    }
+
+    /// <summary>
+    /// <c>:host</c> is the element the tree hangs on. From inside it has no name, class or attribute of its own,
+    /// so nothing but <c>:host</c> and its kind matches it, and nothing is above it.
+    /// </summary>
+    [Theory]
+    [InlineData(":host", "host")]
+    [InlineData(":host(.wide)", "host")]
+    [InlineData(":HOST(x-tabs.wide:not(.narrow))", "host")]
+    [InlineData(":host(.narrow)", "")]
+    [InlineData(":host(.wide):host(.narrow)", "")]
+    [InlineData(":host(.dark .wide)", "")]
+    [InlineData(":host(.wide, .narrow)", "")]
+    [InlineData(":host(.wide,.big)", "")]
+    [InlineData(":host()", "")]
+    [InlineData(":host-context(.dark)", "host")]
+    [InlineData(":host-context(.wide)", "host")]
+    [InlineData(":host-context(.light)", "")]
+    [InlineData(":is(:host(.wide), .bar)", "host bar")]
+    [InlineData(":not(:host(.narrow))", "host slot bar fallback inner")]
+    [InlineData(":not(:host(.wide))", "slot bar fallback inner")]
+    [InlineData(":not(.bar)", "slot fallback inner")]
+    [InlineData(":not(.bar, :host(.narrow))", "host slot fallback inner")]
+    [InlineData(":not(:host(.narrow).bar)", "slot bar fallback inner")]
+    [InlineData(":not(.bar :host(.narrow))", "slot bar fallback inner")]
+    [InlineData(":host:not(:is(.bar, :host(.narrow)))", "host")]
+    [InlineData(":not(:not(:host))", "host")]
+    [InlineData(":host:not(:has(.none))", "host")]
+    [InlineData(":host:not(:has(.bar))", "host")]
+    [InlineData(":host:is(:has(.bar))", "")]
+    [InlineData(":host:has(.bar)", "host")]
+    [InlineData(":host:has(p)", "")]
+    [InlineData(":has(.bar)", "")]
+    [InlineData(":host.wide", "")]
+    [InlineData("x-tabs:host", "")]
+    [InlineData("#tabs:host", "")]
+    [InlineData("[class]:host", "")]
+    [InlineData("*:host", "")]
+    [InlineData(":host:first-child", "")]
+    [InlineData(":host:not(.narrow)", "")]
+    [InlineData("section :host", "")]
+    [InlineData("h1 + :host", "")]
+    [InlineData("h1 ~ :host", "")]
+    [InlineData(":host .bar", "bar")]
+    [InlineData(":host > b", "")]
+    [InlineData(":host(.wide) b", "inner")]
+    [InlineData(":host(.narrow) b", "")]
+    public void Host_Is_The_Element_The_Tree_Hangs_On(string selector, string reached) =>
+        Assert.Equal(reached, Reached(selector + " { outline-color: green }"));
+
+    /// <summary>What a selector has to do with the host depends on all that is nested in it, and is followed only so far.</summary>
+    [Fact]
+    public void A_Hostile_Selector_For_The_Host_Is_Given_Up()
+    {
+        static string Nested(int depth) => string.Concat(Enumerable.Repeat(":not(:not(", depth)) + ":host" + new string(')', 2 * depth);
+
+        Assert.Equal("host", Reached(Nested(5) + " { outline-color: green }"));
+        Assert.Equal("", Reached(Nested(50) + " { outline-color: green }"));
+    }
+
+    /// <summary>An ordinary selector is for the tree's own elements, and sees nothing outside of it.</summary>
+    [Theory]
+    [InlineData("*", "slot bar fallback inner")]
+    [InlineData("p", "")]
+    [InlineData("b", "inner")]
+    [InlineData(".bar > b", "inner")]
+    [InlineData("x-tabs b", "")]
+    [InlineData("section b", "")]
+    [InlineData(".bar b::before", "")]
+    public void Other_Selectors_Are_For_The_Tree(string selector, string reached) =>
+        Assert.Equal(reached, Reached(selector + " { outline-color: green }"));
+
+    /// <summary>
+    /// A slot of one component can sit in the slot of another. What is in the first is then in both, and the
+    /// outer component wins, or with <c>!important</c> the inner one.
+    /// </summary>
+    [Theory]
+    [InlineData("", "::slotted(p) { outline-color: inner }", "inner")]
+    [InlineData("", ".in::slotted(p) { outline-color: inner }", "inner")]
+    [InlineData("", "::slotted(*), ::slotted(slot) { outline-color: inner }", "inner")]
+    [InlineData("", ".out::slotted(p) { outline-color: inner }", null)]
+    [InlineData("::slotted(p) { outline-color: outer }", "::slotted(#p) { outline-color: inner }", "outer")]
+    [InlineData("::slotted(#p) { outline-color: outer !important }", "::slotted(p) { outline-color: inner !important }", "inner")]
+    [InlineData("::slotted(p) { outline-color: outer !important }", "::slotted(p) { outline-color: revert-layer !important }", null)]
+    [InlineData("::slotted(p) { outline-color: revert-layer !important }", "::slotted(p) { outline-color: inner }", "inner")]
+    public void What_Is_In_A_Slot_Is_In_The_Slots_Around_It_Too(string outerCss, string innerCss, string? expected)
+    {
+        var page = new Page();
+        var outer = page.Add(page.Body, "x-outer");
+        var p = page.Add(outer, "p", attributes: "id=p");
+        var outerTree = outer.AttachShadow(DomShadowRootMode.Open);
+        var inner = page.Add(outerTree, "x-inner");
+        var forwarded = page.Add(inner, "slot", attributes: "class=out");
+        var innerTree = inner.AttachShadow(DomShadowRootMode.Open);
+        page.Add(innerTree, "slot", attributes: "class=in");
+        var engine = new CssStyleEngine();
+        engine.AddStyleSheet(Parse(innerCss), innerTree);
+        engine.AddStyleSheet(Parse(outerCss), outerTree);
+
+        Assert.Equal(expected, engine.GetCascadedStyle(p).GetValueOrDefault("outline-color"));
+        Assert.Empty(engine.GetCascadedStyle(forwarded));
+    }
+
+    /// <summary>
+    /// The page has the last word on its own elements, whatever the specificity, the layer or the order, and the
+    /// component has it with <c>!important</c>.
+    /// </summary>
+    [Theory]
+    [InlineData("p { outline-color: page }", "::slotted(#p) { outline-color: component }", "page")]
+    [InlineData("* { outline-color: page }", ":host ::slotted(#p) { outline-color: component }", "page")]
+    [InlineData("p { outline-color: page }", "::slotted(p) { outline-color: component !important }", "component")]
+    [InlineData("#p { outline-color: page !important }", "::slotted(p) { outline-color: component !important }", "component")]
+    [InlineData("#p { outline-color: page !important }", "::slotted(p) { outline-color: component }", "page")]
+    [InlineData("@layer a { p { outline-color: page } }", "::slotted(p) { outline-color: component }", "page")]
+    [InlineData("@layer a { p { outline-color: page !important } }", "::slotted(p) { outline-color: component !important }", "component")]
+    [InlineData("", "::slotted(p) { outline-color: component }", "attribute", "outline-color: attribute")]
+    [InlineData("", "::slotted(p) { outline-color: component !important }", "component", "outline-color: attribute")]
+    [InlineData("p { outline-color: page }", "::slotted(p) { outline-color: component }", "page", null, true)]
+    public void The_Page_Wins_And_The_Component_With_Important(
+        string pageCss, string componentCss, string expected, string? style = null, bool pageFirst = false)
+    {
+        foreach (var useRuleIndex in new[] { true, false })
+        {
+            var page = new Page();
+            var host = page.Add(page.Body, "x-host");
+            var p = page.Add(host, "p", attributes: "id=p");
+            if (style is not null)
+                p.SetAttribute("style", style);
+            var tree = host.AttachShadow(DomShadowRootMode.Open);
+            page.Add(tree, "slot");
+            var engine = new CssStyleEngine { UseRuleIndex = useRuleIndex };
+            if (pageFirst)
+                engine.AddStyleSheet(Parse(pageCss));
+            engine.AddStyleSheet(Parse(componentCss), tree);
+            if (!pageFirst)
+                engine.AddStyleSheet(Parse(pageCss));
+
+            Assert.Equal(expected, engine.GetComputedStyle(p).GetPropertyValue("outline-color"));
+        }
+    }
+
+    /// <summary>
+    /// An important <c>revert-layer</c> goes on below the normal declarations of its layer. So a component's skips
+    /// all that the page declares, and the page's goes on with what the component does. <c>$</c> stands for the
+    /// two ways in which a component reaches <c>#x</c>: as its host, and in its slot.
+    /// </summary>
+    [Theory]
+    [InlineData("#x { order: 1 } #x { order: 2 !important }", "$ { order: 3 } $ { order: revert-layer !important }", "")]
+    [InlineData("#x { order: 1 } #x { order: 2 !important }", "@layer a { $ { order: 4 } } $ { order: 3 } $ { order: revert-layer !important }", "4")]
+    [InlineData("#x { order: 1 } #x { order: revert-layer !important }", "$ { order: 3 }", "3")]
+    [InlineData("@layer a { #x { order: revert-layer !important } } #x { order: 1 }", "$ { order: 3 }", "3")]
+    [InlineData("", "$ { order: 3 }", "3", "order: revert-layer !important")]
+    [InlineData("#x { order: 2 !important }", "$ { order: 3 }", "2", "order: revert-layer !important")]
+    public void An_Important_Revert_Layer_Of_A_Component_Skips_The_Page(
+        string pageCss, string componentCss, string expected, string style = "order: 5")
+    {
+        foreach (var useRuleIndex in new[] { true, false })
+        {
+            foreach (var reach in new[] { ":host", "::slotted(#x)" })
+            {
+                var page = new Page();
+                var host = page.Add(page.Body, "x-host");
+                var x = reach == ":host" ? host : page.Add(host, "p");
+                x.Id = "x";
+                x.SetAttribute("style", style);
+                var tree = host.AttachShadow(DomShadowRootMode.Open);
+                page.Add(tree, "slot");
+                var engine = new CssStyleEngine { UseRuleIndex = useRuleIndex };
+                engine.AddStyleSheet(Parse(pageCss));
+                engine.AddStyleSheet(Parse(componentCss.Replace("$", reach)), tree);
+
+                Assert.Equal(expected, engine.GetComputedStyle(x).GetPropertyValue("order"));
+            }
+        }
+    }
+
+    /// <summary>
+    /// Between the rules of one component specificity decides as ever. <c>::slotted()</c> and <c>:host()</c> add
+    /// that of their argument.
+    /// </summary>
+    [Theory]
+    [InlineData("::slotted(.x) { color: green } ::slotted(p) { color: red }")]
+    [InlineData("slot::slotted(p) { color: green } ::slotted(p) { color: red }")]
+    [InlineData("::slotted(p.x) { color: red } slot::slotted(.x) { color: green }")]
+    [InlineData("::slotted(:is(p, #none)) { color: green } ::slotted(.x) { color: red }")]
+    [InlineData(":host(.h) ::slotted(p) { color: green } :host ::slotted(p) { color: red }")]
+    [InlineData("@layer b, a; @layer a { ::slotted(p) { color: green } } @layer b { ::slotted(.x) { color: red } }")]
+    public void Specificity_Decides_Between_The_Rules_Of_A_Component(string css)
+    {
+        var page = new Page();
+        var host = page.Add(page.Body, "x-host", attributes: "class=h");
+        var p = page.Add(host, "p", attributes: "class=x");
+        var tree = host.AttachShadow(DomShadowRootMode.Open);
+        page.Add(tree, "slot");
+        var engine = new CssStyleEngine();
+        // The page's layers have the same names in the other order, and are none of the component's business.
+        engine.AddStyleSheet(Parse("@layer a, b;"));
+        engine.AddStyleSheet(Parse(css), tree);
+
+        Assert.Equal("green", engine.GetCascadedStyle(p)["color"]);
+    }
+
+    /// <summary>
+    /// An element in one component's slot can host another. The rules of the component around it win over its
+    /// own <c>:host</c>, and with <c>!important</c> its own do.
+    /// </summary>
+    [Theory]
+    [InlineData("", "around")]
+    [InlineData(" !important", "own")]
+    public void The_Component_Around_A_Host_Wins_Over_Its_Own(string important, string expected)
+    {
+        var page = new Page();
+        var around = page.Add(page.Body, "x-around");
+        var host = page.Add(around, "x-host", attributes: "id=h");
+        var aroundTree = around.AttachShadow(DomShadowRootMode.Open);
+        page.Add(aroundTree, "slot");
+        var ownTree = host.AttachShadow(DomShadowRootMode.Open);
+        var engine = new CssStyleEngine();
+        engine.AddStyleSheet(Parse($"::slotted(*) {{ outline-color: around{important} }}"), aroundTree);
+        engine.AddStyleSheet(Parse($":host(#h) {{ outline-color: own{important} }}"), ownTree);
+
+        Assert.Equal(expected, engine.GetCascadedStyle(host)["outline-color"]);
+    }
+
+    /// <summary><c>:host-context()</c> looks outward from the host, and through the slot the host is in.</summary>
+    [Fact]
+    public void Host_Context_Looks_Out_Through_The_Slot_Of_The_Host()
+    {
+        var page = new Page();
+        var around = page.Add(page.Body, "x-around");
+        var host = page.Add(around, "x-host", "host");
+        var aroundTree = around.AttachShadow(DomShadowRootMode.Open);
+        page.Add(page.Add(aroundTree, "div", attributes: "class=dark"), "slot", attributes: "name=dark");
+        page.Add(aroundTree, "slot");
+        var tree = host.AttachShadow(DomShadowRootMode.Open);
+        var engine = new CssStyleEngine();
+        engine.AddStyleSheet(Parse(":host-context(.dark) { outline-color: green }"), tree);
+        Assert.Equal("", page.Green(engine));
+
+        host.SetAttribute("slot", "other");
+        host.SetAttribute("slot", "dark");
+        Assert.Equal("host", page.Green(engine));
+    }
+
+    /// <summary>The same sheet in two components: each is for what is in its own slots.</summary>
+    [Fact]
+    public void A_Component_Leaves_The_Children_Of_Another_Alone()
+    {
+        var page = new Page();
+        var first = page.Add(page.Body, "x-host", "first");
+        var second = page.Add(page.Body, "x-host", "second");
+        page.Add(first, "p", "in the first");
+        page.Add(second, "p", "in the second");
+        var tree = first.AttachShadow(DomShadowRootMode.Open);
+        page.Add(tree, "slot");
+        page.Add(second.AttachShadow(DomShadowRootMode.Open), "slot");
+        var engine = new CssStyleEngine();
+        engine.AddStyleSheet(Parse("::slotted(*), :host { outline-color: green }"), tree);
+
+        Assert.Equal("first in the first", page.Green(engine));
+    }
+
+    /// <summary>
+    /// A sheet that was registered without a tree applies as it did: in a page's sheet <c>::slotted()</c> reaches
+    /// nothing, as in a browser, and <c>:host</c> is a guess that matches every element.
+    /// </summary>
+    [Theory]
+    [InlineData("::slotted(p)", "")]
+    [InlineData("slot::slotted(*)", "")]
+    [InlineData("b", "inner nested")]
+    [InlineData(":host(.none)", "host slot bar fallback inner note nested tab lost outside")]
+    public void Without_Its_Tree_A_Sheet_Applies_As_Before(string selector, string reached)
+    {
+        var (page, _) = Tabs();
+        var engine = new CssStyleEngine();
+        engine.AddStyleSheet(Parse(selector + " { outline-color: green }"));
+
+        Assert.Equal(reached, page.Green(engine));
+    }
+
+    /// <summary>An engine that remembers its answers notices when an element comes into a slot, or leaves it.</summary>
+    [Fact]
+    public void A_Change_In_The_Page_Or_In_The_Tree_Is_Noticed()
+    {
+        var (page, tree) = Tabs();
+        var engine = new CssStyleEngine();
+        engine.AddStyleSheet(Parse(".open > ::slotted(p), :host(.on) > ::slotted(.note) { outline-color: green }"), tree);
+        Assert.Equal("", page.Green(engine));
+
+        page["bar"].ClassName = "open";
+        Assert.Equal("tab", page.Green(engine));
+
+        page["lost"].SetAttribute("slot", "tab");
+        Assert.Equal("tab lost", page.Green(engine));
+
+        page["host"].ClassName = "on";
+        Assert.Equal("note tab lost", page.Green(engine));
+
+        page["fallback"].ParentElement!.SetAttribute("name", "none");
+        Assert.Equal("note", page.Green(engine));
+
+        page["host"].AppendChild(page["outside"]);
+        Assert.Equal("note outside", page.Green(engine));
+    }
+
+    [Fact]
+    public void An_At_Property_Of_A_Component_Registers_Nothing()
+    {
+        var (page, tree) = Tabs();
+        var engine = new CssStyleEngine();
+        engine.AddStyleSheet(Parse("@property --gap { syntax: '<length>'; inherits: false; initial-value: 7px } b { width: var(--gap, 3px) }"), tree);
+
+        Assert.Equal("3px", engine.GetComputedStyle(page["inner"]).GetPropertyValue("width"));
+    }
+
+    /// <summary>The scope builder hands the tree on, and registers the sheets again when only that changes.</summary>
+    [Fact]
+    public void The_Scope_Builder_Passes_The_Tree_On()
+    {
+        var (page, tree) = Tabs();
+        var builder = new CssStyleScopeBuilder(new CssStyleEngine());
+        var source = new CssStyleScopeBuilder.StyleSource("::slotted(p) { outline-color: green }", CssOrigin.Author);
+
+        Assert.Equal("", page.Green(builder.Sync([source], CssEnvironment.Headless)));
+        Assert.Equal("note tab", page.Green(builder.Sync([source with { ShadowTree = tree }], CssEnvironment.Headless)));
+        Assert.Equal("", page.Green(builder.Sync([source], CssEnvironment.Headless)));
+    }
+}

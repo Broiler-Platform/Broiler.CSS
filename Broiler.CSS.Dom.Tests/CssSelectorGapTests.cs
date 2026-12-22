@@ -26,6 +26,7 @@ public sealed class CssSelectorGapTests
     [InlineData("a:any-link:has(> img)")]
     [InlineData("input:placeholder-shown + label")]
     [InlineData("a[title=\"::x\"], a[title='::x']:before")]
+    [InlineData("::slotted(p), .bar > slot[name=tab]::slotted(.note:not(b))::before")]
     [InlineData("a[title=\"]:x\"], a:not([title=\"[\"]:first-child), a[title=']:x']:before")]
     public void A_Modeled_Selector_Has_No_Gaps(string selector) => Assert.Empty(Gaps(selector));
 
@@ -35,6 +36,12 @@ public sealed class CssSelectorGapTests
     [InlineData(":host(.dark) p", "Guessed :host(.dark)")]
     [InlineData(":host(::before)", "Invalid :host(::before)")]
     [InlineData(":host(:before)", "Invalid :host(:before)")]
+    [InlineData(":host(.a, .b)", "Invalid :host(.a, .b)")]
+    [InlineData("::slotted(p:read-only)", "Guessed :read-only")]
+    [InlineData("slot:read-only::slotted(p)", "Guessed :read-only")]
+    [InlineData("::slotted(p b)", "UnstyledPseudoElement ::slotted(p b)")]
+    [InlineData("::slotted(p)::first-line", "UnstyledPseudoElement ::slotted(p)::first-line")]
+    [InlineData("::slotted(p):hover", "UnstyledPseudoElement ::slotted(p):hover")]
     [InlineData("p:bogus", "Invalid :bogus")]
     [InlineData("button:-moz-focusring", "Invalid :-moz-focusring")]
     [InlineData("input:-ms-input-placeholder", "Invalid :-ms-input-placeholder")]

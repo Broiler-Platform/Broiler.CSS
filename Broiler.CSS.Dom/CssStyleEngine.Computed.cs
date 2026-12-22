@@ -53,7 +53,11 @@ public sealed partial class CssStyleEngine
 
         var registrations = new Dictionary<string, CustomPropertyRegistration>(StringComparer.OrdinalIgnoreCase);
         foreach (var entry in sheetsSnapshot)
-            CollectPropertyRules(entry.Sheet.Rules, registrations);
+        {
+            // An @property in a shadow tree registers nothing, as in browsers.
+            if (entry.Tree is null)
+                CollectPropertyRules(entry.Sheet.Rules, registrations);
+        }
 
         lock (_sync)
         {
