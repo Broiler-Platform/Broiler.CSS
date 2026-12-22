@@ -1607,6 +1607,51 @@ public sealed class CssStyleEngineTests
         Assert.Equal(value, engine.GetComputedStyle(body).GetPropertyValue("--d"));
     }
 
+    // The value of a custom property may hold {} blocks, and a var() in one is substituted too. The parser took
+    // such a declaration for a nested rule, which left the property as it was before, or missing, and a reference
+    // with its fallback. The values are Chromium's.
+    [Theory]
+    [InlineData("div { --c: { a: b }; color: red; }", "", "{ a: b }")]
+    [InlineData("div { --c: 1px { }; }", "", "1px { }")]
+    [InlineData("div { --c:{a:b;c:d} }", "", "{a:b;c:d}")]
+    [InlineData("div { --c:hover { color: blue } color: red; margin: 0; }", "", "hover { color: blue } color: red")]
+    [InlineData("div { --c: {} }", "", "{}")]
+    [InlineData("div { @media all { --c: { a: b } } }", "", "{ a: b }")]
+    [InlineData("div { & { --c: red; } --c: { a: b } }", "", "{ a: b }")]
+    [InlineData("div { --c: { a: b } !important; --c: red; }", "", "{ a: b }")]
+    [InlineData("div { --c: { a: b !important }; --c: red; }", "", "red")]
+    [InlineData("div { --c: { a: var(--e) }; --e: 1px; }", "", "{ a: 1px }")]
+    [InlineData("div { --c: var(--e); --e: { a: b; }; }", "", "{ a: b; }")]
+    [InlineData("div { --c: red; }", "--c: { a: b !important };", "{ a: b !important }")]
+    public void A_Custom_Property_May_Hold_Blocks(string css, string inlineStyle, string expected)
+    {
+        var (_, _, body) = NewDocument();
+        var div = body.OwnerDocument.CreateElement("div");
+        div.SetAttribute("style", inlineStyle);
+        body.AppendChild(div);
+        var paragraph = body.OwnerDocument.CreateElement("p");
+        div.AppendChild(paragraph);
+
+        var engine = EngineWith("p { --d: [var(--c, none)]; } " + css);
+
+        Assert.Equal(expected, engine.GetComputedStyle(div).GetPropertyValue("--c"));
+        Assert.Equal($"[{expected}]", engine.GetComputedStyle(paragraph).GetPropertyValue("--d"));
+    }
+
+    // What follows a block up to the next `;` is part of the value and declares nothing. What comes after that does.
+    [Theory]
+    [InlineData("div { --c: { a: b } color: red; }", "green")]
+    [InlineData("div { --c:hover { a: b } color: red; color: blue; }", "blue")]
+    [InlineData("div { @media all { --c: { a: b } color: red; } }", "green")]
+    public void What_Follows_A_Block_In_A_Custom_Property_Is_Its_Value(string css, string expected)
+    {
+        var (_, _, body) = NewDocument();
+        var div = body.OwnerDocument.CreateElement("div");
+        body.AppendChild(div);
+
+        Assert.Equal(expected, EngineWith("body { color: green; } " + css).GetComputedStyle(div).GetPropertyValue("color"));
+    }
+
     // Declared in reverse, a chain needs its last property first, and is too long to follow on the stack.
     // The other one took twice the time for each property more: each of them refers back to the first.
     [Fact]

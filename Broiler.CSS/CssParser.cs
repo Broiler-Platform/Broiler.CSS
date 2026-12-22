@@ -288,7 +288,11 @@ public sealed class CssParser
         }
 
         var name = trimmed[..colon].Trim();
-        var isCustom = name.StartsWith("--", StringComparison.Ordinal);
+        // `\--x` is `--x`. Other escapes stay in the name as they are written.
+        var hyphensEnd = CustomPropertyHyphensEnd(name, 0);
+        var isCustom = hyphensEnd > 0;
+        if (hyphensEnd > 2)
+            name = "--" + name[hyphensEnd..];
         // The end of the source closes what is open there, and an `!important` in that is no priority.
         // A custom property keeps its text as it is written, as in Chromium, and so does the initial value
         // that an @property gives it. What it leaves open is closed where a var() puts it.
@@ -298,12 +302,12 @@ public sealed class CssParser
             : text;
         var isOpen = closed != text;
         var valueText = (isOpen && !keepsText ? closed.TrimStart() : trimmed)[(colon + 1)..].Trim();
-        var important = !isOpen && TryRemoveImportant(ref valueText);
+        var important = !isOpen && TryRemoveImportant(ref valueText, isCustom);
         // CSS2.1 §4.1.9: `!` may only introduce `important` in a declaration. Anything else
         // (`border: 5em solid red ! error`, one of Acid2's parser tests) makes the whole
         // declaration malformed, so it is dropped and the previously cascaded value stands.
         // CSS Variables 1 §2: a custom property may be empty, and no other property may.
-        if (!IsValidPropertyName(name) || (valueText.Length == 0 && !isCustom) || HasStrayBang(valueText))
+        if (!IsValidPropertyName(name) || (valueText.Length == 0 && !isCustom) || HasStrayBang(valueText, isCustom))
         {
             AddDiagnostic(
                 "CSS2002",
@@ -407,7 +411,11 @@ public sealed class CssParser
                 continue;
             }
 
-            var (delimiterIndex, delimiter) = FindTopLevelDelimiter(text, position, '{', ';');
+            // CSS Syntax 3 §"consume-qualified-rule": what starts like a custom property is one, even
+            // `--x:hover { … }`, and never a nested rule. A `{` in it belongs to the value.
+            var (delimiterIndex, delimiter) = StartsCustomProperty(text, position)
+                ? (FindOutsideBlocks(text, position, ';'), ';')
+                : FindTopLevelDelimiter(text, position, '{', ';');
 
             // A `;` before any `{` closes a declaration. With no further `{` or `;`, the remainder
             // is a trailing declaration with no semicolon.
@@ -668,6 +676,23 @@ public sealed class CssParser
         return (-1, '\0');
     }
 
+    // As FindTopLevelDelimiter, but { } blocks are passed over like ( ) and [ ], as the value of a custom
+    // property may hold them: `--x: { a: b; c: d };` ends at the second `;`.
+    private static int FindOutsideBlocks(string text, int start, char delimiter)
+    {
+        while (true)
+        {
+            var (index, character) = FindTopLevelDelimiter(text, start, '{', delimiter);
+            if (character != '{')
+                return index;
+
+            var close = FindClosingBrace(text, index);
+            if (close < 0)
+                return -1;
+            start = close + 1;
+        }
+    }
+
     // CSS Syntax §"consume a simple block": the end of the rule's { } block is
     // the matching }, but ( ) and [ ] blocks nested inside are themselves
     // consumed as balanced blocks — so a } (or ]) that is not the mirror of the
@@ -757,12 +782,50 @@ public sealed class CssParser
         return result.Index;
     }
 
-    private static bool TryRemoveImportant(ref string value)
+    // Whether a custom property starts at <paramref name="position"/>: a name that begins with two hyphens,
+    // and a colon with nothing but white space and comments before it.
+    private static bool StartsCustomProperty(string text, int position)
+    {
+        var hyphensEnd = CustomPropertyHyphensEnd(text, position);
+        if (hyphensEnd < 0)
+            return false;
+
+        position = CssSelectorParser.ConsumeName(text, hyphensEnd);
+        SkipTrivia(text, ref position);
+        return position < text.Length && text[position] == ':';
+    }
+
+    // The index past the two hyphens at <paramref name="index"/> that the name of a custom property begins
+    // with, or -1. They may be escaped: `\--x` and `\2d-x` are both `--x`.
+    private static int CustomPropertyHyphensEnd(string text, int index)
+    {
+        for (var hyphens = 0; hyphens < 2; hyphens++)
+        {
+            if (index < text.Length && text[index] == '-')
+            {
+                index++;
+                continue;
+            }
+
+            if (!CssSyntax.IsValidEscape(text, index))
+                return -1;
+            var escapeEnd = CssSyntax.ConsumeEscape(text, index);
+            if (RendererStyleQueries.UnescapeIdentifier(text[index..escapeEnd]) != "-")
+                return -1;
+            index = escapeEnd;
+        }
+        return index;
+    }
+
+    private static bool TryRemoveImportant(ref string value, bool isCustom)
     {
         var bang = value.LastIndexOf('!');
         if (bang < 0)
             return false;
         if (!value[(bang + 1)..].Trim().Equals("important", StringComparison.OrdinalIgnoreCase))
+            return false;
+        // An escaped `!` introduces nothing, and one in a block that is left open is the block's.
+        if (isCustom && FindOutsideBlocks(value, 0, '!') != bang)
             return false;
         value = value[..bang].TrimEnd();
         return true;
@@ -774,11 +837,12 @@ public sealed class CssParser
     /// </summary>
     /// <remarks>
     /// Only bangs outside strings, <c>url()</c> and other function arguments count: a
-    /// <c>content: "!"</c> or a <c>url(a!b.png)</c> is perfectly valid.
+    /// <c>content: "!"</c> or a <c>url(a!b.png)</c> is perfectly valid. So is one inside a block in
+    /// the value of a custom property, such as <c>{ a: b !important }</c>.
     /// </remarks>
-    private static bool HasStrayBang(string value) =>
+    private static bool HasStrayBang(string value, bool isCustom) =>
         value.Contains('!', StringComparison.Ordinal)
-        && FindTopLevelDelimiter(value, 0, '!').Index >= 0;
+        && (isCustom ? FindOutsideBlocks(value, 0, '!') : FindTopLevelDelimiter(value, 0, '!').Index) >= 0;
 
     private static bool IsValidPropertyName(string name)
     {
