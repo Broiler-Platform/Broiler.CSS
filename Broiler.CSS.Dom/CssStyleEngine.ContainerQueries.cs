@@ -454,31 +454,20 @@ public sealed partial class CssStyleEngine
     }
 
     /// <summary>
-    /// Resolves a custom property for a style query by walking the container's ancestor chain for
-    /// the nearest cascaded declaration, then falling back to the <c>@property</c>
-    /// <c>initial-value</c>.
+    /// The value of a custom property on the container of a style query, or null if it has none.
     /// <para>
-    /// The cascaded map is used rather than <c>GetComputedStyle</c> deliberately: this runs
-    /// <em>during</em> style computation, and re-entering the full computation for an ancestor
-    /// would recurse. Walking for the nearest declaration models the default inheritance of custom
-    /// properties; a registration with <c>inherits: false</c> is not honoured here, which is a
-    /// known gap rather than an oversight.
+    /// This is the property as it is resolved for the container's own style, and deliberately not read
+    /// from <c>GetComputedStyle</c>: this runs <em>during</em> style computation, and re-entering the
+    /// full computation for an ancestor would recurse. Custom properties are resolved from the cascades
+    /// of the container and of its ancestors, which never ask about an element inside it.
     /// </para>
     /// </summary>
     private string? ResolveStyleQueryProperty(DomElement container, string name)
     {
-        for (var ancestor = container; ancestor is not null; ancestor = ancestor.ParentElement)
-        {
-            var declared = GetCascadedDeclarationMap(ancestor, null, includeInlineStyle: true);
-            if (declared.TryGetValue(name, out var value) && !string.IsNullOrWhiteSpace(value))
-                return CssContrastColor.ResolveFunctions(value.Trim());
-        }
-
-        var registrations = CollectCustomPropertyRegistrations();
-        if (registrations.TryGetValue(name, out var registration) && registration.InitialValue is { } initial)
-            return CssContrastColor.ResolveFunctions(initial.Trim());
-
-        return null;
+        var value = GetResolvedCustomProperties(container, CollectCustomPropertyRegistrations()).GetValueOrDefault(name);
+        return string.IsNullOrWhiteSpace(value) || value == CustomPropertyInvalidMarker
+            ? null
+            : CssContrastColor.ResolveFunctions(value.Trim());
     }
 
     /// <summary>Collapses internal whitespace and lower-cases, so <c>rgb(255, 255, 255)</c> and
