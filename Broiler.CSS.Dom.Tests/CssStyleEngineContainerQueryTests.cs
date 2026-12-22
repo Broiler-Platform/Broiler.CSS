@@ -134,7 +134,7 @@ public sealed class CssStyleEngineContainerQueryTests
             "div { color: rgb(9, 9, 9); } @container (min-height: 1px) { div { color: rgb(1, 2, 3); } }",
             "inline-size", "width: 100px; height: 100px;");
 
-        // inline-size establishes no block-axis containment, so a height feature is unresolved → false.
+        // inline-size establishes no block-axis containment, so there is no height to ask for → unknown.
         Assert.Equal("rgb(9, 9, 9)", ColorOf(engine, target));
     }
 
@@ -372,7 +372,7 @@ public sealed class CssStyleEngineContainerQueryTests
         Assert.Equal("rgb(9, 9, 9)", ColorOf(engine, target));
     }
 
-    // anchored()/scroll-state() are <general-enclosed>: unsupported, so false — never nesting.
+    // anchored()/scroll-state() are <general-enclosed>: unsupported, so unknown — never nesting.
     [Theory]
     [InlineData("anchored(fallback: --foo)")]
     [InlineData("anchored(fallback: flip-block flip-inline)")]
@@ -416,6 +416,189 @@ public sealed class CssStyleEngineContainerQueryTests
             "size", "width: 100px; height: 100px;");
 
         Assert.Equal(applies ? "rgb(1, 2, 3)" : "rgb(9, 9, 9)", ColorOf(engine, target));
+    }
+
+    // ──────── what the engine cannot judge is unknown, not false ────────
+    // A false condition matches once it is negated; an unknown one must not. Asking a query and its
+    // negation tells the three answers apart: one of the two applies, or neither if it is unknown,
+    // which is null here.
+
+    [Theory]
+    [InlineData("(min-width: 50px)", true)]
+    [InlineData("(min-width: 500px)", false)]
+    [InlineData("(50px < width < 150px)", true)]
+    [InlineData("(150px < width < 200px)", false)]
+    [InlineData("(width)", true)]
+    // A feature the engine does not know.
+    [InlineData("(foo: 1)", null)]
+    [InlineData("(min-foo: 1px)", null)]
+    [InlineData("(foo > 1px)", null)]
+    [InlineData("(foo)", null)]
+    [InlineData("(min-width)", null)]
+    [InlineData("(orientation: portrait)", null)]
+    [InlineData("()", null)]
+    // A malformed range.
+    [InlineData("(width > )", null)]
+    [InlineData("(width == 100px)", null)]
+    [InlineData("(50px < 100px)", null)]
+    [InlineData("(min-width > 5px)", null)]
+    [InlineData("(50px < width > 50px)", null)]
+    // A bound it cannot read, also where the other bound has failed already.
+    [InlineData("(min-width: 50%)", null)]
+    [InlineData("(min-width:)", null)]
+    [InlineData("(width > height)", null)]
+    [InlineData("(200px < width < 50%)", null)]
+    [InlineData("(50% < width < 50px)", null)]
+    // A query function it does not support, in parentheses of its own or not.
+    [InlineData("scroll-state(stuck: top)", null)]
+    [InlineData("(scroll-state(stuck: top))", null)]
+    [InlineData("anchored(fallback: --foo)", null)]
+    // A feature has parentheses of its own. These were read word by word, and `height` was false.
+    [InlineData("(width > 5px and height > 5px)", null)]
+    [InlineData("(min-width:50px and max-width:150px)", null)]
+    [InlineData("(not height)", null)]
+    [InlineData("(not)", null)]
+    // A style query compares a custom property, set or not, with a value.
+    [InlineData("style(--flag: on)", true)]
+    [InlineData("style(--flag: off)", false)]
+    [InlineData("style(--unset: on)", false)]
+    [InlineData("style(display: block)", null)]
+    [InlineData("style(--flag)", null)]
+    [InlineData("style(--flag:)", null)]
+    [InlineData("style()", null)]
+    [InlineData("(style(display: block))", null)]
+    public void Negation_Applies_Only_If_The_Condition_Is_Known_To_Be_False(string query, bool? answer) =>
+        AssertAnswer(query, answer);
+
+    // Three-valued logic, on each side of the operator as an unknown first operand is easily lost.
+    [Theory]
+    [InlineData("(not (foo: 1))", null)]
+    [InlineData("(not (not (foo: 1)))", null)]
+    [InlineData("((foo: 1) and (min-width: 50px))", null)]
+    [InlineData("((min-width: 50px) and (foo: 1))", null)]
+    [InlineData("((foo: 1) and (min-width: 500px))", false)]
+    [InlineData("((min-width: 500px) and (foo: 1))", false)]
+    [InlineData("((foo: 1) and (foo: 1))", null)]
+    [InlineData("((foo: 1) or (min-width: 50px))", true)]
+    [InlineData("((min-width: 50px) or (foo: 1))", true)]
+    [InlineData("((foo: 1) or (min-width: 500px))", null)]
+    [InlineData("((min-width: 500px) or (foo: 1))", null)]
+    [InlineData("((foo: 1) or (foo: 1))", null)]
+    [InlineData("((foo: 1) and (min-width: 50px) and (max-width: 150px))", null)]
+    [InlineData("((foo: 1) and (min-width: 50px) and (min-width: 500px))", false)]
+    [InlineData("((foo: 1) or (min-width: 500px) or (min-width: 400px))", null)]
+    [InlineData("((foo: 1) or (min-width: 500px) or (min-width: 50px))", true)]
+    [InlineData("((not (foo: 1)) and (min-width: 50px))", null)]
+    [InlineData("((min-width: 50px) and (not ((foo: 1) and (min-width: 500px))))", true)]
+    [InlineData("((min-width: 50%) or (width > ))", null)]
+    [InlineData("(scroll-state(stuck: top) or (min-width: 50px))", true)]
+    [InlineData("(scroll-state(stuck: top) and (min-width: 50px))", null)]
+    [InlineData("(style(--flag: on) and style(display: block))", null)]
+    [InlineData("(style(--flag: off) and style(display: block))", false)]
+    [InlineData("(style(--flag: on) or style(display: block))", true)]
+    public void Unknown_Combines_By_Three_Valued_Logic(string query, bool? answer) =>
+        AssertAnswer(query, answer);
+
+    // Nesting past the engine's limit is a condition it gives up on.
+    [Theory]
+    [InlineData(20, true)]
+    [InlineData(60, null)]
+    public void Nesting_Past_The_Limit_Is_Unknown(int depth, bool? answer) =>
+        AssertAnswer(new string('(', depth) + "min-width: 50px" + new string(')', depth), answer);
+
+    // Without a container for the axis there is nothing to ask, and neither the condition nor its
+    // negation applies. The outcomes are Chromium's.
+    [Theory]
+    [InlineData("", "(min-width: 500px)", null)]
+    [InlineData("", "(width)", null)]
+    [InlineData("", "(min-height: 500px)", null)]
+    [InlineData("container-type: normal; width: 100px;", "(min-width: 500px)", null)]
+    [InlineData("container-type: inline-size; width: 100px; height: 100px;", "(min-width: 500px)", false)]
+    [InlineData("container-type: inline-size; width: 100px; height: 100px;", "(min-height: 500px)", null)]
+    [InlineData("container-type: inline-size; width: 100px; height: 100px;", "(50px < block-size < 150px)", null)]
+    [InlineData("container-type: inline-size; width: 100px; height: 100px;", "(height)", null)]
+    [InlineData("container-type: size; width: 100px; height: 100px;", "(min-height: 500px)", false)]
+    [InlineData("container-type: size; width: 100px; height: 100px;", "(min-height: 50px)", true)]
+    // Every element is a container for a style query.
+    [InlineData("--flag: on;", "style(--flag: off)", false)]
+    [InlineData("--flag: on;", "(style(--flag: on) and (min-width: 500px))", null)]
+    public void Size_Without_A_Container_Is_Unknown(string container, string query, bool? answer) =>
+        AssertAnswer(query, answer, container);
+
+    // A height is asked of the next container that has one, past an inline-size container. The engine
+    // does not ask it, but it is there: the height is not known yet, like one that needs layout.
+    [Theory]
+    [InlineData("container-type: size; container-name: card;", "not (min-height: 500px)", true)]
+    [InlineData("container-type: size; container-name: card;", "card not (min-height: 500px)", true)]
+    [InlineData("container-type: size; container-name: other;", "card not (min-height: 500px)", false)]
+    [InlineData("container-type: inline-size; container-name: card;", "not (min-height: 500px)", false)]
+    [InlineData("container-name: card;", "card not (min-height: 500px)", false)]
+    [InlineData("container-name: card;", "card not (min-width: 500px)", true)]
+    public void Height_Is_Missing_Only_If_No_Container_Further_Out_Has_One(
+        string outerStyle, string query, bool applies)
+    {
+        var document = new DomDocument();
+        var html = document.CreateElement("html");
+        var outer = document.CreateElement("div");
+        outer.SetAttribute("style", outerStyle + "width: 800px; height: 300px;");
+        var inner = document.CreateElement("div");
+        inner.SetAttribute("style", "container-type: inline-size; container-name: card; width: 100px;");
+        var target = document.CreateElement("div");
+        document.AppendChild(html);
+        html.AppendChild(outer);
+        outer.AppendChild(inner);
+        inner.AppendChild(target);
+
+        var engine = new CssStyleEngine();
+        engine.AddStyleSheet(new CssParser().ParseStyleSheet(
+            $"div {{ color: rgb(9, 9, 9); }} @container {query} {{ div {{ color: rgb(1, 2, 3); }} }}"));
+
+        Assert.Equal(applies ? "rgb(1, 2, 3)" : "rgb(9, 9, 9)", ColorOf(engine, target));
+    }
+
+    // A name that only a style container has names no size container.
+    [Theory]
+    [InlineData("card (min-width: 50px)")]
+    [InlineData("card not (min-width: 500px)")]
+    public void Name_Of_A_Style_Container_Finds_No_Size_Container(string query)
+    {
+        var (engine, target) = BuildStyleScoped(
+            $"div {{ color: rgb(9, 9, 9); }} @container {query} {{ div {{ color: rgb(1, 2, 3); }} }}",
+            "container-name: card; width: 100px;");
+
+        Assert.Equal("rgb(9, 9, 9)", ColorOf(engine, target));
+    }
+
+    // A size that needs layout fails every bound, so that the negation applies. What the engine
+    // cannot read is unknown for such a container too.
+    [Theory]
+    [InlineData("(min-width: 500px)", false)]
+    [InlineData("(100px < width < 500px)", false)]
+    [InlineData("(width)", false)]
+    [InlineData("(foo: 1)", null)]
+    [InlineData("(foo)", null)]
+    [InlineData("(width > )", null)]
+    [InlineData("(min-width: 50%)", null)]
+    public void Size_That_Needs_Layout_Is_No_Match_But_Not_Unknown(string query, bool? answer)
+    {
+        AssertAnswer(query, answer, "container-type: inline-size; width: auto;");
+        AssertAnswer(query, answer, "container-type: inline-size; width: 50%;");
+        AssertAnswer(query.Replace("width", "height"), answer, "container-type: size; width: 100px;");
+    }
+
+    private static void AssertAnswer(
+        string query, bool? answer, string container = "container-type: inline-size; width: 100px; --flag: on;")
+    {
+        Assert.Equal(answer == true, Applies(query));
+        Assert.Equal(answer == false, Applies($"not {query}"));
+
+        bool Applies(string condition)
+        {
+            var (engine, target) = BuildStyleScoped(
+                $"div {{ color: rgb(9, 9, 9); }} @container {condition} {{ div {{ color: rgb(1, 2, 3); }} }}",
+                container);
+            return ColorOf(engine, target) == "rgb(1, 2, 3)";
+        }
     }
 
     // A style() query grouped with a size query: the group's own parentheses are nesting, but
