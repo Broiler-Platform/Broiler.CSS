@@ -214,6 +214,23 @@ public sealed class CssStyleEngineCornerTests
         AssertRadii("1px, 2px, 1px, 1px", engine, div, "::before");
     }
 
+    // Each element of a page has a style, and few have a radius or an overscroll behavior.
+    [Fact]
+    public void A_Style_Does_Not_Keep_The_Radii_That_Nobody_Declares()
+    {
+        var (engine, div) = Build("section { border-radius: 1px; overscroll-behavior: contain; }");
+        var style = engine.GetComputedStyle(div);
+
+        Assert.DoesNotContain(style.AsMap().Keys,
+            static name => name.EndsWith("-radius", StringComparison.Ordinal) || name.StartsWith("overscroll-", StringComparison.Ordinal));
+        Assert.Equal(("0px", "0px", "auto", "auto"),
+            (style.GetPropertyValue("border-radius"), style.GetPropertyValue("Border-End-End-Radius"),
+                style.GetPropertyValue("overscroll-behavior-x"), style.GetPropertyValue("overscroll-behavior-inline")));
+        var listed = ScriptStyle(engine, div);
+        Assert.Equal(("0px", "0px", "auto", "auto"),
+            (listed["border-radius"], listed["border-end-end-radius"], listed["overscroll-behavior-x"], listed["overscroll-behavior-inline"]));
+    }
+
     // The renderer sets all corners by a border-radius and each one by its own name, in the order of the map. Of the
     // ::backdrop of a dialog it reads the border-radius alone, which has to say what has won.
     [Theory]

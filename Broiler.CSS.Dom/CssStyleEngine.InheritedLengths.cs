@@ -11,21 +11,29 @@ namespace Broiler.CSS.Dom;
 // 18px apart, too. Only a number, as in `line-height: 1.5`, is inherited as it is written.
 public sealed partial class CssStyleEngine
 {
+    /// <summary>The inherited properties that have lengths, but for those of the <see cref="RareInitialValues"/>.</summary>
+    private static readonly string[] CommonPropertiesWithInheritedLengths =
+        ["line-height", "text-indent", "letter-spacing", "word-spacing", "text-shadow"];
+
     /// <summary>The inherited properties that have lengths.</summary>
     private static readonly string[] PropertiesWithInheritedLengths =
-        ["line-height", "text-indent", "letter-spacing", "word-spacing", "text-shadow", "border-spacing"];
+    [
+        .. CommonPropertiesWithInheritedLengths, "border-spacing", "stroke-dasharray", "stroke-dashoffset", "stroke-width",
+        "tab-size", "text-underline-offset", "-webkit-text-stroke", "-webkit-text-stroke-width",
+    ];
 
     [GeneratedRegex(@"(?<![\w.%-])(?<number>[+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?)(?<unit>em|%)(?![\w%-])",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex FontRelativeLengthRegex();
 
     /// <summary>
-    /// Whether <paramref name="style"/> may have an inherited length that is relative to the font size. Few do, and this is
-    /// asked of the style of every element.
+    /// Whether <paramref name="style"/>, which comes from <paramref name="cascade"/>, may have an inherited length that is
+    /// relative to the font size. Few do, and this is asked of the style of every element.
     /// </summary>
-    private static bool MayHaveFontRelativeLengths(Dictionary<string, string> style)
+    private static bool MayHaveFontRelativeLengths(Dictionary<string, string> style, CascadedDeclarations cascade)
     {
-        foreach (var property in PropertiesWithInheritedLengths)
+        // One of the others that is not declared is the parent's, and has been resolved there.
+        foreach (var property in cascade.RareNames.Count > 0 ? PropertiesWithInheritedLengths : CommonPropertiesWithInheritedLengths)
         {
             if (style.TryGetValue(property, out var value) &&
                 (value.Contains("em", StringComparison.OrdinalIgnoreCase) || (HasFontRelativePercentages(property) && value.Contains('%'))))

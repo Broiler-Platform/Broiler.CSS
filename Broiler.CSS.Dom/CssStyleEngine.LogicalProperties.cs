@@ -200,11 +200,8 @@ public sealed partial class CssStyleEngine
     {
         var writingMode = ValueOf("writing-mode");
         var direction = ValueOf("direction");
-        if (pseudoElement is null && (direction is null || IsKeyword(direction, "revert-layer")) &&
-            Attr(element, "dir") is { Length: 3 } attribute)
-        {
-            direction = attribute;
-        }
+        if (pseudoElement is null && (direction is null || IsKeyword(direction, "revert-layer")))
+            direction = DirectionAttributeOf(element) ?? direction;
 
         return writingMode is null && direction is null ? inherited : inherited.With(writingMode, direction);
 

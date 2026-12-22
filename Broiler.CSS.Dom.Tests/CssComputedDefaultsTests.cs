@@ -47,6 +47,12 @@ public sealed class CssComputedDefaultsTests
         Assert.Equal(inherited, CssComputedDefaults.InheritedProperties.Contains(property));
     }
 
+    /// <summary>Without one, <c>initial</c> would come to the value of the parent.</summary>
+    [Fact]
+    public void Every_Inherited_Property_Has_An_Initial_Value() =>
+        Assert.All(CssComputedDefaults.InheritedProperties,
+            static property => Assert.False(string.IsNullOrWhiteSpace(CssComputedDefaults.InitialValues[property])));
+
     [Theory]
     [InlineData("div", "block")]
     [InlineData("span", null)]          // no UA default — computes to the CSS initial (inline)
