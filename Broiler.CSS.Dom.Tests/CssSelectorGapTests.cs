@@ -44,6 +44,7 @@ public sealed class CssSelectorGapTests
     [InlineData("section:target", "Interactive :target")]
     [InlineData("input:user-invalid", "Interactive :user-invalid")]
     [InlineData("section:target-within", "NotModeled :target-within")]
+    [InlineData("a:not(:active-view-transition)", "NotModeled :active-view-transition")]
     [InlineData("input::placeholder", "UnstyledPseudoElement ::placeholder")]
     [InlineData("::-webkit-scrollbar-thumb", "UnstyledPseudoElement ::-webkit-scrollbar-thumb")]
     [InlineData("p::before:hover", "UnstyledPseudoElement ::before:hover")]

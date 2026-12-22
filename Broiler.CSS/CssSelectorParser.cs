@@ -1,4 +1,5 @@
 using System;
+using System.Buffers;
 using System.Collections.Generic;
 using System.Linq;
 
@@ -17,6 +18,24 @@ public static class CssSelectorParser
 
     public static CssSpecificity CalculateSpecificity(string? selector) =>
         CalculateListSpecificity(selector, isForgiving: false, out _);
+
+    // Two colons, or one and a name that may have only one.
+    private static readonly SearchValues<string> PseudoElementStarts = SearchValues.Create(
+        ["::", ":before", ":after", ":first-line", ":first-letter"], StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// Whether a selector in <paramref name="list"/> names a pseudo-element, with one colon or two. One that an
+    /// <c>:is()</c> or <c>:where()</c> drops from its own list does not count.
+    /// </summary>
+    internal static bool NamesPseudoElement(string list)
+    {
+        // The parser asks this of the parent of every nested rule, and hardly any has the text of one.
+        if (!list.AsSpan().ContainsAny(PseudoElementStarts))
+            return false;
+
+        CalculateListSpecificity(list, isForgiving: false, out var namesPseudoElement);
+        return namesPseudoElement;
+    }
 
     /// <summary>The specificity of the most specific selector in <paramref name="list"/>.</summary>
     /// <param name="isForgiving">
