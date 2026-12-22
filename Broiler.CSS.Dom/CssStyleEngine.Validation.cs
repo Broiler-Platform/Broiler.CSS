@@ -237,6 +237,12 @@ public sealed partial class CssStyleEngine
             case "background":
                 return IsAcceptableBackgroundShorthand(v);
 
+            // Not yet width and height, which take any value. These two win over them if they come later, so
+            // that an invalid one took the place of a valid width.
+            case "inline-size":
+            case "block-size":
+                return IsSizeValue(v);
+
             case "container":
                 return IsContainerShorthand(v);
 
@@ -361,6 +367,39 @@ public sealed partial class CssStyleEngine
 
         return true;
     }
+
+    /// <summary>
+    /// CSS Sizing 4: <c>auto | &lt;length-percentage [0,∞]&gt; | min-content | max-content | fit-content |
+    /// stretch</c>, and the older names that Chromium has for the last four. A function passes if the engine does
+    /// not know it, such as <c>calc-size()</c> and <c>anchor-size()</c>.
+    /// </summary>
+    private static bool IsSizeValue(string value)
+    {
+        if (value is "auto" or "min-content" or "max-content" or "fit-content" or "stretch"
+            or "-webkit-min-content" or "-webkit-max-content" or "-webkit-fit-content" or "-webkit-fill-available")
+        {
+            return true;
+        }
+
+        return KindOf(value) switch
+        {
+            PartKind.Zero or PartKind.Length or PartKind.Percentage => !IsNegative(value),
+            PartKind.Number => CssDocumentMode.QuirksMode && !IsNegative(value),
+            PartKind.Unknown => IsFunctionToken(value) || (!IsNegative(value) && HasUnitForLayout(value)),
+            _ => false,
+        };
+    }
+
+    /// <summary>
+    /// Whether <paramref name="value"/> is a number with one of the units that <see cref="CssLengthParser"/>
+    /// does not know: those of a container's size and of some measures of a font.
+    /// </summary>
+    private static bool HasUnitForLayout(string value) =>
+        Array.Exists(UnitsForLayout, unit => value.EndsWith(unit, StringComparison.Ordinal) &&
+            CssValueParser.TryParseNumeric(value[..^unit.Length], out var number) && number.Unit == CssUnit.None);
+
+    private static readonly string[] UnitsForLayout =
+        ["cqw", "cqh", "cqi", "cqb", "cqmin", "cqmax", "cap", "rcap", "rex", "rch", "ric"];
 
     /// <summary>
     /// CSS Conditional 5 §container-shorthand:

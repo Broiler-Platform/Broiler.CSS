@@ -363,7 +363,7 @@ public sealed partial class CssStyleEngine
         ContainerSize SizeOf(string physical, string horizontal, string vertical)
         {
             var size = Resolve(physical, horizontal);
-            return new ContainerSize(size, cascade.Slots is null ? size : Resolve(physical, vertical));
+            return new ContainerSize(size, cascade.HasLogicalSize ? Resolve(physical, vertical) : size);
         }
 
         double? Resolve(string physical, string logical) => ResolveContainerLength(
@@ -509,13 +509,19 @@ public sealed partial class CssStyleEngine
     /// <see cref="ContainerAxes.None"/> if it takes that of its parent: where it declares none, a keyword
     /// such as <c>unset</c>, or what is no writing mode, which a browser drops.
     /// </summary>
-    private ContainerAxes DeclaredInlineAxis(DomElement element, CascadedDeclarations cascade)
+    private ContainerAxes DeclaredInlineAxis(DomElement element, CascadedDeclarations cascade) =>
+        InlineAxisIn(SubstitutedValueOf(element, cascade, "writing-mode"));
+
+    /// <summary>
+    /// The inline axis in <paramref name="writingMode"/>, or <see cref="ContainerAxes.None"/> if that is not one
+    /// that an element has of its own.
+    /// </summary>
+    private static ContainerAxes InlineAxisIn(string? writingMode)
     {
-        var value = SubstitutedValueOf(element, cascade, "writing-mode");
-        if (CssWritingMode.IsVertical(value))
+        if (CssWritingMode.IsVertical(writingMode))
             return ContainerAxes.Height;
 
-        return CssWritingMode.Normalize(value) == "horizontal-tb" || IsKeyword(value, "initial")
+        return CssWritingMode.Normalize(writingMode) == "horizontal-tb" || IsKeyword(writingMode, "initial")
             ? ContainerAxes.Width
             : ContainerAxes.None;
     }
