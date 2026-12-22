@@ -133,7 +133,8 @@ public sealed class CssCascadeLayerOrder
     }
 
     /// <summary>
-    /// Returns the zero-based layer index for the given @layer block rule, or -1 if unknown.
+    /// Returns the zero-based layer index for the given @layer block rule, or -1 if it is unknown or its
+    /// name is invalid.
     /// </summary>
     public int GetLayerIndex(CssAtRule rule)
     {
@@ -160,7 +161,13 @@ public sealed class CssCascadeLayerOrder
             {
                 if (atRule.HasBlock)
                 {
-                    var layerNode = CssLayerNameMetadata.IsAnonymous(atRule.Prelude)
+                    // The parser drops a block with an invalid name. One in a rule that was not parsed
+                    // declares no layer, and neither does what is in it.
+                    var isAnonymous = CssLayerNameMetadata.IsAnonymous(atRule.Prelude);
+                    if (!isAnonymous && !CssLayerNameMetadata.IsValidLayerName(atRule.Prelude))
+                        continue;
+
+                    var layerNode = isAnonymous
                         ? GetOrCreateAnonymousNode(atRule, parentLayer)
                         : GetOrCreateNamedNode(atRule, parentLayer);
 

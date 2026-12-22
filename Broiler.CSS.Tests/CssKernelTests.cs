@@ -372,6 +372,45 @@ public sealed class CssKernelTests
         Assert.Equal("blue", styleRule.Declarations.GetPropertyValue("color"));
     }
 
+    /// <summary>
+    /// An <c>@layer</c> block takes the name of one layer or none (CSS Cascade 5). With anything else nothing
+    /// of it is left, whatever is in it, and the rest is parsed as if it were not there: an <c>@import</c>
+    /// after it is in time, and what a style rule declares after it is still that rule's own.
+    /// </summary>
+    [Theory]
+    [InlineData("@layer a, b { @property --x { syntax: \"*\" } @font-face { font-family: F } .x { nonsense } }", "")]
+    [InlineData("@layer 1bad { } @import url(b.css);", "@import url(b.css);")]
+    [InlineData("@layer a . b { } .x { width: 1px }", ".x { width: 1px; }")]
+    [InlineData("@media all { @layer a, { } .x { width: 1px } }", "@media all { .x { width: 1px; } }")]
+    [InlineData(
+        ".x { .y { width: 1px } @layer a b { @media all { width: 2px } } width: 3px }",
+        ".x { width: 3px; } .x .y { width: 1px; }")]
+    public void Parser_Diagnoses_And_Ignores_A_Layer_Block_With_An_Invalid_Name(string css, string expected)
+    {
+        var sheet = new CssParser().ParseStyleSheet(css);
+
+        Assert.Equal(expected, OneLine(sheet));
+        var diagnostic = Assert.Single(sheet.Diagnostics);
+        Assert.Equal("CSS1006", diagnostic.Code);
+        Assert.Equal(CssDiagnosticSeverity.Warning, diagnostic.Severity);
+
+        var without = new CssParser().ParseStyleSheet(css.Remove(diagnostic.Range.Start, diagnostic.Range.Length));
+        Assert.Equal(expected, OneLine(without));
+        Assert.Empty(without.Diagnostics);
+    }
+
+    [Theory]
+    [InlineData("@layer { }")]
+    [InlineData("@layer a.b { }")]
+    [InlineData(@"@layer a\,b { }")]
+    public void Parser_Keeps_A_Layer_Block_With_One_Name_Or_None(string css)
+    {
+        var sheet = new CssParser().ParseStyleSheet(css);
+
+        Assert.Empty(sheet.Diagnostics);
+        Assert.Equal(css, OneLine(sheet));
+    }
+
     // The rules as the serializer writes them, on one line.
     private static string OneLine(CssStyleSheet sheet) =>
         string.Join(' ', CssSerializer.Serialize(sheet).Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));

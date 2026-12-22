@@ -1203,10 +1203,10 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
                 case CssAtRule atRule when atRule.Name.Equals("layer", StringComparison.OrdinalIgnoreCase):
                     if (atRule.HasBlock)
                     {
+                        // A block without an index has an invalid name, and none of its rules apply.
                         var nestedLayerIndex = layerOrder.GetLayerIndex(atRule);
-                        if (nestedLayerIndex < 0)
-                            nestedLayerIndex = layerIndex;
-                        CollectFromRules(atRule.Rules, origin, layerOrder, nestedLayerIndex, element, pseudoElement, winners, ref order);
+                        if (nestedLayerIndex >= 0)
+                            CollectFromRules(atRule.Rules, origin, layerOrder, nestedLayerIndex, element, pseudoElement, winners, ref order);
                     }
                     break;
             }
