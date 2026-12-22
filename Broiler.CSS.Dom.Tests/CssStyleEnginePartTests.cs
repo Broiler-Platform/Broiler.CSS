@@ -223,14 +223,14 @@ public sealed class CssStyleEnginePartTests
 
     /// <summary>Of a part the page has the last word, over the component and its <c>style</c> attribute, and with <c>!important</c> the component.</summary>
     [Theory]
-    [InlineData("x-h::part(a) { color: page }", "#b.x { color: component }", "page")]
-    [InlineData("x-h::part(a) { color: page !important }", "b { color: component !important }", "component")]
-    [InlineData("x-h::part(a) { color: page !important }", "#b.x { color: component }", "page")]
-    [InlineData("x-h::part(a) { color: page }", "b { color: component !important }", "component")]
-    [InlineData("@layer a { ::part(a) { color: page } }", ":host::part(a) { color: component }", "page")]
-    [InlineData("::part(a) { color: red } x-h::part(a) { color: page } ::part(b) { color: red }", "", "page")]
-    [InlineData("x-h::part(a) { color: page }", "", "page", "color: attribute")]
-    [InlineData("", ":host::part(a) { color: component }", "attribute", "color: attribute")]
+    [InlineData("x-h::part(a) { animation-name: page }", "#b.x { animation-name: component }", "page")]
+    [InlineData("x-h::part(a) { animation-name: page !important }", "b { animation-name: component !important }", "component")]
+    [InlineData("x-h::part(a) { animation-name: page !important }", "#b.x { animation-name: component }", "page")]
+    [InlineData("x-h::part(a) { animation-name: page }", "b { animation-name: component !important }", "component")]
+    [InlineData("@layer a { ::part(a) { animation-name: page } }", ":host::part(a) { animation-name: component }", "page")]
+    [InlineData("::part(a) { animation-name: red } x-h::part(a) { animation-name: page } ::part(b) { animation-name: red }", "", "page")]
+    [InlineData("x-h::part(a) { animation-name: page }", "", "page", "animation-name: attribute")]
+    [InlineData("", ":host::part(a) { animation-name: component }", "attribute", "animation-name: attribute")]
     public void The_Page_Wins_And_The_Component_With_Important(string pageCss, string componentCss, string expected, string? style = null)
     {
         if (style is not null)
@@ -239,7 +239,7 @@ public sealed class CssStyleEnginePartTests
         engine.AddStyleSheet(Parse(pageCss), _document);
         engine.AddStyleSheet(Parse(componentCss), _tree);
 
-        Assert.Equal(expected, engine.GetComputedStyle(this["b"]).GetPropertyValue("color"));
+        Assert.Equal(expected, engine.GetComputedStyle(this["b"]).GetPropertyValue("animation-name"));
     }
 
     /// <summary>Of the trees around a part the outermost wins.</summary>
@@ -247,11 +247,11 @@ public sealed class CssStyleEnginePartTests
     public void The_Page_Wins_Over_The_Component_In_Between()
     {
         var engine = new CssStyleEngine();
-        engine.AddStyleSheet(Parse("x-h::part(q) { color: page } x-h::part(q) { margin-top: 1px !important }"), _document);
-        engine.AddStyleSheet(Parse("#n::part(q) { color: between; margin-top: 2px !important }"), _tree);
-        engine.AddStyleSheet(Parse("#q { color: own; margin-top: 3px }"), _inner);
+        engine.AddStyleSheet(Parse("x-h::part(q) { animation-name: page } x-h::part(q) { margin-top: 1px !important }"), _document);
+        engine.AddStyleSheet(Parse("#n::part(q) { animation-name: between; margin-top: 2px !important }"), _tree);
+        engine.AddStyleSheet(Parse("#q { animation-name: own; margin-top: 3px }"), _inner);
 
-        Assert.Equal("page", engine.GetCascadedStyle(this["q"])["color"]);
+        Assert.Equal("page", engine.GetCascadedStyle(this["q"])["animation-name"]);
         Assert.Equal("2px", engine.GetCascadedStyle(this["q"])["margin-top"]);
     }
 
@@ -310,15 +310,15 @@ public sealed class CssStyleEnginePartTests
     }
 
     [Theory]
-    [InlineData("@scope (body) { x-h::part(a) { color: near } } @scope (html) { x-h::part(a) { color: far } }", "near")]
-    [InlineData("@scope (html) { x-h::part(a) { color: scoped } } x-h::part(a) { color: unscoped }", "scoped")]
-    [InlineData("@scope (.c) { @scope (x-h) { :scope::part(a) { color: both } } }", "both")]
+    [InlineData("@scope (body) { x-h::part(a) { animation-name: near } } @scope (html) { x-h::part(a) { animation-name: far } }", "near")]
+    [InlineData("@scope (html) { x-h::part(a) { animation-name: scoped } } x-h::part(a) { animation-name: unscoped }", "scoped")]
+    [InlineData("@scope (.c) { @scope (x-h) { :scope::part(a) { animation-name: both } } }", "both")]
     public void The_Nearest_Scope_Wins(string css, string expected)
     {
         var engine = new CssStyleEngine();
         engine.AddStyleSheet(Parse(css), _document);
 
-        Assert.Equal(expected, engine.GetCascadedStyle(this["b"])["color"]);
+        Assert.Equal(expected, engine.GetCascadedStyle(this["b"])["animation-name"]);
     }
 
     /// <summary>

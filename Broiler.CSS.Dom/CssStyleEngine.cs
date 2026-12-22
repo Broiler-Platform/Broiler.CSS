@@ -1215,6 +1215,10 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
         return null;
     }
 
+    // What a longhand comes to follows from the text that is left when its functions are substituted. Many elements come
+    // to the same one, and to check it for each was a seventh of what it took to style a page with a sheet like Tailwind's.
+    private static readonly BoundedCache<(string Property, string Value, bool QuirksMode), string?> SubstitutedCache = new(limit: 8192);
+
     /// <summary>
     /// The <paramref name="value"/> of <paramref name="property"/>, which is no shorthand that is taken
     /// apart, with its functions substituted and calculated. Null if it is invalid then: with a
@@ -1230,6 +1234,22 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
         value = ResolveKnownCustomProperties(value,
             name => customProperties.GetValueOrDefault(name, CustomPropertyInvalidMarker)).Trim();
 
+        var key = (property, value, CssDocumentMode.QuirksMode);
+        if (!SubstitutedCache.TryGetValue(key, out var result))
+        {
+            result = CheckSubstituted(property, value);
+            SubstitutedCache.Add(key, result);
+        }
+
+        return result;
+    }
+
+    /// <summary>
+    /// The <paramref name="value"/> that a longhand has once its functions are substituted, calculated, or null if it is
+    /// invalid then.
+    /// </summary>
+    private static string? CheckSubstituted(string property, string value)
+    {
         // A flow-relative longhand is read as the physical one that it stands for by now. In quirks mode that can
         // go without a unit, on either side.
         var isUnitless = CssDocumentMode.QuirksMode &&
@@ -1262,7 +1282,7 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
 
         // It is checked as it is written: what a calculation comes out as is brought into range.
         var parts = SeparateParts(value);
-        var result = IsAcceptableDeclarationValue(shorthand.Property, parts) && FitsShorthand(shorthand.Property, parts)
+        var result = IsAcceptableDeclarationValue(shorthand.Property, parts)
             ? Calculate(shorthand.Property, parts)
             : null;
         shorthand.Last = new CheckedValue(value, quirksMode, result);
