@@ -602,6 +602,11 @@ public sealed class CssStyleEngineContainerQueryTests
     [InlineData("other, main", true)]
     [InlineData("other, another", false)]
     [InlineData("main, (min-width: 500px)", true)]
+    [InlineData("MAIN, (min-width: 500px)", false)]
+    // An escape that takes in white space does not end the name.
+    [InlineData(@"\6d ain, (min-width: 500px)", true)]
+    [InlineData(@"\6d ain, (min-width: 50px)", true)]
+    [InlineData(@"(min-width: 500px), mai\6e  (min-width: 50px)", true)]
     public void List_Applies_If_One_Of_Its_Conditions_Is_True(string prelude, bool applies) =>
         Assert.Equal(applies, Applies(prelude, NamedContainer));
 
@@ -621,6 +626,17 @@ public sealed class CssStyleEngineContainerQueryTests
     // Not every comma separates two conditions.
     [InlineData("(foo: \"),\")")]
     [InlineData("foo\\,bar")]
+    // A name with a space or parentheses in it, which are not the condition's.
+    [InlineData(@"foo\ bar (min-width: 50px)")]
+    [InlineData(@"foo\ ")]
+    [InlineData(@"\(foo\)")]
+    [InlineData(@"\28min-width\3a 50px\29")]
+    // A function: the escape takes in the space, so that the parenthesis is right behind the name.
+    [InlineData(@"mai\6e (min-width: 50px)")]
+    [InlineData(@"main\ (min-width: 50px)")]
+    [InlineData(@"inheri\74 (min-width: 50px)")]
+    [InlineData(@"\35oo(bar)")]
+    [InlineData(@"foo\((bar)")]
     public void Unknown_Condition_Leaves_A_List_To_The_Others(string condition)
     {
         Assert.False(Applies(condition, NamedContainer));
@@ -654,6 +670,18 @@ public sealed class CssStyleEngineContainerQueryTests
     [InlineData("5main")]
     [InlineData("\"main\"")]
     [InlineData("main: (min-width: 50px)")]
+    // With an escape it is the same word.
+    [InlineData(@"n\6fne")]
+    [InlineData(@"d\65 fault (min-width: 50px)")]
+    [InlineData(@"n\6ft")]
+    [InlineData(@"\6fr (min-width: 50px)")]
+    [InlineData(@"main \61nd (min-width: 50px)")]
+    // No operator: a function, as the escape takes in the space, and the word `and `. A backslash in front
+    // of a line break is no escape.
+    [InlineData(@"(min-width: 50px) an\64 (min-width: 50px)")]
+    [InlineData(@"(min-width: 50px) and\  (min-width: 50px)")]
+    [InlineData("not\\\n(min-width: 500px)")]
+    [InlineData("main\\\n(min-width: 50px)")]
     public void Condition_Outside_The_Grammar_Drops_The_Whole_List(string condition)
     {
         Assert.False(Applies(condition, NamedContainer));
@@ -682,6 +710,8 @@ public sealed class CssStyleEngineContainerQueryTests
     [InlineData("main", "container-name: side main;", true)]
     [InlineData("main", "container-type: size; container-name: main;", true)]
     [InlineData("main", "container-name: mainly;", false)]
+    [InlineData("MAIN", "container-name: main;", false)]
+    [InlineData(@"\6d ain", @"container-name: side m\61in;", true)]
     [InlineData("main", "container-type: inline-size; width: 100px;", false)]
     // Neither is the name of a container: `none` says that it has none, and `inherit` whose it has.
     [InlineData("none", "container-name: none;", false)]
@@ -722,6 +752,11 @@ public sealed class CssStyleEngineContainerQueryTests
     [InlineData("container: none", false, false, false)]
     [InlineData("Container: main / Inline-Size", true, true, true)]
     [InlineData("container: inline-size", false, false, false)] // which is a name here
+    [InlineData("container: MAIN / inline-size", false, false, true)]
+    [InlineData(@"container: side \6d ain / inline-size", true, true, true)]
+    [InlineData(@"container: mai\6e / inline-size", true, true, true)]
+    [InlineData(@"container: main\ / inline-size", false, false, true)] // the name `main `
+    [InlineData(@"container: n\6fne / inline-size", false, false, true)]
     // It sets both longhands, so that a type or a name from before is reset.
     [InlineData("container-type: inline-size; container: main", true, false, false)]
     [InlineData("container-name: main; container: none / inline-size", false, false, true)]
@@ -736,6 +771,8 @@ public sealed class CssStyleEngineContainerQueryTests
     [InlineData("container: main / foo", false, false, false)]
     [InlineData("container: / inline-size", false, false, false)]
     [InlineData("container: main / inline-size; container: other / foo", true, true, true)]
+    [InlineData(@"container: main / inline-size; container: \6fr / size", true, true, true)]
+    [InlineData(@"container: main / inline-size; container: other n\6fne", true, true, true)]
     [InlineData("container-name: main; container-type: inline-size; container: / size", true, true, true)]
     public void Shorthand_Declares_A_Name_And_A_Type(string container, bool byName, bool byNameAndSize, bool bySize)
     {
@@ -816,6 +853,150 @@ public sealed class CssStyleEngineContainerQueryTests
         Assert.Equal((name, type), (cascaded.GetValueOrDefault("container-name", ""), cascaded.GetValueOrDefault("container-type", "")));
     }
 
+    // ──────── names are identifiers ────────
+    // CSS compares them with regard to case, and by the characters that an escape stands for. The outcomes
+    // are Chromium's.
+
+    [Theory]
+    [InlineData("main (min-width: 50px)", "main", true)]
+    [InlineData("main (min-width: 500px)", "main", false)]
+    [InlineData("MAIN (min-width: 50px)", "MAIN", true)]
+    [InlineData("MAIN (min-width: 50px)", "main", false)]
+    [InlineData("main (min-width: 50px)", "MAIN", false)]
+    [InlineData("main (min-width: 50px)", "Main side MAIN", false)]
+    [InlineData("main style(--flag: on)", "MAIN", false)]
+    [InlineData("É (min-width: 50px)", "é", false)]
+    public void Container_Name_Is_Compared_With_Regard_To_Case(string prelude, string names, bool applies) =>
+        Assert.Equal(applies, Applies(prelude, ContainerNamed(names)));
+
+    [Theory]
+    [InlineData(@"\6d ain (min-width: 50px)", "main", true)]
+    [InlineData("main (min-width: 50px)", @"m\61in", true)]
+    [InlineData(@"\6d ain (min-width: 50px)", @"m\000061in", true)]
+    [InlineData(@"\main style(--flag: on)", "main", true)]
+    [InlineData(@"\6d ain (min-width: 500px)", "main", false)]
+    [InlineData(@"\6d ain not (min-width: 500px)", "main", true)]
+    [InlineData(@"\4d ain (min-width: 50px)", "main", false)] // Main
+    [InlineData("MAIN (min-width: 50px)", @"m\61in", false)]
+    // The escape takes in one space, and another one ends the name. Without that it is a function.
+    [InlineData(@"mai\6e  (min-width: 50px)", "main", true)]
+    [InlineData(@"mai\6e (min-width: 50px)", "main", false)]
+    [InlineData(@"mai\6e(min-width: 50px)", "main", false)]
+    // White space, a parenthesis or a comma in a name.
+    [InlineData(@"my\ card (min-width: 50px)", @"my\20 card", true)]
+    [InlineData(@"my\ card (min-width: 50px)", "my card", false)]
+    [InlineData(@"\(card\) (min-width: 50px)", @"\28 card\29", true)]
+    [InlineData(@"my\,card (min-width: 50px)", @"my\2c card", true)]
+    // An escaped space at the end, also of a prelude or a value, where the parser trims it.
+    [InlineData(@"main\  (min-width: 50px)", @"main\ ", true)]
+    [InlineData(@"main\ ", @"side main\20", true)]
+    [InlineData(@"main\ ", "main", false)]
+    [InlineData(@"main\\", @"main\5c", true)]
+    // Among several names.
+    [InlineData("main (min-width: 50px)", @"side \6d ain", true)]
+    [InlineData("side (min-width: 50px)", @"\6d ain side", true)]
+    [InlineData("ain (min-width: 50px)", @"side \6d ain", false)]
+    [InlineData("mainside (min-width: 50px)", @"mai\6e side", true)]
+    [InlineData("side (min-width: 50px)", @"mai\6e side", false)]
+    // With an escape the prelude has a name, but what is declared without one is none.
+    [InlineData(@"\35 main (min-width: 50px)", "5main", false)]
+    [InlineData(@"\35 main (min-width: 50px)", @"\35 main", true)]
+    [InlineData(@"\""main\"" (min-width: 50px)", "\"main\"", false)]
+    [InlineData(@"main\, (min-width: 50px)", "main, side", false)]
+    public void Container_Name_Is_Compared_Without_Its_Escapes(string prelude, string names, bool applies) =>
+        Assert.Equal(applies, Applies(prelude, ContainerNamed(names)));
+
+    [Theory]
+    [InlineData("none")]
+    [InlineData("None")]
+    [InlineData(@"n\6fne")]
+    [InlineData("and")]
+    [InlineData(@"\61nd")]
+    [InlineData("or")]
+    [InlineData(@"\6fr")]
+    [InlineData("default")]
+    [InlineData(@"d\65 fault")]
+    [InlineData("initial")]
+    [InlineData("inherit")]
+    [InlineData(@"\69nherit")]
+    [InlineData("unset")]
+    [InlineData("revert")]
+    [InlineData("revert-layer")]
+    [InlineData("revert-rule")]
+    [InlineData("Revert-Rule")]
+    [InlineData("5main")]
+    [InlineData("-5main")]
+    [InlineData("-")]
+    [InlineData("#main")]
+    [InlineData("main:")]
+    [InlineData("main.card")]
+    [InlineData("\"main\"")]
+    public void Word_That_Is_No_Container_Name_Finds_Nothing(string word)
+    {
+        Assert.False(Applies(word, ContainerNamed(word)));
+        Assert.False(Applies($"{word} (min-width: 50px)", ContainerNamed(word)));
+        Assert.False(Applies($"{word} not (min-width: 500px)", ContainerNamed(word)));
+        Assert.False(Applies($"{word} (min-width: 50px), (min-width: 50px)", ContainerNamed(word)));
+    }
+
+    [Theory]
+    [InlineData("auto")]
+    [InlineData("normal")]
+    [InlineData("style")]
+    [InlineData("-main")]
+    [InlineData("--main")]
+    [InlineData("--")]
+    [InlineData("_main")]
+    [InlineData("größe")]
+    [InlineData(@"\35main")]
+    [InlineData(@"md\:card")]
+    // Escaped white space is part of the word, so these are no keywords.
+    [InlineData(@"\ none")]
+    [InlineData(@"\ revert-rule")]
+    [InlineData(@"\ and")]
+    [InlineData(@"\ or")]
+    [InlineData(@"\ not")]
+    public void Any_Other_Identifier_Is_A_Container_Name(string name)
+    {
+        Assert.True(Applies(name, ContainerNamed(name)));
+        Assert.True(Applies($"{name} (min-width: 50px)", ContainerNamed(name)));
+        Assert.True(Applies($"{name} not (min-width: 500px)", ContainerNamed(name)));
+        Assert.False(Applies($"{name} not (min-width: 500px)", NamedContainer));
+    }
+
+    // The outer container is `main`, 800px wide, and the inner one `MAIN`, 100px wide.
+    [Theory]
+    [InlineData("main (min-width: 500px)", true)]
+    [InlineData(@"\6d ain (min-width: 500px)", true)]
+    [InlineData("MAIN (min-width: 500px)", false)]
+    [InlineData("MAIN (min-width: 50px)", true)]
+    [InlineData("Main (min-width: 50px)", false)]
+    public void Container_Whose_Name_Differs_In_Case_Is_Passed_By(string prelude, bool applies) =>
+        Assert.Equal(applies, AppliesInNestedContainers(
+            prelude,
+            "container-type: inline-size; container-name: main; width: 800px;",
+            "container-type: inline-size; container-name: MAIN; width: 100px;"));
+
+    // An operator and the name of a function are identifiers as well.
+    [Theory]
+    [InlineData(@"n\6ft (min-width: 500px)", true)]
+    [InlineData(@"n\6ft (min-width: 50px)", false)]
+    [InlineData(@"\4eOT (min-width: 500px)", true)]
+    [InlineData(@"no\74  (min-width: 500px)", true)]
+    [InlineData(@"main n\6ft (min-width: 500px)", true)]
+    [InlineData(@"(min-width: 500px) \6fr (min-width: 50px)", true)]
+    [InlineData(@"(min-width: 500px) \61nd (min-width: 50px)", false)]
+    [InlineData(@"(min-width: 50px) \61nd (max-width: 150px) a\6e\64  (width)", true)]
+    [InlineData(@"((min-width: 500px) \6fr (min-width: 50px))", true)]
+    [InlineData(@"st\79le(--flag: on)", true)]
+    [InlineData(@"st\79le(--flag: off)", false)]
+    [InlineData(@"(st\79le(--flag: on))", true)]
+    // The name `not `, and a function named like the operator.
+    [InlineData(@"not\  (min-width: 500px)", false)]
+    [InlineData(@"no\74 (min-width: 500px)", false)]
+    public void Operator_Or_Function_Is_Read_Without_Its_Escapes(string prelude, bool applies) =>
+        Assert.Equal(applies, Applies(prelude, NamedContainer));
+
     // Nesting past the engine's limit is a condition it gives up on.
     [Theory]
     [InlineData(20, true)]
@@ -857,6 +1038,7 @@ public sealed class CssStyleEngineContainerQueryTests
     [InlineData("container-type: size; container-name: card;", "not (min-height: 500px)", true)]
     [InlineData("container-type: size; container-name: card;", "card (min-height: 200px)", true)]
     [InlineData("container-type: size; container-name: card;", "card not (min-height: 500px)", true)]
+    [InlineData("container-type: size; container-name: card;", @"c\61rd (min-height: 200px)", true)]
     [InlineData("container-type: size; container-name: other;", "card (min-height: 200px)", false)]
     [InlineData("container-type: size; container-name: other;", "card not (min-height: 500px)", false)]
     [InlineData("container-type: inline-size; container-name: card;", "(min-height: 200px)", false)]
@@ -1126,6 +1308,8 @@ public sealed class CssStyleEngineContainerQueryTests
     private const string FlaggedContainer = "container-type: inline-size; width: 100px; --flag: on;";
 
     private const string NamedContainer = FlaggedContainer + "container-name: main;";
+
+    private static string ContainerNamed(string names) => $"{FlaggedContainer}container-name: {names};";
 
     private static void AssertAnswer(
         string query, bool? answer, string container = FlaggedContainer, CssEnvironment? viewport = null)
