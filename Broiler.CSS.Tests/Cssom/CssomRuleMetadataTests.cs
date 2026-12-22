@@ -197,6 +197,35 @@ public sealed class CssomRuleMetadataTests
         Assert.Equal(string.Empty, CssLayerNameMetadata.NormalizeLayerName(""));
     }
 
+    /// <summary>
+    /// A normalized name has the escapes that CSSOM's "serialize an identifier" gives it, so that it can be
+    /// read again and two names have the same text only if they are the same. Chromium 159 writes
+    /// <c>CSSLayerBlockRule.name</c> like this.
+    /// </summary>
+    [Theory]
+    [InlineData(@"\62 ase", "base")]
+    [InlineData(@"\000062ase.\72 eset", "base.reset")]
+    [InlineData("Base", "Base")]
+    [InlineData(@"\e9 t\E9", "été")]
+    [InlineData(@"a\.b", @"a\.b")]
+    [InlineData(@"a\2e b.c", @"a\.b.c")]
+    [InlineData(@"\$anon_1", @"\$anon_1")]
+    [InlineData(@"a\\62", @"a\\62")]
+    [InlineData(@"\000031st", @"\31 st")]
+    [InlineData(@"\31", @"\31 ")]
+    [InlineData(@"-\31.a1", @"-\31 .a1")]
+    [InlineData(@"\2d", @"\-")]
+    [InlineData(@"\2d\2d", "--")]
+    [InlineData(@"a\20", @"a\ ")]
+    [InlineData(@"a\A b\7f", @"a\a b\7f ")]
+    [InlineData(@"a\0", "a\uFFFD")]
+    [InlineData("a\\\0", "a\uFFFD")]
+    public void CssLayerNameMetadata_Writes_A_Name_One_Way(string name, string expected)
+    {
+        Assert.Equal(expected, CssLayerNameMetadata.NormalizeLayerName(name));
+        Assert.Equal(expected, CssLayerNameMetadata.NormalizeLayerName(expected));
+    }
+
     [Fact]
     public void CssLayerNameMetadata_Parses_Statement_Layer_Names()
     {

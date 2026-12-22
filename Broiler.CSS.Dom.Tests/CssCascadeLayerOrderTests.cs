@@ -159,6 +159,61 @@ public sealed class CssCascadeLayerOrderTests
     }
 
     [Fact]
+    public void Every_Spelling_Of_A_Name_Finds_The_Layer_By_Its_Canonical_Name()
+    {
+        var order = CssCascadeLayerOrder.Build(Parse(@"@layer \62 ase, a\2e b, a.b, A, \31 st; @layer base;").Rules);
+
+        Assert.Equal(["base", @"a\.b", "a.b", "a", "A", @"\31 st"], order.OrderedLayerNames);
+        Assert.Equal(6, order.LayerCount);
+
+        Assert.Equal(0, order.GetLayerIndex("base"));
+        Assert.Equal(0, order.GetLayerIndex(@"b\61 se"));
+        Assert.Equal(1, order.GetLayerIndex(@"a\.b"));
+        Assert.Equal(2, order.GetLayerIndex("a.b"));
+        Assert.Equal(3, order.GetLayerIndex("a"));
+        Assert.Equal(4, order.GetLayerIndex("A"));
+        Assert.Equal(5, order.GetLayerIndex(@"\000031st"));
+        Assert.Equal(-1, order.GetLayerIndex("Base"));
+
+        Assert.Equal("base.x", order.DeclareLayer(@"\78", parentLayer: @"b\61 se"));
+    }
+
+    [Fact]
+    public void A_Name_Does_Not_Find_An_Anonymous_Layer()
+    {
+        var order = new CssCascadeLayerOrder();
+        var anonymous = order.DeclareAnonymousLayer();
+        Assert.Equal("$anon_1", anonymous);
+        Assert.Equal(-1, order.GetLayerIndex(@"\$anon_1"));
+
+        var named = order.DeclareLayer(@"\$anon_1");
+        Assert.Equal([anonymous, named], order.OrderedLayerNames);
+        Assert.Equal(1, order.GetLayerIndex(@"\$anon_1"));
+    }
+
+    [Fact]
+    public void A_Sublayer_Is_In_The_Layer_Around_It_Whatever_That_Is_Called()
+    {
+        var order = CssCascadeLayerOrder.Build(Parse("""
+            @layer { @layer x; @layer { } }
+            @layer \$anon_1 { @layer x; }
+            @layer a.b;
+            @layer a\.b { @layer x; }
+            @layer a\20 { @layer x; }
+            """).Rules);
+
+        Assert.Equal(
+            [
+                "$anon_1.x", "$anon_1.$anon_2", "$anon_1",
+                @"\$anon_1.x", @"\$anon_1",
+                "a.b", "a",
+                @"a\.b.x", @"a\.b",
+                @"a\ .x", @"a\ ",
+            ],
+            order.OrderedLayerNames);
+    }
+
+    [Fact]
     public void Import_Layers_Are_Recognized_During_Scan()
     {
         var sheet = Parse("""
