@@ -19,6 +19,7 @@ public enum CssSelectorGapKind
     /// (<c>:bogus</c>, <c>:matches()</c>, <c>:blank</c>, <c>:-moz-focusring</c>, <c>:-ms-input-placeholder</c>), or one
     /// its argument makes invalid (<c>:host(::before)</c>): it matches nothing. A browser drops the whole
     /// rule; the cascade here drops only the selector it is in, so the rest of a selector list still applies.
+    /// What is nested in the rule applies with that rest, and is dropped if no selector of the list is valid.
     /// </summary>
     Invalid,
 
@@ -47,9 +48,9 @@ public enum CssSelectorGapKind
     NotModeled,
 
     /// <summary>
-    /// A pseudo-element the cascade does not style (<c>::placeholder</c>, <c>::-webkit-scrollbar</c>,
-    /// <c>::part()</c>, or a supported one followed by more, such as <c>::before:hover</c> or
-    /// <c>::before::marker</c>): its rule reaches nothing. One in the list of an <c>:is()</c> or
+    /// A pseudo-element the cascade does not style (<c>::placeholder</c>, <c>::-webkit-scrollbar</c>, or a
+    /// supported one followed by more, such as <c>::before:hover</c> or <c>::before::marker</c>): its rule
+    /// reaches nothing. One in the list of an <c>:is()</c> or
     /// <c>:where()</c> only takes its own selector out of the list, as in a browser:
     /// <c>:is(.btn, .btn::before)</c> matches <c>.btn</c>.
     /// </summary>
@@ -80,7 +81,7 @@ public sealed partial class CssSelectorMatcher
     /// <c>:-webkit-any()</c> and the <c>of S</c> of the <c>:nth-*()</c> pseudo-classes are looked into.
     /// A pseudo-element is judged as the cascade judges it: by all of the selector from the first one on
     /// that is not in an argument or an attribute's value, which must be one
-    /// <see cref="CssStyleEngine.NormalizePseudoElement"/> knows. <c>::slotted()</c> is no pseudo-element, and
+    /// <see cref="CssStyleEngine.NormalizePseudoElement"/> knows. <c>::slotted()</c> and <c>::part()</c> are none, and
     /// looked into like the pseudo-classes above. The legacy single-colon
     /// <c>:before</c>, <c>:after</c>, <c>:first-line</c> and <c>:first-letter</c> are pseudo-elements
     /// the cascade styles where nothing follows them. None is valid in an argument, in either spelling,
@@ -88,9 +89,10 @@ public sealed partial class CssSelectorMatcher
     /// namespace prefix, the column combinator) are not.
     /// </para>
     /// <para>
-    /// <c>:host</c> and <c>:host-context()</c> are a guess only in a sheet the engine was given without the shadow
-    /// tree it belongs to (<see cref="CssStyleEngine.AddStyleSheet(CssStyleSheet, DomShadowRoot)"/>). The text
-    /// does not tell, so they are reported.
+    /// <c>:host</c> and <c>:host-context()</c> are a guess only for the elements of a shadow tree, in a sheet
+    /// the engine was given without the tree it belongs to
+    /// (<see cref="CssStyleEngine.AddStyleSheet(CssStyleSheet, DomNode)"/>). In the sheet of a page they match
+    /// nothing, as in a browser. The text does not tell, so they are reported.
     /// </para>
     /// </remarks>
     public static IReadOnlyList<CssSelectorGap> DescribeGaps(string? selectorList)
@@ -138,6 +140,8 @@ public sealed partial class CssSelectorMatcher
             if (TryReadSlotted(text, 0, out var slotted, out var end) &&
                 CssStyleEngine.TryReadBehindSlotted(text[end..], out _))
                 DescribeGaps(slotted, gaps, depth + 1);
+            else if (TryReadPart(text, 0, out _, out end) && CssStyleEngine.TryReadBehindPart(text[end..], out var state, out _))
+                DescribeGaps(state, gaps, depth + 1);
             else if (CssStyleEngine.NormalizePseudoElement(text) is null)
                 gaps.Add(new CssSelectorGap(text, CssSelectorGapKind.UnstyledPseudoElement));
         }
@@ -149,7 +153,10 @@ public sealed partial class CssSelectorMatcher
         }
     }
 
-    /// <summary>The selectors in the argument of a functional pseudo-class that takes any.</summary>
+    /// <summary>
+    /// The selectors in the argument of a functional pseudo-class that takes any, and what is in the place of one
+    /// that is missing beside a comma.
+    /// </summary>
     private static IEnumerable<string> SelectorArguments(string name, string? argument)
     {
         if (string.IsNullOrWhiteSpace(argument))
@@ -158,11 +165,11 @@ public sealed partial class CssSelectorMatcher
         switch (name)
         {
             case "is" or "where" or "not" or "has" or "-webkit-any" or "host" or "host-context":
-                return SplitList(argument);
+                return SplitList(argument, keepsBlank: true);
             case "nth-child" or "nth-last-child":
             {
                 var of = argument.IndexOf(" of ", StringComparison.OrdinalIgnoreCase);
-                return of >= 0 ? SplitList(argument[(of + 4)..]) : [];
+                return of >= 0 ? SplitList(argument[(of + 4)..], keepsBlank: true) : [];
             }
             default:
                 return [];
@@ -184,7 +191,7 @@ public sealed partial class CssSelectorMatcher
             or "nth-child" or "nth-last-child" or "nth-of-type" or "nth-last-of-type"
             or "empty" or "root" or "scope" or "not" or "is" or "where" or "-webkit-any" or "has"
             or "lang" or "dir" or "open" or "enabled" or "disabled" or "checked" or "valid" or "invalid"
-            or "required" or "optional" or "link" or "any-link" or "placeholder-shown"
+            or "required" or "optional" or "link" or "any-link" or "-webkit-any-link" or "placeholder-shown"
             or "indeterminate" or "default" or "read-only" or "read-write" or "in-range" or "out-of-range"
             or "paused" or "muted" => null,
         // The legacy single-colon pseudo-elements: the cascade styles them as pseudo-elements.

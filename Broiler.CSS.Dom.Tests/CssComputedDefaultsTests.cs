@@ -42,6 +42,7 @@ public sealed class CssComputedDefaultsTests
     [InlineData("td", "table-cell")]
     [InlineData("BUTTON", "inline-block")]   // case-insensitive
     [InlineData("script", "none")]
+    [InlineData("slot", "contents")]
     // HTML Rendering, Flow content: listing, plaintext, pre, xmp { display: block }. The HTML
     // Standard tokenizes xmp as RAWTEXT and plaintext as PLAINTEXT, so their content is one text node.
     [InlineData("pre", "block")]

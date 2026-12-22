@@ -53,6 +53,8 @@ public sealed class CssStyleEngineInvalidationTests
     [InlineData("", "div", "style=width: attr(data-w type(<length>), 1px)", "data-w=5px")]
     // An attr() no text spells out: the custom property gives its name.
     [InlineData("div { --f: attr; width: var(--f)(data-w type(<length>), 1px); }", "div", "", "data-w=5px")]
+    // The direction, which says where a line starts.
+    [InlineData("div { margin-inline-start: 1px; }", "div", "", "dir=rtl")]
     // What a form control is sized by.
     [InlineData("", "input", "type=text", "type=checkbox")]
     [InlineData("", "input", "type=submit", "value=a\nb")]
@@ -73,6 +75,12 @@ public sealed class CssStyleEngineInvalidationTests
     // An element, which can change what a selector matches anywhere.
     [InlineData("div:has(i) { color: red; }", "div", "", "+i")]
     [InlineData("html:has(i) body { color: red; }", "div", "", "+i")]
+    // The root of an @scope and its limit, which no rule in it names.
+    [InlineData("@scope (.a) { color: red; }", "div", "", "class=a")]
+    [InlineData("@scope (.a) { :scope { color: red; } }", "div", "class=a", "class=b")]
+    [InlineData("@scope (body) to ([data-a]) { div { color: red; } }", "div", "", "data-a=")]
+    [InlineData("@scope (body) to (> .a) { div { color: red; } }", "div", "class=a", "class=")]
+    [InlineData("div { @scope (&:empty) { color: red; } }", "div", "", "text:a")]
     public void A_Change_A_Style_Depends_On_Is_Followed(string css, string name, string before, string change)
     {
         var element = NewElement(name);

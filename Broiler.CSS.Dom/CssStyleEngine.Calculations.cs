@@ -116,7 +116,7 @@ public sealed partial class CssStyleEngine
                 }
 
                 // Whatever is in a math function is part of its calculation, and none of its own.
-                var end = FindMatchingClosingParen(value, index);
+                var end = CssSyntax.FindMatching(value, index, '(', ')');
                 if (end < 0)
                     break;
 

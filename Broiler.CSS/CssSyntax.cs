@@ -119,12 +119,19 @@ public static class CssSyntax
         return start == 0 && end == text.Length ? text : text[start..end];
     }
 
+    /// <summary>
+    /// Splits <paramref name="text"/> at every <paramref name="separator"/> outside brackets, strings, escapes
+    /// and comments. The parts keep their white space and comments, and there is always at least one.
+    /// </summary>
+    /// <remarks>
+    /// CSS Syntax 3, "consume a simple block": only its own closer ends the innermost open bracket. Any other is
+    /// part of the text, so <c>1px); color: red</c> is two parts at <c>;</c>. Counted, that <c>)</c> kept every
+    /// separator after it from being found. What is wrong with a part is for the caller to say.
+    /// </remarks>
     public static IEnumerable<string> SplitTopLevel(string text, char separator)
     {
         var start = 0;
-        var braces = 0;
-        var brackets = 0;
-        var parentheses = 0;
+        Stack<char>? closers = null;
         char quote = '\0';
 
         for (var index = 0; index < text.Length; index++)
@@ -158,15 +165,13 @@ public static class CssSyntax
 
             switch (character)
             {
-                case '{': braces++; break;
-                case '}': braces--; break;
-                case '[': brackets++; break;
-                case ']': brackets--; break;
-                case '(': parentheses++; index = SkipUrlWithCommentMark(text, index); break;
-                case ')': parentheses--; break;
+                case '{': (closers ??= new()).Push('}'); break;
+                case '[': (closers ??= new()).Push(']'); break;
+                case '(': (closers ??= new()).Push(')'); index = SkipUrlAddress(text, index); break;
+                case '}' or ']' or ')' when closers is { Count: > 0 } && closers.Peek() == character: closers.Pop(); break;
             }
 
-            if (character == separator && braces == 0 && brackets == 0 && parentheses == 0)
+            if (character == separator && closers is not { Count: > 0 })
             {
                 yield return text[start..index];
                 start = index + 1;
@@ -174,6 +179,57 @@ public static class CssSyntax
         }
 
         yield return text[start..];
+    }
+
+    /// <summary>
+    /// Whether <paramref name="text"/> has a <c>)</c>, <c>]</c> or <c>}</c> in it that closes nothing, at the top
+    /// level or in another bracket: <c>1px)</c>, <c>calc(1px])</c>. One in a string, an escape, a comment or the
+    /// address of a url is no bracket.
+    /// </summary>
+    /// <remarks>
+    /// No declaration is valid with one, not even that of a custom property, whose value may be nearly anything
+    /// else (CSS Syntax 3 §8.2, <c>&lt;declaration-value&gt;</c>). The brace of a rule is one too where a function in
+    /// front of it is left open, as in <c>a { width: calc(1px }</c>, and takes it in.
+    /// </remarks>
+    internal static bool HasStrayCloser(string text)
+    {
+        if (!text.AsSpan().ContainsAny(')', ']', '}'))
+            return false;
+
+        var closers = new Stack<char>();
+        char quote = '\0';
+        for (var index = 0; index < text.Length; index++)
+        {
+            var character = text[index];
+            if (quote != '\0')
+            {
+                if (character == '\\')
+                    index++;
+                else if (character == quote)
+                    quote = '\0';
+                continue;
+            }
+
+            switch (character)
+            {
+                case '"' or '\'': quote = character; break;
+                case '\\' when IsValidEscape(text, index): index++; break;
+                case '/' when index + 1 < text.Length && text[index + 1] == '*':
+                    var commentEnd = text.IndexOf("*/", index + 2, StringComparison.Ordinal);
+                    if (commentEnd < 0)
+                        return false;
+                    index = commentEnd + 1;
+                    break;
+                case '{': closers.Push('}'); break;
+                case '[': closers.Push(']'); break;
+                case '(': closers.Push(')'); index = SkipUrlAddress(text, index); break;
+                case '}' or ']' or ')':
+                    if (!closers.TryPop(out var closer) || closer != character)
+                        return true;
+                    break;
+            }
+        }
+        return false;
     }
 
     /// <summary>
@@ -223,7 +279,7 @@ public static class CssSyntax
                 continue;
             }
             if (character == '(')
-                index = SkipUrlWithCommentMark(text, index);
+                index = SkipUrlAddress(text, index);
 
             if (character == open)
                 depth++;
@@ -234,45 +290,45 @@ public static class CssSyntax
     }
 
     /// <summary>
-    /// Lets a scanner that looks for comments step over the address of an unquoted <c>url(…)</c>: given a
-    /// <c>(</c>, answers the index of the last character of that address if there is a <c>/*</c> in it, and
-    /// <paramref name="open"/> itself in any other case.
+    /// Lets a scanner step over the address of an unquoted <c>url(…)</c>: given a <c>(</c>, answers the index of
+    /// the last character of that address, and <paramref name="open"/> itself if there is none.
     /// </summary>
     /// <remarks>
     /// <para>
-    /// CSS Syntax §4.3.6: such a url is one token, so <c>url(http://x.test/a/*b.png)</c> has no comment in it.
-    /// <c>url("…")</c> is a function with a string in it, and may have comments around the string.
+    /// CSS Syntax §4.3.6: such a url is one token, so <c>url(http://x.test/a/*b.png)</c> has no comment in it, and
+    /// <c>url(a]b.png)</c> and <c>url(a[b.png)</c> have no bracket. <c>url("…")</c> is a function with a string in
+    /// it, and may have comments around the string.
     /// </para>
     /// <para>
     /// An address with a space, a quote or a parenthesis in it is an error, and left to the scanner. A browser
     /// drops the declaration, but a page may have <c>url(data:image/svg+xml,&lt;svg fill='red'&gt;…)</c>, and
-    /// the scanners find the end of that by its quotes and parentheses. An address without a <c>/*</c> is left
-    /// to them as well. The name counts as it is written: <c>u\72l(…)</c> is not recognised.
+    /// the scanners find the end of that by its quotes and parentheses. The name counts as it is written:
+    /// <c>u\72l(…)</c> is not recognised.
     /// </para>
     /// </remarks>
-    internal static int SkipUrlWithCommentMark(string text, int open)
+    internal static int SkipUrlAddress(string text, int open)
     {
         // A url left open ends where the text does.
-        var isUrl = TryReadUrl(text, open, out var start, out var end, out var close)
+        var isUrl = TryReadUrl(text, open, out var end, out var close)
             && (close == text.Length || text[close] == ')');
-        return isUrl && text.IndexOf("/*", start, end - start, StringComparison.Ordinal) >= 0 ? end - 1 : open;
+        return isUrl ? end - 1 : open;
     }
 
     /// <summary>
     /// Whether the <c>(</c> at <paramref name="open"/> is that of an unquoted <c>url(…)</c>. If so, its address
-    /// goes from <paramref name="start"/> to <paramref name="end"/>, and the white space behind it to
-    /// <paramref name="close"/>. The url is invalid if anything but a <c>)</c> is there.
+    /// ends at <paramref name="end"/>, and the white space behind it at <paramref name="close"/>. The url is
+    /// invalid if anything but a <c>)</c> is there.
     /// </summary>
-    private static bool TryReadUrl(string text, int open, out int start, out int end, out int close)
+    private static bool TryReadUrl(string text, int open, out int end, out int close)
     {
-        start = end = close = open;
+        end = close = open;
         if (open < 3 || string.Compare(text, open - 3, "url", 0, 3, StringComparison.OrdinalIgnoreCase) != 0)
             return false;
         // The end of a longer name: `-url(`, or `\:url(`, where a backslash makes the colon part of it.
         if (open > 3 && (IsNameCharacter(text[open - 4]) || IsValidEscape(text, open - 5)))
             return false;
 
-        start = open + 1;
+        var start = open + 1;
         while (start < text.Length && IsWhitespace(text[start]))
             start++;
         if (start < text.Length && text[start] is '"' or '\'')
@@ -343,7 +399,7 @@ public static class CssSyntax
             }
             if (character == '(')
             {
-                index = SkipUrlWithCommentMark(text, index);
+                index = SkipUrlAddress(text, index);
                 continue;
             }
             if (character == '/' && index + 1 < text.Length && text[index + 1] == '*')
@@ -414,7 +470,7 @@ public static class CssSyntax
                 }
                 index = end + 1;
             }
-            else if (character == '(' && TryReadUrl(text, index, out _, out _, out var close))
+            else if (character == '(' && TryReadUrl(text, index, out _, out var close))
             {
                 if (close == text.Length)
                     closers.Push(')');

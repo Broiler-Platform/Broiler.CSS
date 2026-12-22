@@ -480,6 +480,27 @@ public sealed class CssStyleEngineTests
         Assert.Same(untouchedCascade, engine.GetCascadedStyle(rows[2].Cell));
     }
 
+    // Only a link gets the style of one, in the older spelling as in the standard one. The older was guessed
+    // to match, so `:-webkit-any-link { color: green }` coloured every element of the page.
+    [Theory]
+    [InlineData(":-webkit-any-link", "a")]
+    [InlineData(":not(:-webkit-any-link)", "form input label p")]
+    [InlineData(":any-link", "a")]
+    [InlineData(":not(:any-link)", "form input label p")]
+    public void Any_Link_Styles_Only_Links_In_Either_Spelling(string selector, string styled)
+    {
+        var (document, _, body) = NewDocument();
+        foreach (var name in new[] { "form", "input", "label", "p" })
+            body.AppendChild(document.CreateElement(name));
+        Link(body, "#");
+
+        var engine = EngineWith(selector + " { color: green; }");
+
+        Assert.Equal(styled, string.Join(' ', body.ChildElements
+            .Where(element => engine.GetCascadedStyle(element).ContainsKey("color"))
+            .Select(element => element.LocalName)));
+    }
+
     // A visited link takes only its colours from its visited style -- in which :visited matches it and
     // :link does not -- each with the alpha of its unvisited colour; everything else, and every query
     // but the renderer's cascade, is as if it were not visited.
@@ -809,6 +830,73 @@ public sealed class CssStyleEngineTests
         Assert.Equal("scroll, fixed", style.GetPropertyValue("background-attachment"));
     }
 
+    // A longhand that a CSS-wide keyword resets, and that has no initial value in CssComputedDefaults, is
+    // not there, like one that is not declared. It got the value of the shorthand before it back.
+    [Theory]
+    [InlineData("outline: 1px solid red", "outline-width")]
+    [InlineData("outline: 1px solid red", "outline-style")]
+    [InlineData("outline: 1px solid red", "outline-color")]
+    [InlineData("background: url(a.png) fixed", "background-attachment")]
+    [InlineData("background: red left / cover", "background-size")]
+    [InlineData("background: red content-box", "background-origin")]
+    [InlineData("background: red content-box", "background-clip")]
+    [InlineData("--o: 1px solid red; outline: var(--o)", "outline-width")]
+    [InlineData("outline: env(none, 1px solid red)", "outline-style")]
+    public void A_Longhand_That_A_Keyword_Resets_Does_Not_Get_The_Shorthands_Value(string shorthand, string longhand)
+    {
+        foreach (var keyword in new[] { "initial", "UNSET", "revert", "revert-layer", "var(--none, initial)" })
+        {
+            foreach (var (style, reset) in StylesWith(shorthand).Zip(StylesWith($"{shorthand}; {longhand}: {keyword}")))
+            {
+                // That is all the keyword changes.
+                Assert.True(style.Remove(longhand));
+                Assert.Equal(style, reset);
+            }
+        }
+
+        static Dictionary<string, string>[] StylesWith(string inlineStyle)
+        {
+            var (_, _, body) = NewDocument();
+            var div = body.OwnerDocument.CreateElement("div");
+            div.SetAttribute("style", inlineStyle);
+            body.AppendChild(div);
+
+            var engine = EngineWith("");
+            return
+            [
+                new(engine.GetComputedStyle(div).Properties),
+                new(engine.GetSparseComputedStyle(div)),
+                new(engine.GetCascadedStyle(div, includeInlineStyle: true)),
+            ];
+        }
+    }
+
+    // A keyword on a longhand and a shorthand with a var() compete by their weight, like any declarations.
+    // The values are Chromium's, but for "", an outline-width that is reset, which is 3px there.
+    [Theory]
+    [InlineData("#t { outline-width: initial; outline: var(--o) }", "outline-width", "1px")]
+    [InlineData("#t { font-size: initial; font: var(--f) }", "font-size", "20px")]
+    [InlineData("#t { outline: var(--o) } .c { outline-width: unset }", "outline-width", "1px")]
+    [InlineData("@layer { #t { outline-width: revert } } .c { outline: var(--o) }", "outline-width", "1px")]
+    [InlineData("#t { font: var(--f); font-size: initial }", "font-size", "16px")]
+    [InlineData("#t { outline-width: unset } .c { outline: var(--o) }", "outline-width", "")]
+    [InlineData("@layer { #t { outline: var(--o) } } .c { outline-width: initial }", "outline-width", "")]
+    [InlineData("#t { outline: var(--o) } .c { outline-width: revert !important }", "outline-width", "")]
+    // `revert-layer` goes back to the shorthand in the layer below, which may leave the longhand out.
+    [InlineData("@layer { #t { outline: var(--o) } } .c { outline: 5px solid; outline-width: revert-layer }", "outline-width", "1px")]
+    [InlineData("@layer { #t { outline: var(--s) } } .c { outline: 5px solid; outline-width: revert-layer }", "outline-width", "")]
+    public void A_Keyword_And_A_Shorthand_With_A_Var_Compete_For_A_Longhand(string css, string property, string expected)
+    {
+        var (_, _, body) = NewDocument();
+        body.SetAttribute("style", "--o: 1px solid red; --s: solid; --f: italic 20px serif");
+        var div = body.OwnerDocument.CreateElement("div");
+        div.Id = "t";
+        div.ClassName = "c";
+        body.AppendChild(div);
+
+        Assert.Equal(expected, EngineWith(css).GetComputedStyle(div).GetPropertyValue(property));
+    }
+
     [Fact]
     public void Custom_Property_Is_Inherited_And_Var_Is_Resolved()
     {
@@ -832,6 +920,34 @@ public sealed class CssStyleEngineTests
         var engine = EngineWith("div { color: var(--missing, crimson); }");
 
         Assert.Equal("crimson", engine.GetComputedStyle(div).GetPropertyValue("color"));
+    }
+
+    /// <summary>
+    /// A parenthesis in a string and an escaped one neither end a <c>var()</c> or an <c>env()</c> nor open
+    /// anything in it. <c>var(--none, ")")</c> ended in the string, and its last two characters were left over
+    /// in the value. An escaped comma belongs to the name of the property.
+    /// </summary>
+    [Theory]
+    [InlineData("content", "content: var(--none, \")\")", "\")\"")]
+    [InlineData("content", "content: \"<\" var(--none, \"a (b\") \">\"", "\"<\" \"a (b\" \">\"")]
+    [InlineData("content", "content: var(--none, \"\\\")\") 'c'", "\"\\\")\" 'c'")]
+    [InlineData("content", "content: var(--none, var(--none, ')')) \"c\"", "')' \"c\"")]
+    [InlineData("content", "--x: \"a\"; content: var(--x, \")\") \"c\"", "\"a\" \"c\"")]
+    [InlineData("content", "--x: var(--none, \")\") \"c\"; content: var(--x)", "\")\" \"c\"")]
+    [InlineData("content", "content: env(none, \")\") \"c\"", "\")\" \"c\"")]
+    [InlineData("font-family", "font-family: var(--none, a\\)b), serif", "a\\)b, serif")]
+    [InlineData("font-family", "font: 12px var(--none, \"A (B\"), serif", "\"A (B\", serif")]
+    [InlineData("width", "--a\\,b: 7px; width: var(--a\\,b, 3px)", "7px")]
+    public void Strings_And_Escapes_Are_No_Syntax_In_A_Substitution(string property, string declarations, string expected)
+    {
+        var (_, _, body) = NewDocument();
+        var div = body.OwnerDocument.CreateElement("div");
+        body.AppendChild(div);
+
+        var engine = EngineWith($"div {{ {declarations}; }}");
+
+        Assert.Equal(expected, engine.GetComputedStyle(div).GetPropertyValue(property));
+        Assert.Equal(expected, engine.GetCascadedStyle(div)[property]);
     }
 
     [Fact]
@@ -1214,6 +1330,208 @@ public sealed class CssStyleEngineTests
         Assert.Equal("green", new CssStyleEngine().GetComputedStyle(link).GetPropertyValue("color"));
     }
 
+    // A closer that closes nothing makes its declaration invalid, and no other. It hid the rest of the block.
+    [Theory]
+    [InlineData("width: 1px)")]
+    [InlineData("width: 1px]")]
+    [InlineData("width: calc(1px])")]
+    [InlineData("width: var(--w))")]
+    [InlineData("--w: 1px)")]
+    [InlineData("display: block)")]
+    [InlineData("background-image: url(/*)*/)")]
+    public void A_Declaration_With_A_Stray_Closer_Does_Not_Apply_And_Hides_Nothing(string faulty)
+    {
+        var (_, _, body) = NewDocument();
+        var link = body.OwnerDocument.CreateElement("a");
+        var paragraph = body.OwnerDocument.CreateElement("p");
+        body.AppendChild(link);
+        body.AppendChild(paragraph);
+        var property = faulty[..faulty.IndexOf(':')];
+
+        var engine = EngineWith($"a {{ {property}: inherit; {faulty}; color: green }} p {{ color: green }}");
+        var expected = EngineWith($"a {{ {property}: inherit }}").GetComputedStyle(link).GetPropertyValue(property);
+
+        Assert.Equal(expected, engine.GetComputedStyle(link).GetPropertyValue(property));
+        Assert.Equal("green", engine.GetComputedStyle(link).GetPropertyValue("color"));
+        Assert.Equal("green", engine.GetComputedStyle(paragraph).GetPropertyValue("color"));
+
+        // The same in a style attribute, whose declarations are split another way.
+        link.SetAttribute("style", $"{property}: inherit; {faulty}; color: green");
+        Assert.Equal(expected, new CssStyleEngine().GetComputedStyle(link).GetPropertyValue(property));
+        Assert.Equal("green", new CssStyleEngine().GetComputedStyle(link).GetPropertyValue("color"));
+    }
+
+    /// <summary>
+    /// The lists in front of a block are split at their commas behind a stray closer too, and then it matters what
+    /// it invalidates: all of a list of selectors, of names of layers or of container conditions, but only one of
+    /// the media queries.
+    /// </summary>
+    [Theory]
+    [InlineData("a) { opacity: 0 }", false)]
+    [InlineData("p), a { opacity: 0 }", false)]
+    [InlineData("a, p] { opacity: 0 }", false)]
+    [InlineData("a:not(p]) { opacity: 0 }", false)]
+    [InlineData("} p, a { opacity: 0 }", false)]
+    [InlineData("body { p), a { opacity: 0 } }", false)]
+    [InlineData("@media print), screen { a { opacity: 0 } }", true)]
+    [InlineData("@media screen), print { a { opacity: 0 } }", false)]
+    [InlineData("@media not print) { a { opacity: 0 } }", false)]
+    [InlineData("@media (min-width: 1px]) { a { opacity: 0 } }", false)]
+    [InlineData("@container (width > 1px), (width > 2px) { a { opacity: 0 } }", true)]
+    [InlineData("@container (width > 1px]), (width > 2px) { a { opacity: 0 } }", false)]
+    [InlineData("@container (width }> 1px), (width > 2px) { a { opacity: 0 } }", false)]
+    [InlineData("@container not style(--x: 1]) { a { opacity: 0 } }", false)]
+    [InlineData("@supports not (foo: bar)) { a { opacity: 0 } }", false)]
+    // Were b declared first, the layer a would come after it and win.
+    [InlineData("@layer a), b; @layer a { a { opacity: 0 } } @layer b { a { opacity: 1 } }", false)]
+    [InlineData("@layer b, a; @layer a { a { opacity: 0 } } @layer b { a { opacity: 1 } }", true)]
+    public void A_Stray_Closer_In_A_Prelude_Applies_Nothing_By_Mistake(string rule, bool applies)
+    {
+        var (_, _, body) = NewDocument();
+        var link = body.OwnerDocument.CreateElement("a");
+        body.AppendChild(link);
+
+        var engine = EngineWith($"body {{ container-type: inline-size; width: 500px }} {rule} a {{ color: green }}");
+        engine.UpdateEnvironment(new CssEnvironment(800, 600));
+
+        Assert.Equal(applies, engine.GetComputedStyle(link).GetPropertyValue("opacity") == "0");
+        Assert.Equal("green", engine.GetComputedStyle(link).GetPropertyValue("color"));
+    }
+
+    // What comes after the broken rule or declaration applies, and that itself does not, on any level.
+    [Theory]
+    [InlineData(".b) { color: blue } .b { color: red; width: 5px }", "red")]
+    [InlineData(".b { color: red } .x] { top: 0 } .b { color: lime; width: 5px }", "lime")]
+    [InlineData(".b { width: 5px; width: a); color: red } .c { margin: 0 }", "red")]
+    public void What_Comes_After_A_Stray_Closer_Applies(string rules, string color)
+    {
+        var (_, _, body) = NewDocument();
+        var paragraph = body.OwnerDocument.CreateElement("p");
+        paragraph.ClassName = "b";
+        body.AppendChild(paragraph);
+
+        foreach (var around in new[] { "#", "@media screen { # }", "body { # }", "body { @media screen { # } }" })
+        {
+            var style = EngineWith(around.Replace("#", rules)).GetComputedStyle(paragraph);
+
+            Assert.Equal(color, style.GetPropertyValue("color"));
+            Assert.Equal("5px", style.GetPropertyValue("width"));
+        }
+    }
+
+    [Theory]
+    [InlineData("color: green; color: blue) ; width: 5px")]
+    // At the end it hides nothing, but the declaration with it counted.
+    [InlineData("width: 5px; color: green; color: rgb(0, 0, 255}")]
+    [InlineData("color: green; width: var(--w, 5px); --w: calc(9px}")]
+    public void A_Stray_Closer_In_A_Style_Attribute_Spoils_Only_Its_Own_Declaration(string declarations)
+    {
+        var (_, _, body) = NewDocument();
+        body.SetAttribute("style", declarations);
+
+        var style = new CssStyleEngine().GetComputedStyle(body);
+
+        Assert.Equal("green", style.GetPropertyValue("color"));
+        Assert.Equal("5px", style.GetPropertyValue("width"));
+    }
+
+    // Nothing closes the function, so the brace of the rule is in it. That is invalid, and what the declaration was
+    // to replace counts: the one before it, or the fallback for a custom property.
+    [Theory]
+    [InlineData("width: 5px; color: green; color: rgb(0, 0, 255")]
+    [InlineData("color: green; width: var(--w, 5px); --w: calc(9px")]
+    public void A_Declaration_With_The_Brace_Of_Its_Rule_In_It_Does_Not_Apply(string declarations)
+    {
+        var (_, _, body) = NewDocument();
+
+        foreach (var css in new[] { $"body {{ {declarations} }}", $"@media screen {{ body {{ {declarations} }} }}" })
+        {
+            var style = EngineWith(css).GetComputedStyle(body);
+
+            Assert.Equal("green", style.GetPropertyValue("color"));
+            Assert.Equal("5px", style.GetPropertyValue("width"));
+        }
+    }
+
+    // HTML's comment marks are passed over between the rules of a sheet, where old pages have them. Anywhere else
+    // they make the rule they are in invalid.
+    [Theory]
+    [InlineData("<!-- a { opacity: 0 } -->", true)]
+    [InlineData("p { opacity: 1 } --> a { opacity: 0 }", true)]
+    [InlineData("<!-- @media screen { a { opacity: 0 } } -->", true)]
+    [InlineData("@media screen { <!-- a { opacity: 0 } }", false)]
+    [InlineData("@media screen { p { opacity: 1 } --> a { opacity: 0 } }", false)]
+    [InlineData("body { <!-- a { opacity: 0 } }", false)]
+    [InlineData("body <!-- a { opacity: 0 }", false)]
+    // No marks
+    [InlineData("---> a { opacity: 0 }", false)]
+    [InlineData("<!- a { opacity: 0 }", false)]
+    [InlineData("\\--> a { opacity: 0 }", false)]
+    public void A_Comment_Mark_Of_Html_Is_Skipped_Between_Rules_Only(string css, bool applies)
+    {
+        var (_, _, body) = NewDocument();
+        var link = body.OwnerDocument.CreateElement("a");
+        body.AppendChild(link);
+
+        Assert.Equal(applies, EngineWith(css).GetComputedStyle(link).GetPropertyValue("opacity") == "0");
+    }
+
+    // A block without a selector is invalid with all that is in it. The rules nested in it were for the whole page.
+    [Theory]
+    [InlineData("{ a { opacity: 0 } }")]
+    [InlineData("{ @media screen { a { opacity: 0 } } }")]
+    [InlineData("@media screen { { a { opacity: 0 } } }")]
+    [InlineData("p { , { a { opacity: 0 } } }")]
+    // Were b declared in there, the layer a would come after it and win.
+    [InlineData("{ @layer b; } @layer a { a { opacity: 0 } } @layer b { a { opacity: 1 } }")]
+    public void A_Block_Without_A_Selector_Styles_Nothing(string css)
+    {
+        var (_, _, body) = NewDocument();
+        var link = body.OwnerDocument.CreateElement("a");
+        body.AppendChild(link);
+
+        var engine = EngineWith(css + " a { color: green }");
+
+        Assert.NotEqual("0", engine.GetComputedStyle(link).GetPropertyValue("opacity"));
+        Assert.Equal("green", engine.GetComputedStyle(link).GetPropertyValue("color"));
+    }
+
+    // A selector that is missing beside a comma makes the list invalid and the rule with it. The rule was for what
+    // the other selectors match. An :is() and a :where() do without it.
+    [Theory]
+    [InlineData("a, { opacity: 0 }", false)]
+    [InlineData(", a { opacity: 0 }", false)]
+    [InlineData("a,, p { opacity: 0 }", false)]
+    [InlineData("a, /* p */ { opacity: 0 }", false)]
+    [InlineData("body, { a { opacity: 0 } }", false)]
+    [InlineData("body { a, { opacity: 0 } }", false)]
+    [InlineData("@media screen { a, { opacity: 0 } }", false)]
+    [InlineData("a:not(p,) { opacity: 0 }", false)]
+    [InlineData("a:is(a,) { opacity: 0 }", true)]
+    [InlineData("a\\,, a { opacity: 0 }", true)]
+    // A no-break space is no white space in CSS, but the name of an element.
+    [InlineData("a,\u00a0{ opacity: 0 }", true)]
+    public void A_Rule_With_A_Selector_Missing_In_Its_List_Styles_Nothing(string css, bool applies)
+    {
+        var (_, _, body) = NewDocument();
+        var link = body.OwnerDocument.CreateElement("a");
+        body.AppendChild(link);
+
+        var engine = EngineWith(css + " a { color: green }");
+
+        Assert.Equal(applies, engine.GetComputedStyle(link).GetPropertyValue("opacity") == "0");
+        Assert.Equal("green", engine.GetComputedStyle(link).GetPropertyValue("color"));
+    }
+
+    [Theory]
+    [InlineData("print), screen", true)]
+    [InlineData("print, not screen], screen", true)]
+    [InlineData("screen), print", false)]
+    [InlineData("(min-width: 1px))", false)]
+    [InlineData("not (min-width: 9999px))", false)]
+    public void MatchesMediaQuery_A_Stray_Closer_Spoils_Only_Its_Own_Query(string query, bool expected) =>
+        Assert.Equal(expected, CssStyleEngine.MatchesMediaQuery(query, new CssEnvironment(800, 600)));
+
     [Fact]
     public void Relative_Font_Weight_Resolves_Against_Inherited_Weight()
     {
@@ -1377,6 +1695,47 @@ public sealed class CssStyleEngineTests
         Assert.Equal("2px", style.GetPropertyValue("--g"));
     }
 
+    // An @property stands for the *. A group that does not apply registers nothing, as in Chromium. One that
+    // applies to some elements only does, as a property is registered for all of them.
+    [Theory]
+    [InlineData("@media print { * }", false)]
+    [InlineData("@media screen { * }", true)]
+    [InlineData("@supports (nope: 1) { * }", false)]
+    [InlineData("@supports (order: 1) { * }", true)]
+    [InlineData("@layer a { * }", true)]
+    [InlineData("@layer a { @media print { * } }", false)]
+    [InlineData("@container (width > 99999px) { * }", true)]
+    [InlineData("@scope (.none) { * }", true)]
+    public void Custom_Property_Is_Registered_Only_In_A_Group_That_Applies(string css, bool isRegistered)
+    {
+        var (_, _, body) = NewDocument();
+        var engine = EngineWith(css.Replace("*", "@property --g { syntax: \"<length>\"; inherits: false; initial-value: 2px; }"));
+
+        Assert.Equal(isRegistered ? "2px" : "", engine.GetComputedStyle(body).GetPropertyValue("--g"));
+    }
+
+    [Fact]
+    public void Registered_Custom_Properties_Follow_The_Viewport_And_The_Style_Sheets()
+    {
+        var (_, _, body) = NewDocument();
+        var engine = EngineWith(
+            "@media (min-width: 1000px) { @property --g { syntax: \"<length>\"; inherits: false; initial-value: 2px; } }");
+        string Value() => engine.GetComputedStyle(body).GetPropertyValue("--g");
+
+        engine.UpdateEnvironment(new CssEnvironment(800, 600));
+        Assert.Equal("", Value());
+
+        engine.UpdateEnvironment(new CssEnvironment(1200, 600));
+        Assert.Equal("2px", Value());
+
+        engine.AddStyleSheet(new CssParser().ParseStyleSheet(
+            "@property --g { syntax: \"<length>\"; inherits: false; initial-value: 3px; }"));
+        Assert.Equal("3px", Value());
+
+        engine.ClearStyleSheets();
+        Assert.Equal("", Value());
+    }
+
     /// <summary>
     /// The CSS-wide keywords on a custom property, unregistered and registered either way, whose parent
     /// declares <c>--a: 2px</c>. An empty expectation is a property that is not there: an unregistered
@@ -1448,6 +1807,7 @@ public sealed class CssStyleEngineTests
     [InlineData("div { width: var(--p) } div { --p: calc(100px + 20px", "", "120px")]
     [InlineData("div { width: calc(var(--p) * 2) } div { --p: calc(100px + 20px", "", "140px")]
     [InlineData("div { width: calc(var(--p) * 2) }", "--p: calc(100px + 20px", "140px")]
+    [InlineData("div { width: var(--p) } @property --p { syntax: \"*\"; inherits: false; initial-value: calc(100px + 20px", "", "120px")]
     // Not closed in between either, by a fallback or by another custom property.
     [InlineData("div { width: calc(var(--none, var(--p)) * 2) } div { --p: calc(100px + 20px", "", "140px")]
     [InlineData("div { width: calc(var(--q) * 2); --q: var(--p) } div { --p: calc(100px + 20px", "", "140px")]
@@ -1507,6 +1867,10 @@ public sealed class CssStyleEngineTests
     // A registered initial value counts before a fallback does.
     [InlineData("@property --c { syntax: \"*\"; inherits: false; initial-value: teal; } div { --c: red; } p { --d: var(--c, blue); }", "teal")]
     [InlineData("@property --c { syntax: \"*\"; inherits: false; initial-value: teal; } div { --c: red; } p { --c: inherit; --d: var(--c, blue); }", "red")]
+    // It is looked at first here, and refers to one that is not substituted yet. Only the end of the sheet
+    // closes the second one.
+    [InlineData("p { --d: var(--c); --c: var(--e); --e: blue; }", "blue")]
+    [InlineData("p { --d: red; --c: var(--e); --e: blue; --d: var(--c", "blue")]
     public void A_Custom_Property_Takes_The_Value_Of_The_One_It_Refers_To(string css, string expected) =>
         AssertColorOfD(css, expected);
 
@@ -1535,6 +1899,56 @@ public sealed class CssStyleEngineTests
     [InlineData("p { --d: var(--c, var(--d)); --c: blue; }", "blue")]
     public void A_Custom_Property_In_A_Cycle_Has_No_Value(string css, string expected) =>
         AssertColorOfD(css, expected);
+
+    // `--a` and `--s` are in a cycle, and `--d` refers to it: `var(--a, blue)`. It is in the cycle too if
+    // `--a` refers to it, but a property that is known to be in a cycle uses no more fallbacks. The colors
+    // here and in the next test are Chromium's.
+    [Theory]
+    [InlineData("var(--s, var(--d))", "blue")]
+    [InlineData("var(--s) var(--none, var(--d))", "blue")]
+    [InlineData("var(--none, var(--s, var(--d)))", "blue")]
+    [InlineData("var(--none, var(--s) var(--none, var(--d)))", "blue")]
+    [InlineData("env(none, var(--s, var(--d)))", "blue")]
+    [InlineData("var(--a) var(--none, var(--d))", "blue")]
+    [InlineData("var(--s) env(safe-area-inset-top, var(--d))", "blue")]
+    // It is no fallback, or comes first, or is in one that is used already. That of an env() is always used.
+    [InlineData("var(--s) var(--d)", "lime")]
+    [InlineData("var(--none, var(--d)) var(--s)", "lime")]
+    [InlineData("var(--none, var(--s) var(--d))", "lime")]
+    [InlineData("var(--s) env(none, var(--d))", "lime")]
+    // An invalid value is read to its end too.
+    [InlineData("var(--none) var(--none, var(--d)) var(--s)", "lime")]
+    public void A_Custom_Property_In_A_Cycle_Uses_No_More_Fallbacks(string a, string expected) =>
+        AssertColorOfDInEveryOrder("", expected, $"--a: {a}", "--s: var(--a)", "--d: var(--a, blue)");
+
+    // Whether a property is in a cycle does not depend on which one is looked at first. `--d` took its fallback
+    // for one in a cycle if that was done by then, although the cycle went on to `--d`.
+    [Theory]
+    [InlineData("", "lime", "--e: var(--c) var(--d)", "--c: var(--e)", "--d: var(--c, blue)")]
+    [InlineData("", "lime", "--e: var(--c) var(--f)", "--c: var(--e)", "--f: var(--d)", "--d: var(--c, blue)")]
+    [InlineData("", "lime", "--c: var(--e) var(--d)", "--e: var(--none, red)", "--d: var(--c, blue)")]
+    [InlineData("", "blue", "--e: var(--c) var(--f)", "--c: var(--e)", "--f: red", "--d: var(--c, blue)")]
+    // There is none here. `--c` has no value, and what is in the fallback comes first then.
+    [InlineData("", "blue", "--d: var(--c, var(--e))", "--c: var(--none)", "--e: var(--f)", "--f: blue")]
+    // It is between two cycles, and in none.
+    [InlineData("", "blue", "--c: var(--c) var(--d)", "--b: var(--b)", "--d: var(--b, blue)")]
+    // One registered with a type is `unset` in a cycle, and has a value for who refers to it.
+    [InlineData("@property --c { syntax: \"<color>\"; inherits: false; initial-value: teal; }", "teal",
+        "--c: var(--s, var(--d))", "--s: var(--c)", "--d: var(--c, blue)")]
+    // The declaration that `--a` goes back to is in the cycle.
+    [InlineData("@layer a { p { --a: var(--s) var(--none, var(--d)); } }", "blue",
+        "--a: var(--none, revert-layer)", "--s: var(--a)", "--d: var(--a, blue)")]
+    public void Custom_Properties_Are_In_A_Cycle_Whichever_Comes_First(string css, string expected, params string[] declarations) =>
+        AssertColorOfDInEveryOrder(css, expected, declarations);
+
+    private static void AssertColorOfDInEveryOrder(string css, string expected, params string[] declarations)
+    {
+        Assert.All(Orders(declarations), order => AssertColorOfD($"{css} p {{ {string.Join("; ", order)}; }}", expected));
+
+        static IEnumerable<string[]> Orders(string[] items) => items.Length < 2
+            ? [items]
+            : items.SelectMany((item, index) => Orders([.. items[..index], .. items[(index + 1)..]]), (item, rest) => (string[])[item, .. rest]);
+    }
 
     /// <summary>Asserts what <c>p { color: var(--d, lime); }</c> makes of a paragraph in a div.</summary>
     private static void AssertColorOfD(string css, string expected)
@@ -1649,6 +2063,115 @@ public sealed class CssStyleEngineTests
         body.AppendChild(div);
 
         Assert.Equal(expected, EngineWith("body { color: green; } " + css).GetComputedStyle(div).GetPropertyValue("color"));
+    }
+
+    /// <summary>
+    /// A <c>{}</c> block makes the declaration of any other property invalid, and an earlier one counts. In a
+    /// <c>style</c> attribute it won, and the color was <c>red { }</c>. The values are Chromium's.
+    /// </summary>
+    [Theory]
+    [InlineData("color: green; color: red { }", "color", "green")]
+    [InlineData("width: 1px; width: { a: b }", "width", "1px")]
+    [InlineData("color: green; color: { }", "color", "green")]
+    [InlineData("color: green; color: red { } !important", "color", "green")]
+    [InlineData("--c: red; color: green; color: var(--c) { }", "color", "green")]
+    [InlineData("--c: red; color: green; color: red { a: var(--c) }", "color", "green")]
+    [InlineData("margin: 1px; margin: 2px { }", "margin-left", "1px")]
+    [InlineData("margin-left: 1px; margin: { 2px }", "margin-left", "1px")]
+    [InlineData("transition: { }; transition: color 1s; transition: { all 2s }", "transition", "color 1s")]
+    // What comes after it is still read.
+    [InlineData("width: 2px { ; }; width: 1px", "width", "1px")]
+    [InlineData("color: red { width: 2px; }; width: 1px", "width", "1px")]
+    // No blocks
+    [InlineData("content: \"a\"; content: \"{}\"", "content", "\"{}\"")]
+    [InlineData(@"font-family: a; font-family: b\{\}", "font-family", @"b\{\}")]
+    [InlineData("background-image: none; background-image: url(a{b}.png)", "background-image", "url(a{b}.png)")]
+    [InlineData("color: red; color: var(--none, green) /* { } */", "color", "green")]
+    public void An_Earlier_Declaration_Counts_For_One_With_A_Block(string declarations, string property, string expected) =>
+        AssertInAttributeAndSheet(declarations, property, expected);
+
+    /// <summary>
+    /// With a <c>var()</c> or an <c>env()</c> in it, a block that is the whole value makes the declaration invalid
+    /// only when that is substituted. A property can have a block for its value then as well. In both cases it is
+    /// <c>unset</c>, and no earlier declaration comes back. The values are Chromium's.
+    /// </summary>
+    [Theory]
+    [InlineData("color: { a: var(--c) }")]
+    [InlineData("--c: red; color: { a: var(--c) }")]
+    [InlineData("--c: red; color: {var(--c)}!important")]
+    [InlineData("color: { a: env(safe-area-inset-top); b: c }")]
+    [InlineData("--c: { a: b }; color: var(--c)")]
+    [InlineData("--c: red { }; color: var(--c)")]
+    [InlineData("--c: { }; color: red var(--c)")]
+    [InlineData("color: var(--none, { a: b })")]
+    [InlineData("color: var(--none, red { })")]
+    // The text of a var() is nothing to substitute.
+    [InlineData("--c: { a: \"var(--d)\" }; color: var(--c)")]
+    public void A_Block_Is_No_Value_Once_It_Is_Substituted(string declarations) =>
+        AssertInAttributeAndSheet("color: green; " + declarations, "color", "teal");
+
+    [Theory]
+    [InlineData("margin: { a: var(--c) }")]
+    [InlineData("--c: 2px; margin: { var(--c) }")]
+    [InlineData("--c: { 2px }; margin: var(--c)")]
+    [InlineData("--c: { 2px }; margin-left: var(--c)")]
+    public void Nor_Is_It_For_A_Shorthand_Or_A_Property_That_Does_Not_Inherit(string declarations) =>
+        AssertInAttributeAndSheet("margin: 1px; " + declarations, "margin-left", "0px");
+
+    /// <summary>
+    /// Asserts what the <paramref name="declarations"/> give a <c>div</c> in a teal body, in its <c>style</c>
+    /// attribute and in a style rule.
+    /// </summary>
+    private static void AssertInAttributeAndSheet(string declarations, string property, string expected)
+    {
+        var (_, _, body) = NewDocument();
+        var div = body.OwnerDocument.CreateElement("div");
+        body.AppendChild(div);
+
+        var sheet = EngineWith($"body {{ color: teal; }} div {{ {declarations}; }}");
+        Assert.Equal(expected, sheet.GetComputedStyle(div).GetPropertyValue(property));
+        Assert.Equal(expected, sheet.GetCascadedStyle(div)[property]);
+
+        div.SetAttribute("style", declarations);
+        var attribute = EngineWith("body { color: teal; }");
+        Assert.Equal(expected, attribute.GetComputedStyle(div).GetPropertyValue(property));
+        Assert.Equal(expected, attribute.GetCascadedStyle(div, includeInlineStyle: true)[property]);
+    }
+
+    // In a style rule, a declaration with a block was taken for a nested rule. By itself its selector matches
+    // nothing. But any behind a comma did, and so did a :not(&) in the block, which was for the whole page.
+    [Theory]
+    [InlineData("transition: color 1s, p { opacity: 0 }")]
+    [InlineData("font: 12px a, p { opacity: 0 }")]
+    [InlineData("color: red { :not(&) { opacity: 0 } }")]
+    [InlineData("color: { a: b; p, :not(&) { opacity: 0 } }")]
+    [InlineData("@media all { width:1px, p { opacity: 0 } }")]
+    public void A_Declaration_With_A_Block_In_A_Style_Rule_Styles_Nothing_Else(string faulty)
+    {
+        var (_, _, body) = NewDocument();
+        var div = body.OwnerDocument.CreateElement("div");
+        body.AppendChild(div);
+        var paragraph = body.OwnerDocument.CreateElement("p");
+        div.AppendChild(paragraph);
+
+        var engine = EngineWith($"div {{ {faulty} color: green }}");
+
+        Assert.Equal("green", engine.GetComputedStyle(div).GetPropertyValue("color"));
+        Assert.All(new[] { body, div, paragraph }, element =>
+            Assert.NotEqual("0", engine.GetComputedStyle(element).GetPropertyValue("opacity")));
+    }
+
+    [Theory]
+    [InlineData("{ a: b }")]
+    [InlineData("a { b } c")]
+    public void A_Registered_Property_May_Have_Blocks_In_Its_Initial_Value(string value)
+    {
+        var (_, _, body) = NewDocument();
+        var engine = EngineWith(
+            $"@property --c {{ syntax: \"*\"; inherits: false; initial-value: {value} }} body {{ --d: [var(--c)]; }}");
+
+        Assert.Equal(value, engine.GetComputedStyle(body).GetPropertyValue("--c"));
+        Assert.Equal($"[{value}]", engine.GetComputedStyle(body).GetPropertyValue("--d"));
     }
 
     // Declared in reverse, a chain needs its last property first, and is too long to follow on the stack.
@@ -1768,6 +2291,52 @@ public sealed class CssStyleEngineTests
         var engine = EngineWith($"#t {{ {property}: {valid}; {property}: {invalid}; }}");
 
         Assert.Equal(valid, engine.GetComputedStyle(div).GetPropertyValue(property));
+    }
+
+    /// <summary>
+    /// REGRESSION GUARD: an invalid size won over the valid one before it, and layout gave the box no width at all.
+    /// These are hacks and mistakes that pages contain.
+    /// </summary>
+    [Theory]
+    [InlineData("bogus")]
+    [InlineData("none")]
+    [InlineData("-5px")]
+    [InlineData("100px\\9")]
+    [InlineData("expression(document.body.clientWidth / 2)")]
+    [InlineData("-moz-available")]
+    [InlineData("-moz-calc(100% - 10px)")]
+    [InlineData("100% - 10px")]
+    [InlineData("calc(100%-10px)")]
+    [InlineData("calc(100% - 0)")]
+    [InlineData("undefinedpx")]
+    public void An_Invalid_Size_Yields_To_The_Earlier_One(string invalid)
+    {
+        foreach (var property in new[] { "width", "height" })
+        {
+            var (_, _, body) = NewDocument();
+            var div = body.OwnerDocument.CreateElement("div");
+            body.AppendChild(div);
+
+            foreach (var (css, inline) in new[]
+            {
+                ($"div {{ {property}: 300px; {property}: {invalid}; }}", ""),
+                ($"div {{ {property}: 300px; }} div {{ {property}: {invalid} !important; }}", ""),
+                ($"div {{ {property}: 300px; }}", $"{property}: {invalid}"),
+                ("", $"{property}: 300px; {property}: {invalid}"),
+            })
+            {
+                div.SetAttribute("style", inline);
+                var engine = EngineWith(css);
+                Assert.Equal("300px", engine.GetComputedStyle(div).GetPropertyValue(property));
+                Assert.Equal("300px", engine.GetCascadedStyle(div, includeInlineStyle: true)[property]);
+            }
+
+            // Without another one, nothing is declared.
+            div.SetAttribute("style", $"{property}: {invalid}");
+            var other = EngineWith("");
+            Assert.Equal("auto", other.GetComputedStyle(div).GetPropertyValue(property));
+            Assert.False(other.GetCascadedStyle(div, includeInlineStyle: true).ContainsKey(property));
+        }
     }
 
     [Theory]
@@ -2282,6 +2851,29 @@ public sealed class CssStyleEngineTests
         Assert.DoesNotContain(property, EngineWith(css).GetCascadedStyle(button).Keys);
     }
 
+    // Pico CSS has its variables on `:root, :host` and its base styles on `:where(:root), :where(:host)`, for use
+    // in a component as well. In a page the second of each is for nothing. It was guessed to match: every element
+    // had the background of the page and the variables of the root, whatever a weaker rule said for it, and a
+    // button that is blue in browsers was white.
+    [Fact]
+    public void A_Rule_For_The_Host_Of_A_Component_Styles_Nothing_In_A_Page()
+    {
+        var (_, html, body) = NewDocument();
+        var button = body.OwnerDocument.CreateElement("button");
+        body.AppendChild(button);
+
+        var engine = EngineWith(
+            ":root, :host { --background: white; --width: 1px; } " +
+            ":where(:root), :where(:host) { background-color: var(--background); outline-width: var(--width); } " +
+            "button { --background: blue; --width: 3px; } :where(button) { border-top-width: var(--width); }");
+
+        Assert.Equal("white", engine.GetComputedStyle(html).GetPropertyValue("background-color"));
+        Assert.Equal("1px", engine.GetComputedStyle(html).GetPropertyValue("outline-width"));
+        Assert.Equal("3px", engine.GetComputedStyle(button).GetPropertyValue("border-top-width"));
+        Assert.DoesNotContain("background-color", engine.GetCascadedStyle(button).Keys);
+        Assert.DoesNotContain("outline-width", engine.GetCascadedStyle(button).Keys);
+    }
+
     // Nothing fills a form in here, so no field is autofilled, in the older spelling as in the standard one. The
     // older was guessed to match, and Bootstrap has `.form-control:-webkit-autofill ~ label`: the label of every
     // empty floating-label field was drawn small and at the top, as if the field were filled in.
@@ -2347,6 +2939,38 @@ public sealed class CssStyleEngineTests
     public void Other_Pseudo_Elements_Have_No_One_Colon_Spelling(string selector, string pseudoElement) =>
         Assert.False(EngineWith(selector + " { color: red; }")
             .GetCascadedDeclaredValues(LinkTitledWithTwoColons(), pseudoElement).ContainsKey("color"));
+
+    // These two take only what text has. The values are Chromium's.
+    [Theory]
+    [InlineData("::first-line", false)]
+    [InlineData("::first-letter", false)]
+    [InlineData("::before", true)]
+    public void The_First_Line_And_The_First_Letter_Have_No_Position(string pseudoElement, bool hasPosition)
+    {
+        var declared = EngineWith($"a{pseudoElement} {{ color: green; position: absolute; --x: 1; }}")
+            .GetCascadedDeclaredValues(LinkTitledWithTwoColons(), pseudoElement);
+
+        Assert.Equal(("green", "1"), (declared["color"], declared["--x"]));
+        Assert.Equal(hasPosition, declared.ContainsKey("position"));
+    }
+
+    // Of a rule's selectors the most specific one that matches counts, wherever it stands among them.
+    [Theory]
+    [InlineData("#x, div { color: green } .c { color: red }")]
+    [InlineData("div, #x { color: green } .c { color: red }")]
+    [InlineData("#x, .c, div { color: green } div.c { color: red }")]
+    [InlineData("div, :is(#x, p) { color: green } .c { color: red }")]
+    [InlineData("div, #other { color: red } .c { color: green }")]
+    public void The_Most_Specific_Selector_That_Matches_Counts(string css)
+    {
+        var (_, _, body) = NewDocument();
+        var div = body.OwnerDocument.CreateElement("div");
+        div.Id = "x";
+        div.SetAttribute("class", "c");
+        body.AppendChild(div);
+
+        Assert.Equal("green", EngineWith(css).GetCascadedStyle(div)["color"]);
+    }
 
     // A browser drops the rule of a selector with a pseudo-class it does not know, also where that is inside
     // :not(). The matcher's "no" for it came out of the :not() as a match of every element.
@@ -2456,21 +3080,116 @@ public sealed class CssStyleEngineTests
         Append(list, "li", "one", "item x");
         Append(list, "li", "two", "item");
         Append(list, "li", "three", "item item-primary");
+
+        Assert.Equal(expected, ElementsWithAColor(document, css));
+    }
+
+    private static DomElement Append(DomElement parent, string tag, string id, string className)
+    {
+        var element = parent.OwnerDocument.CreateElement(tag);
+        element.Id = id;
+        element.ClassName = className;
+        parent.AppendChild(element);
+        return element;
+    }
+
+    // The ids of the elements that the sheet declares a color for
+    private static string ElementsWithAColor(DomDocument document, string css)
+    {
         var engine = EngineWith(css);
+        return string.Join(' ', document.Descendants().OfType<DomElement>()
+            .Where(element => engine.GetCascadedDeclaredValues(element).ContainsKey("color"))
+            .Select(element => element.Id));
+    }
 
-        var styled = document.Descendants().OfType<DomElement>()
-            .Where(element => engine.GetCascadedDeclaredValues(element).ContainsKey("color"));
+    // <div id="wrap" class="wrap"><p id="y" class="y"><a id="one" class="btn x"><a id="two" class="btn y"></p></div>
+    // <a id="three" class="btn">
+    private static DomDocument WrappedLinks()
+    {
+        var (document, _, body) = NewDocument();
+        var paragraph = Append(Append(body, "div", "wrap", "wrap"), "p", "y", "y");
+        Append(paragraph, "a", "one", "btn x");
+        Append(paragraph, "a", "two", "btn y");
+        Append(body, "a", "three", "btn");
+        return document;
+    }
 
-        Assert.Equal(expected, string.Join(' ', styled.Select(element => element.Id)));
+    // A browser drops a rule that is not valid with all that is nested in it. The parser cannot tell, and an `&` that
+    // does not start its selector becomes an `:is()`, which drops an invalid parent. So the first two of these were
+    // for every link, and the third for every .y.
+    [Theory]
+    [InlineData(".wrap :bogus { a:not(.y &) { color: red } }")]
+    [InlineData(".wrap input:-moz-focusring { a:not(.y &) { color: red } }")]
+    [InlineData(".wrap :bogus { :is(.y, &) { color: red } }")]
+    [InlineData(":bogus, :nope { a:not(&) { color: red } }")]
+    [InlineData(".wrap::before:bogus { a:not(.y &) { color: red } }")]
+    [InlineData(".wrap:before:bogus { a:not(.y &) { color: red } }")]
+    [InlineData(".btn { &-primary { a:not(.y &) { color: red } } }")]
+    // At any depth, and in a group
+    [InlineData(".wrap :bogus { b { a:not(.y &) { color: red } } }")]
+    [InlineData(".wrap { :bogus & { a:not(.y &) { color: red } } }")]
+    [InlineData(".wrap :bogus { @media all { a:not(.y &) { color: red } } }")]
+    [InlineData("@media all { .wrap :bogus { a:not(.y &) { color: red } } }")]
+    [InlineData(".wrap :bogus { @layer { a:not(.y &) { color: red } } }")]
+    [InlineData(".wrap :bogus { @scope (a:not(.y &)) { :scope { color: red } } }")]
+    [InlineData(".wrap :bogus { @scope (a:not(.y &)) { color: red } }")]
+    [InlineData("@scope (.wrap) { :bogus { a:not(.y &) { color: red } } }")]
+    public void What_Is_Nested_In_An_Invalid_Rule_Styles_Nothing(string css) =>
+        Assert.Equal("", ElementsWithAColor(WrappedLinks(), css));
 
-        DomElement Append(DomElement parent, string tag, string id, string className)
-        {
-            var element = document.CreateElement(tag);
-            element.Id = id;
-            element.ClassName = className;
-            parent.AppendChild(element);
-            return element;
-        }
+    // One valid selector is enough. For a browser the rule is invalid all the same, but the cascade keeps the valid
+    // rest of a list. What is nested in the rule stays with it, for the elements that the rest matches.
+    [Theory]
+    [InlineData(".btn, :bogus { color: red }", "one two three")]
+    [InlineData(".btn, :bogus { .wrap & { color: red } }", "one two")]
+    [InlineData(":bogus, .x { a:not(&) { color: red } }", "two three")]
+    [InlineData(".btn, :bogus { @media all { .wrap & { color: red } } }", "one two")]
+    [InlineData(".btn { :bogus &, .wrap & { &.x { color: red } } }", "one")]
+    [InlineData(".btn { &-y, &.x { .y & { color: red } } }", "one")]
+    public void What_Is_Nested_In_A_List_Applies_For_Its_Valid_Selectors(string css, string expected) =>
+        Assert.Equal(expected, ElementsWithAColor(WrappedLinks(), css));
+
+    // A valid rule may match nothing as well, and what is nested in it applies.
+    [Theory]
+    [InlineData("#nope")]
+    [InlineData(":hover")]
+    [InlineData(".wrap:target-current")]
+    [InlineData(".wrap:is(:bogus)")]
+    [InlineData(".wrap:not(:is(:bogus))")]
+    [InlineData("[title=':bogus']")]
+    [InlineData(@".a\:bogus")]
+    [InlineData(@".a\::hover")]
+    [InlineData(".wrap::before")]
+    [InlineData(".wrap::placeholder")]
+    [InlineData(".wrap::-webkit-scrollbar:horizontal")]
+    [InlineData("::part(label):hover")]
+    public void What_Is_Nested_In_A_Valid_Rule_Applies_Whatever_That_Matches(string parent) =>
+        Assert.Equal("one two three", ElementsWithAColor(WrappedLinks(), $"{parent} {{ a:not(.y &) {{ color: red }} }}"));
+
+    // Were b declared in there, the layer a would come after it and win.
+    [Theory]
+    [InlineData(".wrap :bogus { @layer b { } }")]
+    [InlineData(".wrap :bogus { @layer b; }")]
+    [InlineData(".wrap :bogus { p { @media all { @layer b { } } } }")]
+    public void An_Invalid_Rule_Declares_No_Layer(string css)
+    {
+        var link = WrappedLinks().Descendants().OfType<DomElement>().First(element => element.Id == "one");
+        var engine = EngineWith(css + " @layer a { a { color: red } } @layer b { a { color: green } }");
+
+        Assert.Equal("green", engine.GetComputedStyle(link).GetPropertyValue("color"));
+    }
+
+    [Fact]
+    public void An_Invalid_Rule_Registers_No_Property()
+    {
+        const string property = "@property --n { syntax: '*'; inherits: false; initial-value: 5 }";
+        var link = WrappedLinks().Descendants().OfType<DomElement>().First(element => element.Id == "one");
+
+        string? OrderWith(string css) =>
+            EngineWith(css + " a { order: var(--n, 1) }").GetComputedStyle(link).GetPropertyValue("order");
+
+        Assert.Equal("5", OrderWith(property));
+        Assert.Equal("1", OrderWith($".wrap :bogus {{ {property} }}"));
     }
 
     // An escaped colon is part of the name it is in and starts no pseudo-element: `.x\:before` is the
@@ -2724,6 +3443,33 @@ public sealed class CssStyleEngineTests
         Assert.DoesNotContain(rejected, e => e.Property == "color");
     }
 
+    // A rule is checked once, and still each element that it is for tells of what it drops: who listens can have
+    // come only after the first.
+    [Fact]
+    public void CssEngineDiagnostics_Reports_A_Rule_Again_For_The_Next_Element()
+    {
+        var (_, _, body) = NewDocument();
+        var first = body.OwnerDocument.CreateElement("div");
+        var second = body.OwnerDocument.CreateElement("div");
+        body.AppendChild(first);
+        body.AppendChild(second);
+        var engine = EngineWith("div { position: wobble-once; color: red }");
+        engine.GetCascadedStyle(first);
+
+        var rejected = new System.Collections.Concurrent.ConcurrentQueue<(string Property, string Value)>();
+        CssEngineDiagnostics.DeclarationRejected = (p, v) => rejected.Enqueue((p, v));
+        try
+        {
+            engine.GetCascadedStyle(second);
+        }
+        finally
+        {
+            CssEngineDiagnostics.DeclarationRejected = null;
+        }
+
+        Assert.Single(rejected, ("position", "wobble-once"));
+    }
+
     // ── @supports condition validity ───────────────────────────────────────
     // A malformed <supports-condition> has a false result and its rules must not
     // apply; a well-formed one is evaluated optimistically (assumed supported).
@@ -2839,8 +3585,9 @@ public sealed class CssStyleEngineTests
     [InlineData("not ()", true)]                                           // 040 not(empty)
     [InlineData("(container: main / inline-size)", true)]                  // a shorthand with a grammar
     [InlineData("(container: main / foo)", false)]
-    [InlineData("(container-type: scroll-state size) and (container-name: main)", true)]
-    [InlineData("(container-type: foo) or (container-name: main, side)", false)]
+    [InlineData("(container-type: size scroll-state)", true)]              // and so has each of its longhands
+    [InlineData("(container-type: foo)", false)]
+    [InlineData("(container-name: main none)", false)]
     [InlineData(@"selector(.a\[)", true)]                                  // escapes, as Chromium answers
     [InlineData(@"selector(.\))", true)]
     [InlineData(@"selector(.a\""b)", true)]
@@ -2850,6 +3597,12 @@ public sealed class CssStyleEngineTests
     [InlineData(@"selector(.a\\[)", false)]
     [InlineData(@"selector(.a\)", false)]
     [InlineData("(content: \"/*\")", true)]
+    [InlineData("(width: 2px { })", false)]                                // a {} block is only for a custom property
+    [InlineData("(width: { a: b })", false)]
+    [InlineData("(width: { a: var(--x) })", true)]                         // valid until that is substituted
+    [InlineData("(width: 2px { a: var(--x) })", false)]
+    [InlineData("(--x: a { b })", true)]
+    [InlineData("(content: \"{}\")", true)]
     public void Supports_Rule_Applies_Only_When_Condition_Evaluates_True(string condition, bool shouldApply)
     {
         var (_, html, _) = NewDocument();

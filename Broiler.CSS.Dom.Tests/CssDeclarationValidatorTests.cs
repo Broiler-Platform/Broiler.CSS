@@ -24,7 +24,7 @@ public sealed class CssDeclarationValidatorTests
     [InlineData("display", "grid-lanes", false)]         // experimental, deliberately rejected
     // Open properties accept any non-empty value.
     [InlineData("color", "rebeccapurple", true)]
-    [InlineData("width", "42px", true)]
+    [InlineData("min-width", "42px", true)]
     [InlineData("--custom", "anything goes", true)]
     // CSS-wide keywords and deferred substitutions are always valid.
     [InlineData("display", "inherit", true)]
@@ -146,30 +146,251 @@ public sealed class CssDeclarationValidatorTests
     [InlineData("container", "\"main\" / size", false)]
     [InlineData("container", "main, side / size", false)]
     [InlineData("container", "main(side) / size", false)]
-    // So are its longhands on their own.
-    [InlineData("container-name", "Side main", true)]
+    // Each of its longhands is checked by itself too.
+    [InlineData("container-name", "main", true)]
+    [InlineData("container-name", "Side --main", true)]
     [InlineData("container-name", "None", true)]
-    [InlineData("container-name", "unset", true)]
-    [InlineData("container-name", "main var(--name)", true)]
-    [InlineData("container-name", "main\\", true)]                         // main\ with its space trimmed
+    [InlineData("container-name", "size", true)]                          // a name like any other
+    [InlineData("container-name", "a\\ b", true)]
+    [InlineData("container-name", "main\\ ", true)]                       // the name `main `
+    [InlineData("container-name", "n\\6fne", true)]
+    [InlineData("container-name", "revert-layer", true)]
+    [InlineData("container-name", "var(--name) none", true)]              // checked once it has its value
     [InlineData("container-name", "main none", false)]
-    [InlineData("container-name", "main, side", false)]
-    [InlineData("container-name", "main / size", false)]
+    [InlineData("container-name", "none none", false)]
+    [InlineData("container-name", "main n\\6fne", false)]
+    [InlineData("container-name", "main inherit", false)]
+    [InlineData("container-name", "main initial", false)]                 // a layer can have this name
+    [InlineData("container-name", "unset main", false)]
+    [InlineData("container-name", "main Revert", false)]
+    [InlineData("container-name", "main revert-layer", false)]
+    [InlineData("container-name", "Default", false)]
+    [InlineData("container-name", "main and", false)]
     [InlineData("container-name", "5", false)]
     [InlineData("container-name", "\"main\"", false)]
-    [InlineData("container-type", "Normal", true)]
-    [InlineData("container-type", "inline-size", true)]
-    [InlineData("container-type", "scroll-state size", true)]
-    [InlineData("container-type", "var(--type) scroll-state", true)]
+    [InlineData("container-name", "main, side", false)]
+    [InlineData("container-name", "main / size", false)]
+    [InlineData("container-type", "normal", true)]
+    [InlineData("container-type", "Inline-Size", true)]
+    [InlineData("container-type", "scroll-state", true)]
+    [InlineData("container-type", "inline-size scroll-state", true)]
+    [InlineData("container-type", "anchored scroll-state size", true)]
+    [InlineData("container-type", "unset", true)]
+    [InlineData("container-type", "size var(--type)", true)]
     [InlineData("container-type", "foo", false)]
     [InlineData("container-type", "none", false)]
+    [InlineData("container-type", "block-size", false)]
     [InlineData("container-type", "size inline-size", false)]
-    [InlineData("container-type", "normal size", false)]
-    [InlineData("container-type", "main / size", false)]
+    [InlineData("container-type", "size size", false)]
+    [InlineData("container-type", "normal scroll-state", false)]
+    [InlineData("container-type", "size, scroll-state", false)]
+    [InlineData("container-type", "size inherit", false)]
+    // writing-mode has the legacy keywords of SVG 1.1 too, and -webkit-writing-mode neither those nor the
+    // sideways ones. Chromium ignores the other prefixes, so nothing is valid for them.
+    [InlineData("writing-mode", "sideways-lr", true)]
+    [InlineData("writing-mode", "TB-RL", true)]
+    [InlineData("writing-mode", "lr", true)]
+    [InlineData("writing-mode", "revert-layer", true)]
+    [InlineData("writing-mode", "var(--mode)", true)]
+    [InlineData("writing-mode", "bogus", false)]
+    [InlineData("writing-mode", "tb-lr", false)]
+    [InlineData("writing-mode", "vertical-rl vertical-lr", false)]
+    [InlineData("-webkit-writing-mode", "vertical-lr", true)]
+    [InlineData("-webkit-writing-mode", "inherit", true)]
+    [InlineData("-webkit-writing-mode", "sideways-lr", false)]
+    [InlineData("-webkit-writing-mode", "tb-rl", false)]
+    [InlineData("-ms-writing-mode", "tb-rl", false)]
+    [InlineData("-MS-WRITING-MODE", "vertical-rl", false)]
+    [InlineData("-ms-writing-mode", "inherit", false)]
+    [InlineData("-ms-writing-mode", "var(--mode)", false)]
+    [InlineData("-moz-writing-mode", "vertical-rl", false)]
+    [InlineData("-o-writing-mode", "vertical-rl", false)]
+    [InlineData("--ms-writing-mode", "tb-rl", true)]                      // a custom property like any other
+    // Only a custom property takes a {} block. In any other it can be the whole value while there is something to
+    // substitute in it. A script cannot set the others in Chromium either.
+    [InlineData("color", "red { }", false)]
+    [InlineData("width", "{ a: b }", false)]
+    [InlineData("width", " { a: VAR(--x) } ", true)]
+    [InlineData("width", "{ env(x) }", true)]
+    [InlineData("width", "1px { a: var(--x) }", false)]
+    [InlineData("width", "{ a: var(--x) } { }", false)]
+    [InlineData("width", "{ a: var(--x)", true)]                          // the end closes it
+    [InlineData("transition", "{ }", false)]
+    [InlineData("--custom", "a { b } c", true)]
+    [InlineData("transform", "translate({ a: b })", true)]                // the block is the function's
+    [InlineData("content", "\"{}\" '{'", true)]
+    [InlineData("font-family", "a\\{b\\}", true)]
+    [InlineData("background-image", "url(a{b}.png)", true)]
     public void IsAcceptableDeclarationValue_Matches_The_Cascade_Table(
         string property, string value, bool expected)
     {
         Assert.Equal(expected, CssDeclarationValidator.IsAcceptableDeclarationValue(property, value));
+    }
+
+    // An invalid size would win over the valid one before it, and a box with such a width has none. The answers
+    // are those of CSS.supports() in Chromium 159. CssLengthPercentageTests has more about calculations.
+    [Theory]
+    [InlineData("auto", true)]
+    [InlineData("Min-Content", true)]
+    [InlineData("max-content", true)]
+    [InlineData("fit-content", true)]
+    [InlineData("stretch", true)]
+    [InlineData("-webkit-fill-available", true)]
+    [InlineData("-webkit-fit-content", true)]
+    [InlineData("-webkit-min-content", true)]
+    [InlineData("-webkit-max-content", true)]
+    [InlineData("-moz-available", false)]
+    [InlineData("-moz-fit-content", false)]
+    [InlineData("fill-available", false)]
+    [InlineData("-webkit-stretch", false)]
+    [InlineData("intrinsic", false)]
+    [InlineData("none", false)]
+    [InlineData("normal", false)]
+    [InlineData("medium", false)]
+    [InlineData("red", false)]
+    [InlineData("bogus", false)]
+    [InlineData("\"10px\"", false)]
+    [InlineData("auto auto", false)]
+    [InlineData("10px 20px", false)]
+    [InlineData("10 px", false)]
+    [InlineData("0 px", false)]
+    // Lengths and percentages, but none below zero.
+    [InlineData("0", true)]
+    [InlineData("-0px", true)]
+    [InlineData("-0.00cqw", true)]
+    [InlineData("1e2px", true)]
+    [InlineData("50%", true)]
+    [InlineData("10DVH", true)]
+    [InlineData("10", false)]
+    [InlineData("-5px", false)]
+    [InlineData("-5%", false)]
+    [InlineData("-.05cqw", false)]
+    [InlineData("-0.0e1xp", false)]
+    [InlineData("10deg", false)]
+    [InlineData("1fr", false)]
+    [InlineData("10xp", false)]
+    // Units that only layout can resolve.
+    [InlineData("10cqw", true)]
+    [InlineData("1.5cqmin", true)]
+    [InlineData("2rcap", true)]
+    [InlineData("cqw", false)]
+    [InlineData("10xcqw", false)]
+    // A calculation is brought into range.
+    [InlineData("calc(-10px)", true)]
+    [InlineData("calc(10px + 5%)", true)]
+    [InlineData("min(10px, 5%)", true)]
+    [InlineData("-webkit-calc(100% - 10px)", true)]
+    [InlineData("round(up, 50%, 10px)", true)]
+    [InlineData("anchor-size(--a width)", true)]
+    [InlineData("calc-size(auto, size * 2)", true)]
+    [InlineData("calc-size(auto, size) 10px", false)]
+    [InlineData("calc(1)", false)]
+    [InlineData("calc(100% - 0)", false)]
+    [InlineData("calc(100%-10px)", false)]
+    [InlineData("100% - 10px", false)]
+    [InlineData("anchor(--a right)", false)]
+    [InlineData("fit-content(10px)", false)]
+    [InlineData("url(a.png)", false)]
+    // Hacks for old browsers, and what is left of a template without its value.
+    [InlineData("100px\\9", false)]
+    [InlineData("auto\\9", false)]
+    [InlineData("expression(document.body.clientWidth > 800 ? '800px' : 'auto')", false)]
+    [InlineData("-moz-calc(100% - 10px)", false)]
+    [InlineData("undefinedpx", false)]
+    [InlineData("NaNpx", false)]
+    [InlineData("px", false)]
+    [InlineData("%", false)]
+    // What is only known later.
+    [InlineData("var(--w)", true)]
+    [InlineData("attr(data-w px)", true)]
+    [InlineData("inherit", true)]
+    [InlineData("Revert-Layer", true)]
+    public void A_Width_And_A_Height_Have_To_Be_Sizes(string value, bool acceptable)
+    {
+        foreach (var property in new[] { "width", "height", "inline-size", "block-size" })
+        {
+            Assert.Equal(acceptable, CssDeclarationValidator.IsAcceptableDeclarationValue(property, value));
+            Assert.Equal(acceptable, CssStyleEngine.EvaluatesSupportsCondition($"({property}: {value})"));
+        }
+    }
+
+    // The other flow-relative properties can win over physical ones as well, and are checked for the same reason.
+    // PatternFly has a class for each side with `padding-inline-start: auto`. The answers are Chromium's.
+    [Theory]
+    [InlineData("margin-inline-start", "auto", true)]
+    [InlineData("margin-inline-start", "-5px", true)]
+    [InlineData("margin-inline-start", "5px 5px", false)]
+    [InlineData("margin-inline-start", "auto 5px", false)]
+    [InlineData("margin-inline-start", "calc(1px)calc(1px)", false)]
+    [InlineData("margin-inline-start", "none", false)]
+    [InlineData("margin-inline", "5px auto", true)]
+    [InlineData("margin-inline", "1px 2px 3px", false)]
+    [InlineData("padding-inline-start", "5%", true)]
+    [InlineData("padding-inline-start", "auto", false)]
+    [InlineData("PADDING-Inline-Start", "Auto", false)]
+    [InlineData("padding-inline-start", "-5px", false)]
+    [InlineData("padding-inline", "auto", false)]
+    [InlineData("inset-block-end", "auto", true)]
+    [InlineData("inset-block-end", "anchor(--a left)", true)]
+    [InlineData("inset-block-end", "red", false)]
+    [InlineData("inset-block", "1px 2px", true)]
+    [InlineData("scroll-margin-block-start", "-5px", true)]
+    [InlineData("scroll-margin-block-start", "5%", false)]
+    [InlineData("scroll-padding-block-start", "auto", true)]
+    [InlineData("scroll-padding-block-start", "-5px", false)]
+    [InlineData("border-inline-start-width", "thin", true)]
+    [InlineData("border-inline-start-width", "5%", false)]
+    [InlineData("border-inline-start-style", "dotted", true)]
+    [InlineData("border-inline-start-style", "dotted solid", false)]
+    [InlineData("border-inline-start-color", "currentcolor", true)]
+    [InlineData("border-inline-start-color", "bogus", false)]
+    [InlineData("border-inline-color", "red blue", true)]
+    [InlineData("border-inline-start", "1px solid red", true)]
+    [InlineData("border-inline-start", "1px solid bogus", false)]
+    [InlineData("min-inline-size", "auto", true)]
+    [InlineData("min-inline-size", "none", false)]
+    [InlineData("max-inline-size", "none", true)]
+    [InlineData("max-inline-size", "auto", false)]
+    [InlineData("max-block-size", "-moz-fit-content", false)]
+    [InlineData("contain-intrinsic-inline-size", "none", true)]
+    [InlineData("contain-intrinsic-inline-size", "auto 5px", true)]
+    [InlineData("contain-intrinsic-inline-size", "5px auto", false)]
+    [InlineData("contain-intrinsic-inline-size", "5px 5px", false)]
+    [InlineData("contain-intrinsic-inline-size", "5%", false)]
+    [InlineData("contain-intrinsic-inline-size", "thin", false)]
+    public void A_Flow_Relative_Property_Is_Checked_In_Full(string property, string value, bool acceptable) =>
+        Assert.Equal(acceptable, CssDeclarationValidator.IsAcceptableDeclarationValue(property, value));
+
+    // As in Chromium, a unit can be missing in quirks mode, but not by the names that quirks mode is older than.
+    [Theory]
+    [InlineData("width", "10", true)]
+    [InlineData("Height", "+1.5", true)]
+    [InlineData("width", "0", true)]
+    [InlineData("width", "-10", false)]
+    [InlineData("width", "10 px", false)]
+    [InlineData("width", "10deg", false)]
+    [InlineData("width", "calc(10)", false)]
+    [InlineData("height", "bogus", false)]
+    [InlineData("inline-size", "10", false)]
+    [InlineData("block-size", "10", false)]
+    [InlineData("inline-size", "10px", true)]
+    [InlineData("max-inline-size", "10", false)]
+    [InlineData("margin-inline-start", "10", false)]
+    [InlineData("margin-inline-start", "0", true)]
+    [InlineData("padding-inline", "0 10", false)]
+    [InlineData("border-inline-start", "10 solid", false)]
+    public void A_Size_In_Quirks_Mode(string property, string value, bool acceptable)
+    {
+        var before = CssDocumentMode.QuirksMode;
+        try
+        {
+            CssDocumentMode.QuirksMode = true;
+            Assert.Equal(acceptable, CssDeclarationValidator.IsAcceptableDeclarationValue(property, value));
+        }
+        finally
+        {
+            CssDocumentMode.QuirksMode = before;
+        }
     }
 
     [Fact]

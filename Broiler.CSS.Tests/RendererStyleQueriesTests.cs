@@ -42,11 +42,23 @@ public sealed class RendererStyleQueriesTests
     [InlineData("@font-feature-values A { @styleset { x: 1 } @swash { y: 2", "styleset x 1", "swash y 2")]
     [InlineData("@font-feature-values A { @styleset { x: 1 /* c", "styleset x 1")]
     [InlineData("@font-feature-values A { @styleset { /* { */ x: 1 } @swash { y: 2 } }", "styleset x 1", "swash y 2")]
-    public void Font_Feature_Values_Include_The_Last_Block(string css, params string[] expected)
-    {
-        var types = RendererStyleQueries.GetFontFeatureValues(new CssParser().ParseStyleSheet(css))["A"];
+    public void Font_Feature_Values_Include_The_Last_Block(string css, params string[] expected) =>
+        Assert.Equal(expected, FeatureValuesOf(css));
 
-        Assert.Equal(expected, types.SelectMany(static type =>
-            type.Value.Select(name => $"{type.Key} {name.Key} {string.Join(' ', name.Value)}")));
-    }
+    /// <summary>
+    /// A block in a comment was read like any other, whether the comment is closed or not. One behind the
+    /// name of a block was part of the name.
+    /// </summary>
+    [Theory]
+    [InlineData("@font-feature-values A { /* @swash { y: 2 } */ @styleset { x: 1 } }")]
+    [InlineData("@font-feature-values A { @styleset { x: 1 } /* @swash { y: 2 }")]
+    [InlineData("@font-feature-values A { @styleset { x: 1 } /* @swash { y: 2")]
+    [InlineData("@font-feature-values A { @styleset/* c */{ x: 1 } }")]
+    public void Font_Feature_Values_Have_None_Of_A_Comment(string css) =>
+        Assert.Equal(["styleset x 1"], FeatureValuesOf(css));
+
+    // The type of the block, the name and the numbers of each value.
+    private static IEnumerable<string> FeatureValuesOf(string css) =>
+        RendererStyleQueries.GetFontFeatureValues(new CssParser().ParseStyleSheet(css))["A"].SelectMany(static type =>
+            type.Value.Select(name => $"{type.Key} {name.Key} {string.Join(' ', name.Value)}"));
 }

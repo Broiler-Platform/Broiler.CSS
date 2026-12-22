@@ -14,8 +14,9 @@ public sealed partial class CssStyleEngine
 
     /// <summary>
     /// Public entry point to the CSS shorthand-expansion pass. Given a property map, fills in
-    /// longhand properties for any shorthands present (font, margin/padding/border families, the
-    /// CSS-logical box shorthands, inset, background, outline, and container). Additive and idempotent:
+    /// longhand properties for any shorthands present (font, margin/padding/border families, inset,
+    /// background, outline, container, and the flow-relative ones of CSS Logical Properties, whose
+    /// longhands are flow-relative as well). Additive and idempotent:
     /// it never removes the shorthand key and never overwrites a longhand that is already present.
     /// This is the single canonical implementation — <c>Broiler.HtmlBridge</c> routes its
     /// computed/declared style maps through it instead of a bridge-private copy that could drift
@@ -25,10 +26,13 @@ public sealed partial class CssStyleEngine
         ExpandCssShorthands(declarations);
 
     /// <summary>Adds the longhands of the shorthands in <paramref name="computed"/> to it.</summary>
-    /// <param name="cascaded">
-    /// Whether the map comes from the cascade, which has expanded every shorthand it could already.
-    /// </param>
-    private static void ExpandCssShorthands(IDictionary<string, string> computed, bool cascaded = false)
+    private static void ExpandCssShorthands(IDictionary<string, string> computed)
+    {
+        ExpandPhysicalShorthands(computed);
+        ExpandLogicalShorthands(computed);
+    }
+
+    private static void ExpandPhysicalShorthands(IDictionary<string, string> computed)
     {
         if (computed.TryGetValue("font", out var fontVal))
             ExpandFontShorthand(computed, fontVal);
@@ -63,44 +67,47 @@ public sealed partial class CssStyleEngine
         if (computed.TryGetValue("border-bottom", out var borderBottomVal))
             ExpandBorderSideShorthand(computed, borderBottomVal, "bottom");
 
-        if (computed.TryGetValue("border-inline", out var biVal))
-        {
-            computed.TryAdd("border-left", biVal);
-            computed.TryAdd("border-right", biVal);
-            ExpandBorderSideShorthand(computed, biVal, "left");
-            ExpandBorderSideShorthand(computed, biVal, "right");
-        }
-
-        if (computed.TryGetValue("border-block", out var bbVal))
-        {
-            computed.TryAdd("border-top", bbVal);
-            computed.TryAdd("border-bottom", bbVal);
-            ExpandBorderSideShorthand(computed, bbVal, "top");
-            ExpandBorderSideShorthand(computed, bbVal, "bottom");
-        }
-
-        if (computed.TryGetValue("margin-block", out var mbVal))
-            ExpandAxisShorthand(computed, mbVal, "margin-top", "margin-bottom");
-
-        if (computed.TryGetValue("margin-inline", out var miVal))
-            ExpandAxisShorthand(computed, miVal, "margin-left", "margin-right");
-
-        if (computed.TryGetValue("padding-block", out var pbVal))
-            ExpandAxisShorthand(computed, pbVal, "padding-top", "padding-bottom");
-
-        if (computed.TryGetValue("padding-inline", out var piVal))
-            ExpandAxisShorthand(computed, piVal, "padding-left", "padding-right");
-
         if (computed.TryGetValue("inset", out var insetVal))
             ExpandBoxShorthand(computed, insetVal, "top", "right", "bottom", "left");
 
         if (computed.TryGetValue("background", out var bgVal))
             ExpandBackgroundShorthand(computed, bgVal);
 
-        // The cascade has set both longhands of a container already. If one is missing here, a CSS-wide
-        // keyword has reset it, and it must not come back.
-        if (!cascaded && computed.TryGetValue("container", out var containerVal))
+        if (computed.TryGetValue("container", out var containerVal))
             ExpandContainerShorthand(computed, containerVal);
+    }
+
+    /// <summary>
+    /// Adds the longhands of the flow-relative shorthands in <paramref name="computed"/>, which are flow-relative
+    /// themselves: a map does not say which side of an element they are for.
+    /// </summary>
+    private static void ExpandLogicalShorthands(IDictionary<string, string> computed)
+    {
+        // A map has no order, so the shorthand for fewer longhands wins over one that includes it.
+        foreach (var (value, longhands) in SnapshotWhere(computed, static (name, _) => CssFlow.LonghandsOf(name) is not null)
+            .Select(static entry => (entry.Value, Longhands: CssFlow.LonghandsOf(entry.Key)!))
+            .OrderBy(static entry => entry.Longhands.Length))
+        {
+            if (longhands.Length == 2)
+            {
+                // The two ends of an axis. A single value stands for both.
+                var parts = SplitCssValues(value);
+                if (parts.Length == 0)
+                    continue;
+
+                computed.TryAdd(longhands[0], parts[0]);
+                computed.TryAdd(longhands[1], parts.Length > 1 ? parts[1] : parts[0]);
+                continue;
+            }
+
+            var (width, style, color) = ResolveBorderComponents(value);
+            for (var side = 0; side < longhands.Length; side += 3)
+            {
+                computed.TryAdd(longhands[side], width);
+                computed.TryAdd(longhands[side + 1], style);
+                computed.TryAdd(longhands[side + 2], color);
+            }
+        }
     }
 
     /// <summary>
@@ -313,16 +320,6 @@ public sealed partial class CssStyleEngine
         computed.TryAdd(rightProp, right);
         computed.TryAdd(bottomProp, bottom);
         computed.TryAdd(leftProp, left);
-    }
-
-    /// <summary>The two sides of a logical box shorthand. A single value stands for both.</summary>
-    private static void ExpandAxisShorthand(IDictionary<string, string> computed, string value, string startProp, string endProp)
-    {
-        var parts = SplitCssValues(value);
-        if (parts.Length == 0) return;
-
-        computed.TryAdd(startProp, parts[0]);
-        computed.TryAdd(endProp, parts.Length > 1 ? parts[1] : parts[0]);
     }
 
     /// <summary>

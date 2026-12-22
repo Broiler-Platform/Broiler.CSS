@@ -71,6 +71,12 @@ public class CascadeInvalidationSetTests
         Assert.False(set.AffectsStyle("data-probe", null, "1"));
         Assert.False(Set(".note::before{color:red}").AffectsStyle("slot", null, "tab"));
 
+        var parts = Set("x-tabs::PART(label):hover{color:red}");
+        Assert.False(parts.IsConservative);
+        Assert.True(parts.AffectsStyle("part", null, "label"));
+        Assert.True(parts.AffectsStyle("exportparts", null, "label"));
+        Assert.False(parts.AffectsStyle("slot", null, "tab"));
+
         // It looks outward from the host, and the host may be in a slot itself.
         Assert.True(Set(":host-context(.dark){color:red}").AffectsStyle("slot", null, "tab"));
     }
@@ -105,6 +111,9 @@ public class CascadeInvalidationSetTests
     [InlineData("a:link{color:red}", "xlink:href")]
     [InlineData("a:visited{color:red}", "href")]
     [InlineData("a:any-link{color:red}", "href")]
+    [InlineData("a:any-link{color:red}", "xlink:href")]
+    [InlineData("a:-webkit-any-link{color:red}", "href")]
+    [InlineData("a:-webkit-any-link{color:red}", "xlink:href")]
     [InlineData("details:open{color:red}", "open")]
     [InlineData("p:lang(en){color:red}", "lang")]
     [InlineData("p:lang(en){color:red}", "xml:lang")]
@@ -181,6 +190,7 @@ public class CascadeInvalidationSetTests
         // Each is what a control or another element is like when an attribute of it matters.
         ObserveWrites(names, seen, "p");
         ObserveWrites(names, seen, "a");
+        ObserveWrites(names, seen, "svg:a");
         ObserveWrites(names, seen, "details");
         ObserveWrites(names, seen, "input", ("dir", "auto"));
         ObserveWrites(names, seen, "input", ("placeholder", "name"));
@@ -237,7 +247,9 @@ public class CascadeInvalidationSetTests
         var document = new DomDocument();
         var form = document.CreateElement("form");
         var fieldset = document.CreateElement("fieldset");
-        var element = document.CreateElement(subject);
+        var element = subject.StartsWith("svg:", StringComparison.Ordinal)
+            ? document.CreateElementNS(DomNamespaces.Svg, subject)
+            : document.CreateElement(subject);
         var option = document.CreateElement("option");
         var radio = document.CreateElement("input");
         document.AppendChild(form);
@@ -281,6 +293,8 @@ public class CascadeInvalidationSetTests
             element.RemoveAttributeByQualifiedName(name);
         else if (name.StartsWith("xml:", StringComparison.Ordinal))
             element.SetAttributeNS(DomNamespaces.Xml, name, value);
+        else if (name.StartsWith("xlink:", StringComparison.Ordinal))
+            element.SetAttributeNS(DomNamespaces.XLink, name, value);
         else
             element.SetAttribute(name, value);
     }
@@ -333,11 +347,35 @@ public class CascadeInvalidationSetTests
     [InlineData("div:has(.target){color:red}")]
     [InlineData("@media screen{.target{color:red}}")]
     [InlineData("@supports (display:grid){@media print{.target{color:red}}}")]
+    // Where the rules of an @scope apply is up to its prelude.
+    [InlineData("@scope (.target){p{color:red}}")]
+    [InlineData("@scope (main) to (.a, > .target){p{color:red}}")]
+    [InlineData("@media print{div{@scope (&.target){color:red}}}")]
     public void A_class_named_anywhere_in_a_selector_affects_style(string css)
     {
         var set = Set(css);
 
         Assert.True(set.AffectsStyle("class", "", "target"));
+
+        // By name, and not because the set gave up.
+        Assert.False(set.IsConservative);
+        Assert.False(set.AffectsStyle("class", "", "to"));
+    }
+
+    [Fact]
+    public void The_prelude_of_a_scope_is_read_like_any_selector()
+    {
+        var set = Set("@scope (#main [data-k=\".x\"]:lang(en)) to (:empty){p{color:red}}");
+
+        Assert.False(set.IsConservative);
+        Assert.True(set.AffectsStyle("id", null, "main"));
+        Assert.True(set.AffectsStyle("data-k", "2", "3"));
+        Assert.True(set.AffectsStyle("lang", null, "en"));
+        Assert.True(set.NamesPseudoClass("empty"));
+        Assert.Equal(0, set.ClassNameCount);
+
+        // What it cannot read makes it give up here too.
+        Assert.True(Set("@scope (.a\\.b){p{color:red}}").IsConservative);
     }
 
     [Fact]

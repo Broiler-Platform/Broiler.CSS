@@ -147,6 +147,32 @@ public sealed class CssSelectorMatcherPseudoElementTests
     public void An_Empty_Not_Is_Invalid(string selector) =>
         Assert.False(new CssSelectorMatcher().Matches(CreateLink(), selector));
 
+    /// <summary>
+    /// So is a list that a selector is missing in, beside a comma, except that of <c>:is()</c> and <c>:where()</c>.
+    /// The answer used to be that of the other selectors.
+    /// </summary>
+    [Theory]
+    [InlineData("a:not(p,)", false)]
+    [InlineData("a:not(,p)", false)]
+    [InlineData("a:not(p, , i)", false)]
+    [InlineData("a:has(b,)", false)]
+    [InlineData("a:has(,> b)", false)]
+    [InlineData("a:nth-child(1 of a,)", false)]
+    [InlineData("a:nth-last-child(1 of ,a)", false)]
+    [InlineData("a:not(:not(a,))", false)]
+    [InlineData("a:is(a,)", true)]
+    [InlineData("a:where(, p,, a)", true)]
+    [InlineData("a:not(:is(p,))", true)]
+    [InlineData("a:not(:is(:not(p,)))", true)]
+    [InlineData("a:not([title=\",\"])", true)]
+    // A no-break space is no white space in CSS, but the name of an element.
+    [InlineData("a:not(\u00a0,p,\u00a0)", true)]
+    public void A_List_With_A_Selector_Missing_Is_Invalid(string selector, bool expected)
+    {
+        Assert.True(new CssSelectorMatcher().TryMatch(CreateLink(), selector, out var matches));
+        Assert.Equal(expected, matches);
+    }
+
     /// <summary>Two colons in an attribute's value are text, not a pseudo-element.</summary>
     [Theory]
     [InlineData("a[title=\"::x\"]", true)]

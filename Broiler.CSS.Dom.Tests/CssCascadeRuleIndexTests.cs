@@ -200,6 +200,29 @@ public sealed class CssCascadeRuleIndexTests
             new CssEnvironment(800, 600));
     }
 
+    // Which scopes an element is in is asked per element, as a container query is. Both of the nested .c are
+    // scoping roots, and the inner one has rules of its own.
+    [Theory]
+    [InlineData("@scope (.c) { color: red; > span { color: green } } @scope (#x) { span { color: blue } }")]
+    [InlineData("@scope (div, #x) to (.c .c) { :scope { color: red } span { color: green } * { margin: 1px } }")]
+    [InlineData(".c { @scope (& .c) { &::before { order: 1 } :scope, p { color: red } } } p { color: blue }")]
+    [InlineData("@scope (#x) { .c { color: red; @scope (> span) { color: green } } @media all { & { margin: 1px } } }")]
+    [InlineData("@scope (:not(.c)) { :scope { color: red } } @scope () { :scope { color: blue } } @scope { * { color: blue } }")]
+    [InlineData("@scope (body) { @scope (:scope > div) { :scope:not(p) { color: red } } @layer l { :where(:scope) .c { margin: 1px } } }")]
+    [InlineData("& { color: red } & > body > .c { color: green } p:not(&), &:not(.c) { margin: 1px }")]
+    public void Rules_In_Scopes_Apply_As_They_Did(string css)
+    {
+        AssertCascadesAgree(css, body =>
+        {
+            var outer = Add(body, "div", id: "x", className: "c");
+            Add(outer, "span");
+            var inner = Add(outer, "div", className: "c");
+            Add(inner, "span", className: "c");
+            Add(inner, "p");
+            Add(body, "span");
+        });
+    }
+
     [Fact]
     public void A_Sheet_Added_After_The_First_Cascade_Rebuilds_The_Index()
     {
@@ -330,13 +353,49 @@ public sealed class CssCascadeRuleIndexTests
             });
     }
 
+    /// <summary>
+    /// Most rules for a scoping root name no class or id: declarations directly in an <c>@scope</c> have a
+    /// <c>:where(:scope)</c>. What they reach has to match the <c>&lt;scope-start&gt;</c>, so they are filed
+    /// under what that names. Only the last three are left for every element: one with a selector that is not
+    /// for the root, and those of an <c>@scope</c> that can start anywhere.
+    /// </summary>
+    [Fact]
+    public void The_Index_Files_Rules_For_A_Scoping_Root_Under_The_Scope_Start()
+    {
+        var index = CssCascadeRuleIndex.Build(
+            [new(new CssParser().ParseStyleSheet(
+                """
+                @scope (.card, #main > .c) {
+                  color: red;
+                  :scope:hover, &::before, .dark :scope { color: green; }
+                  > p { color: blue; }
+                  :scope, * { color: black; }
+                }
+                @scope (.card, [data-x]) { color: pink; :scope { color: grey; } }
+                """), CssOrigin.Author)],
+            _ => true,
+            _ => true);
+
+        Assert.Equal(6, index.RuleCount);
+        Assert.Equal(3, index.UniversalRuleCount);
+
+        var (_, _, body) = NewDocument();
+        var candidates = new List<int>();
+        index.CollectCandidates(Add(body, "div", className: "card"), candidates);
+        Assert.Equal([0, 1, 3, 4, 5], candidates);
+        index.CollectCandidates(Add(body, "div", className: "c"), candidates);
+        Assert.Equal([0, 1, 3, 4, 5], candidates);
+        index.CollectCandidates(Add(body, "p"), candidates);
+        Assert.Equal([2, 3, 4, 5], candidates);
+    }
+
     /// <summary>The other half of the claim: a rule is read once, and a selector that reaches nothing is not kept.</summary>
     [Fact]
     public void A_Rule_Is_Read_Once_And_Says_What_It_Is_For()
     {
         var index = CssCascadeRuleIndex.Build(
             [new(new CssParser().ParseStyleSheet(
-                "div, .c::before, p:AFTER, a::before:hover, x-button::part(label)::before, li::marker { color: red; }"), CssOrigin.Author)],
+                "div, .c::before, p:AFTER, a::before:hover, x-button::part(label)::placeholder, li::marker { color: red; }"), CssOrigin.Author)],
             _ => true,
             _ => true);
 
@@ -346,6 +405,61 @@ public sealed class CssCascadeRuleIndexTests
         Assert.Equal(["0,0,1", "0,1,1", "0,0,2", "0,0,2"], targets.Select(target =>
             $"{target.Specificity.Ids},{target.Specificity.Classes},{target.Specificity.Types}"));
         Assert.Same(targets, index.TargetsAt(0));
+    }
+
+    /// <summary>What it sets is found out once as well, and with it which of its declarations count.</summary>
+    [Fact]
+    public void A_Rule_Is_Read_Once_And_Says_What_It_Sets()
+    {
+        var index = CssCascadeRuleIndex.Build(
+            [new(new CssParser().ParseStyleSheet(
+                "div { color: red; margin-inline: 1px 2px; position: wobble; -webkit-box-sizing: border-box; margin-block: bogus; }"), CssOrigin.Author)],
+            _ => true,
+            _ => true);
+        Assert.Equal(0, index.CheckedRuleCount);
+
+        var declarations = index.DeclarationsAt(0);
+
+        Assert.Equal(
+            [
+                "color: red ()",
+                "margin-inline: 1px 2px (margin-inline-start: 1px, margin-inline-end: 2px)",
+                "position: wobble invalid",
+                "-webkit-box-sizing: border-box (box-sizing: border-box)",
+                "margin-block: bogus invalid",
+            ],
+            declarations.Select(static item => $"{item.Declaration.Name}: {item.Declaration.Value.Text} " +
+                (item.IsValid ? $"({string.Join(", ", item.Others.Select(static other => $"{other.Name}: {other.Value}"))})" : "invalid")));
+        Assert.Same(declarations, index.DeclarationsAt(0));
+        Assert.Equal(1, index.CheckedRuleCount);
+    }
+
+    /// <summary>
+    /// Only for the rules that match an element, and for those once: neither the next element asks again nor the
+    /// next style, also when the document has changed.
+    /// </summary>
+    [Fact]
+    public void Only_The_Declarations_Of_A_Rule_That_Matches_Are_Checked()
+    {
+        var (_, _, body) = NewDocument();
+        var first = Add(body, "div", className: "c");
+        var second = Add(body, "div", className: "c");
+        var engine = new CssStyleEngine();
+        engine.AddStyleSheet(new CssParser().ParseStyleSheet(
+            "div { color: red; } .c { margin: 1px; } .c.d { margin: 2px; } .c::before { margin: 3px; } .absent { margin: 4px; }"));
+        Assert.Equal(0, engine.CheckedRuleCount);
+
+        engine.GetCascadedStyle(first);
+        Assert.Equal(2, engine.CheckedRuleCount);
+        engine.GetComputedStyle(second);
+        engine.GetSparseComputedStyle(second);
+        Assert.Equal(2, engine.CheckedRuleCount);
+
+        engine.GetCascadedStyle(first, "::before");
+        Assert.Equal(3, engine.CheckedRuleCount);
+        second.SetAttribute("class", "c d");
+        Assert.Equal("2px", engine.GetCascadedStyle(second)["margin-top"]);
+        Assert.Equal(4, engine.CheckedRuleCount);
     }
 
     [Fact]

@@ -37,6 +37,56 @@ public static class CssSelectorParser
         return namesPseudoElement;
     }
 
+    /// <summary>
+    /// Whether <paramref name="selector"/>, one of an <c>@scope</c>, is relative to the scoping root without
+    /// saying so (CSS Cascade 6 §"scoped-rules"): <c>.a</c> is <c>:scope .a</c> there, and <c>&gt; .a</c> is
+    /// <c>:scope &gt; .a</c>. One that names <c>:scope</c> says where the root is, and may ask for something
+    /// outside of it, as <c>.dark :scope .a</c> does, unless it starts with a combinator.
+    /// </summary>
+    public static bool IsRelativeToScope(string selector)
+    {
+        ArgumentNullException.ThrowIfNull(selector);
+        return selector.AsSpan().TrimStart() is ['>' or '+' or '~', ..] || !NamesScope(selector);
+    }
+
+    /// <summary>
+    /// Whether <paramref name="selector"/> names <c>:scope</c>, wherever that is: like the nesting selector, it
+    /// counts in an argument too, and even in one that is not valid.
+    /// </summary>
+    internal static bool NamesScope(string selector)
+    {
+        // Hardly any has a colon.
+        if (!selector.Contains(':'))
+            return false;
+
+        var index = 0;
+        while (index < selector.Length)
+        {
+            switch (selector[index])
+            {
+                case '"' or '\'':
+                    index = SkipString(selector, index);
+                    break;
+                case '\\':
+                    index = ConsumeEscape(selector, index);
+                    break;
+                case ':':
+                    var isPseudoElement = index + 1 < selector.Length && selector[index + 1] == ':';
+                    var nameStart = index + (isPseudoElement ? 2 : 1);
+                    index = ConsumeName(selector, nameStart);
+                    if (!isPseudoElement && RendererStyleQueries.UnescapeIdentifier(selector[nameStart..index])
+                            .Equals("scope", StringComparison.OrdinalIgnoreCase))
+                        return true;
+                    break;
+                default:
+                    index++;
+                    break;
+            }
+        }
+
+        return false;
+    }
+
     /// <summary>The specificity of the most specific selector in <paramref name="list"/>.</summary>
     /// <param name="isForgiving">
     /// Whether the list is that of an <c>:is()</c>, which drops the selectors that are not valid in it. One
@@ -580,6 +630,10 @@ public static class CssSelectorParser
                             // the p is in, and so is no key for it.
                             case "slotted" when isElement:
                                 onlyBranch = OnlySelectorOf(argument);
+                                return CssSelectorKey.Universal;
+
+                            // And `x-tabs::part(label)` for something inside of the tabs, whatever it is.
+                            case "part" when isElement:
                                 return CssSelectorKey.Universal;
 
                             case "is" or "where":

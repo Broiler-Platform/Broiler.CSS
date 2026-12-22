@@ -66,11 +66,12 @@ public sealed class CssStyleScopeBuilder(CssStyleEngine engine, ICssStyleSheetLo
         }
 
         /// <summary>
-        /// The shadow tree the sheet belongs to, or <c>null</c> for one of the page. A sheet with a tree is an
+        /// The root of the tree the sheet belongs to: the document, or a shadow root. A sheet with one is an
         /// author's, whatever <see cref="Origin"/> says, and applies as
-        /// <see cref="CssStyleEngine.AddStyleSheet(CssStyleSheet, DomShadowRoot)"/> describes.
+        /// <see cref="CssStyleEngine.AddStyleSheet(CssStyleSheet, DomNode)"/> describes. One without it, with
+        /// <c>null</c>, applies to every element.
         /// </summary>
-        public DomShadowRoot? ShadowTree { get; init; }
+        public DomNode? Tree { get; init; }
     }
 
     /// <summary>
@@ -103,7 +104,7 @@ public sealed class CssStyleScopeBuilder(CssStyleEngine engine, ICssStyleSheetLo
                     var sheet = new CssParser().ParseStyleSheet(source.CssText);
                     if (_loader is not null)
                         sheet = CssImportResolver.ResolveImports(sheet, _loader, source.BaseUrl);
-                    if (source.ShadowTree is { } tree)
+                    if (source.Tree is { } tree)
                         _engine.AddStyleSheet(sheet, tree);
                     else
                         _engine.AddStyleSheet(sheet, source.Origin);
@@ -134,8 +135,8 @@ public sealed class CssStyleScopeBuilder(CssStyleEngine engine, ICssStyleSheetLo
             hash.Add(source.Origin);
             if (source.BaseUrl is not null)
                 hash.Add(source.BaseUrl, StringComparer.Ordinal);
-            if (source.ShadowTree is not null)
-                hash.Add(RuntimeHelpers.GetHashCode(source.ShadowTree));
+            if (source.Tree is not null)
+                hash.Add(RuntimeHelpers.GetHashCode(source.Tree));
         }
         return hash.ToHashCode();
     }

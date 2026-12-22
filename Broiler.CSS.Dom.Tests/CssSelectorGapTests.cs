@@ -24,11 +24,13 @@ public sealed class CssSelectorGapTests
     [InlineData("details[open] > summary, input:checked + label, :root")]
     [InlineData("p::before, p:after, li::marker, ::selection, dialog::backdrop")]
     [InlineData("a:any-link:has(> img)")]
+    [InlineData("a:-webkit-any-link, p:not(:-WebKit-Any-Link)")]
     [InlineData("input:placeholder-shown + label")]
     [InlineData("[type=checkbox]:indeterminate, input:checked:default, :read-only:not(:read-write), :in-range ~ :out-of-range")]
     [InlineData("video:paused:not(:muted)")]
     [InlineData("a[title=\"::x\"], a[title='::x']:before")]
     [InlineData("::slotted(p), .bar > slot[name=tab]::slotted(.note:not(b))::before")]
+    [InlineData("::part(label), .bar > x-tabs::part(label active):not(:checked)::before")]
     [InlineData("a[title=\"]:x\"], a:not([title=\"[\"]:first-child), a[title=']:x']:before")]
     public void A_Modeled_Selector_Has_No_Gaps(string selector) => Assert.Empty(Gaps(selector));
 
@@ -39,6 +41,7 @@ public sealed class CssSelectorGapTests
     [InlineData(":host(::before)", "Invalid :host(::before)")]
     [InlineData(":host(:before)", "Invalid :host(:before)")]
     [InlineData(":host(.a, .b)", "Invalid :host(.a, .b)")]
+    [InlineData(":host(.a,)", "Invalid :host(.a,)")]
     [InlineData("::slotted(p:defined)", "Guessed :defined")]
     [InlineData("slot:defined::slotted(p)", "Guessed :defined")]
     [InlineData("::slotted(p b)", "UnstyledPseudoElement ::slotted(p b)")]
@@ -71,7 +74,8 @@ public sealed class CssSelectorGapTests
     [InlineData("p:before:hover", "UnstyledPseudoElement :before:hover")]
     [InlineData("li:marker", "Invalid :marker")]
     [InlineData("p::before:not([title=\"::x\"])", "UnstyledPseudoElement ::before:not([title=\"::x\"])")]
-    [InlineData("::part(label)::before", "UnstyledPseudoElement ::part(label)::before")]
+    [InlineData("::part(label):first-child", "UnstyledPseudoElement ::part(label):first-child")]
+    [InlineData("x-tabs::part(label):hover", "Interactive :hover")]
     [InlineData("::part(label)::placeholder", "UnstyledPseudoElement ::part(label)::placeholder")]
     [InlineData("li:before::marker", "UnstyledPseudoElement :before::marker")]
     [InlineData(":is(.btn, .btn::before).x", "UnstyledPseudoElement ::before")]
@@ -132,6 +136,9 @@ public sealed class CssSelectorGapTests
         div.SetAttribute("lang", "en");
         document.AppendChild(div);
         div.AppendChild(document.CreateElement("span"));
+        // Where `:host` is a guess: inside a shadow tree. The text does not tell where it is from.
+        var inside = document.CreateElement("div");
+        div.AttachShadow(DomShadowRootMode.Open).AppendChild(inside);
         var matcher = new CssSelectorMatcher();
 
         var names = CssSelectorMatcher.RecognizedPseudoClassNames
@@ -154,7 +161,7 @@ public sealed class CssSelectorGapTests
             }
 
             var selector = "div:" + name + Argument(name);
-            var answered = matcher.TryMatch(div, selector, out var matches);
+            var answered = matcher.TryMatch(name is "host" or "host-context" ? inside : div, selector, out var matches);
             var expected = kind switch
             {
                 CssSelectorGapKind.Guessed => !answered,

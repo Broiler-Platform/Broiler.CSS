@@ -6,7 +6,7 @@ using System.Text;
 namespace Broiler.CSS.Dom;
 
 // Value resolution for the cascade/computed-style engine: the CSS-wide keywords,
-// var() and env() substitution, and relative font weights. Like Shorthands,
+// var() and env() substitution, relative font weights, and writing modes. Like Shorthands,
 // Validation and MediaQueries, which hold the other value transforms, these work on
 // strings and string dictionaries, never on the DOM, so they are deterministic and
 // unit-testable in isolation.
@@ -42,13 +42,13 @@ public sealed partial class CssStyleEngine
         IDictionary<string, string> computed,
         Lazy<IReadOnlyDictionary<string, string>?> parentProps)
     {
-        // "inherit" is preserved here: it is folded to the parent's computed value
-        // after shorthand expansion (FoldInheritKeyword), which is the only point
-        // at which a `font: inherit` has become the longhands it stands for.
+        // "inherit" is preserved here: FoldInheritKeyword folds it to the parent's
+        // computed value, which the sparse-inheritance projection leaves to its consumer.
         foreach (var (key, value) in SnapshotWhere(computed, static (key, value) =>
             !IsCustomProperty(key) && IsCssWideKeyword(value) && !IsKeyword(value, "inherit")))
         {
-            // `unset` and the revert keywords inherit an inherited property; `initial` never does.
+            // `unset` inherits an inherited property; `initial` never does. A revert keyword is still here
+            // only if nothing is below its declaration (CascadeSlot.RollBack), and is `unset` then.
             var replacement = !IsKeyword(value, "initial") && IsInheritedCssProperty(key) &&
                 parentProps.Value is { } parent && parent.TryGetValue(key, out var inherited)
                 ? inherited
@@ -125,15 +125,15 @@ public sealed partial class CssStyleEngine
             int fnIndex = FindNextSubstitutionFunction(value, position, out bool isEnv);
             if (fnIndex < 0)
             {
-                sb.Append(value, position, value.Length - position);
+                Append(value.AsSpan(position));
                 break;
             }
 
-            sb.Append(value, position, fnIndex - position);
+            Append(value.AsSpan(position, fnIndex - position));
 
             // Both "var(" and "env(" carry a 3-character name before the '('.
             int openParenIndex = fnIndex + 3;
-            int closeParenIndex = FindMatchingClosingParen(value, openParenIndex);
+            int closeParenIndex = CssSyntax.FindMatching(value, openParenIndex, '(', ')');
             if (closeParenIndex < 0)
             {
                 string inner = value[(openParenIndex + 1)..];
@@ -150,7 +150,7 @@ public sealed partial class CssStyleEngine
                 }
                 else
                 {
-                    sb.Append(recovered);
+                    Append(recovered);
                     changed = true;
                 }
                 break;
@@ -176,7 +176,7 @@ public sealed partial class CssStyleEngine
             }
             else
             {
-                sb.Append(replacement);
+                Append(replacement);
                 changed = true;
                 isOpen = isOpen || (depth == 0 && !isCustom &&
                     !ReferenceEquals(CssSyntax.CloseOpenConstructs(replacement), replacement));
@@ -197,32 +197,97 @@ public sealed partial class CssStyleEngine
         if (!changed)
             return value;
         return isOpen ? CssSyntax.CloseOpenConstructs(sb.ToString()) : sb.ToString();
+
+        // A function stands for whole tokens. What touches it, as in `var(--a)0`, is another one, and white
+        // space keeps the two from being read as one. A calculation is no exception: it can become a number.
+        void Append(ReadOnlySpan<char> text)
+        {
+            if (sb.Length > 0 && text.Length > 0 &&
+                (CssSyntax.IsNameCharacter(sb[^1]) || sb[^1] is '%' or ')') &&
+                (CssSyntax.IsNameCharacter(text[0]) || text[0] is '.' or '+' or '%'))
+            {
+                sb.Append(' ');
+            }
+
+            sb.Append(text);
+        }
     }
 
     private static string ResolveVarFunction(string inner, Func<string, string?> valueOf, int depth)
     {
-        string propertyName = inner.Trim();
-        string fallback = string.Empty;
-        bool hasFallback = false;
-
-        int commaIndex = FindTopLevelChar(inner, ',');
-        if (commaIndex >= 0)
-        {
-            propertyName = inner[..commaIndex].Trim();
-            fallback = inner[(commaIndex + 1)..].Trim();
-            hasFallback = true;
-        }
-
+        var (propertyName, fallback) = SplitFallback(inner);
         if (!propertyName.StartsWith("--", StringComparison.Ordinal))
             return $"var({inner})";
 
         // The fallback stands in for a property that is missing or guaranteed-invalid, and not for
         // one that is merely empty.
         var propertyValue = valueOf(propertyName);
-        if (hasFallback && propertyValue is null or CustomPropertyInvalidMarker)
+        if (fallback is not null && propertyValue is null or CustomPropertyInvalidMarker)
             return ResolveKnownCustomProperties(fallback, valueOf, depth);
 
         return propertyValue ?? $"var({inner})";
+    }
+
+    /// <summary>
+    /// The name in the arguments of a <c>var()</c> or an <c>env()</c>, and the fallback behind it, which is
+    /// null if there is none. It can be empty.
+    /// </summary>
+    private static (string Name, string? Fallback) SplitFallback(string inner)
+    {
+        int commaIndex = FindTopLevelChar(inner, ',');
+        return commaIndex < 0
+            ? (inner.Trim(), null)
+            : (inner[..commaIndex].Trim(), inner[(commaIndex + 1)..].Trim());
+    }
+
+    /// <summary>
+    /// A <c>var()</c> for the property <paramref name="Name"/>, and in <paramref name="Next"/> the index of the
+    /// first one behind it that is not in its fallback.
+    /// </summary>
+    private readonly record struct CustomPropertyReference(string Name, int Next);
+
+    /// <summary>
+    /// Every <c>var()</c> in <paramref name="value"/>, in the order in which
+    /// <see cref="ResolveKnownCustomProperties"/> comes upon them. Those in a fallback follow the one that it
+    /// belongs to, whether it is used or not.
+    /// </summary>
+    private static List<CustomPropertyReference> ReferencesIn(string value)
+    {
+        var references = new List<CustomPropertyReference>();
+        Collect(value, depth: 0);
+        return references;
+
+        void Collect(string value, int depth)
+        {
+            if (depth > MaxFallbackNesting)
+                return;
+
+            int position = 0;
+            while (position < value.Length)
+            {
+                int fnIndex = FindNextSubstitutionFunction(value, position, out bool isEnv);
+                if (fnIndex < 0)
+                    return;
+
+                int openParenIndex = fnIndex + 3;
+                int closeParenIndex = CssSyntax.FindMatching(value, openParenIndex, '(', ')');
+                if (closeParenIndex < 0)
+                    closeParenIndex = value.Length;
+
+                position = closeParenIndex + 1;
+                var (name, fallback) = SplitFallback(value[(openParenIndex + 1)..closeParenIndex]);
+                if (isEnv ? TryGetUaEnvironmentValue(name, out _) : !name.StartsWith("--", StringComparison.Ordinal))
+                    continue;
+
+                int index = references.Count;
+                if (!isEnv)
+                    references.Add(default);
+                if (fallback is not null)
+                    Collect(fallback, depth + 1);
+                if (!isEnv)
+                    references[index] = new CustomPropertyReference(name, references.Count);
+            }
+        }
     }
 
     // ---- env() resolution --------------------------------------------------
@@ -272,36 +337,23 @@ public sealed partial class CssStyleEngine
     // earlier cascaded declaration.
     private static string ResolveEnvFunction(string inner, Func<string, string?> valueOf, int depth)
     {
-        string nameSpec = inner.Trim();
-        string fallback = string.Empty;
-        bool hasFallback = false;
-
-        int commaIndex = FindTopLevelChar(inner, ',');
-        if (commaIndex >= 0)
-        {
-            nameSpec = inner[..commaIndex].Trim();
-            fallback = inner[(commaIndex + 1)..].Trim();
-            hasFallback = true;
-        }
-
-        // A dimensional env() name may carry integer indices
-        // (e.g. env(viewport-segment-width 0 0)); the leading identifier names it.
-        string name = nameSpec;
-        int firstWhitespace = nameSpec.IndexOfAny([' ', '\t', '\n', '\r', '\f']);
-        if (firstWhitespace >= 0)
-            name = nameSpec[..firstWhitespace];
-
+        var (name, fallback) = SplitFallback(inner);
         if (TryGetUaEnvironmentValue(name, out var uaValue))
             return uaValue;
 
-        if (hasFallback)
-            return ResolveKnownCustomProperties(fallback, valueOf, depth);
-
-        return CustomPropertyInvalidMarker;
+        return fallback is null
+            ? CustomPropertyInvalidMarker
+            : ResolveKnownCustomProperties(fallback, valueOf, depth);
     }
 
     private static bool TryGetUaEnvironmentValue(string name, out string value)
     {
+        // A dimensional env() name may carry integer indices
+        // (e.g. env(viewport-segment-width 0 0)); the leading identifier names it.
+        int firstWhitespace = name.IndexOfAny([' ', '\t', '\n', '\r', '\f']);
+        if (firstWhitespace >= 0)
+            name = name[..firstWhitespace];
+
         switch (name.ToLowerInvariant())
         {
             case "safe-area-inset-top":
@@ -320,30 +372,14 @@ public sealed partial class CssStyleEngine
         }
     }
 
-    private static int FindMatchingClosingParen(string value, int openParenIndex)
-    {
-        int depth = 0;
-        for (int i = openParenIndex; i < value.Length; i++)
-        {
-            if (value[i] == '(')
-                depth++;
-            else if (value[i] == ')')
-            {
-                depth--;
-                if (depth == 0)
-                    return i;
-            }
-        }
-
-        return -1;
-    }
-
     private static int FindTopLevelChar(string value, char target)
     {
         int depth = 0;
         for (int i = 0; i < value.Length; i++)
         {
-            if (value[i] == '(')
+            if (value[i] == '\\')
+                i++;
+            else if (value[i] == '(')
                 depth++;
             else if (value[i] == ')')
                 depth--;
@@ -409,4 +445,26 @@ public sealed partial class CssStyleEngine
         < 750 => 400,
         _ => 700,
     };
+
+    // ---- Writing mode ------------------------------------------------------
+
+    /// <summary>
+    /// Makes a <c>writing-mode</c> the keyword it computes to, which for a legacy one is another.
+    /// </summary>
+    /// <remarks>
+    /// The cascade has dropped every declaration of something else, so what is no writing mode here came
+    /// out of a <c>var()</c> or an <c>env()</c>. That is invalid at computed-value time, and the property
+    /// inherits as if it were not declared. No earlier declaration comes back for it.
+    /// </remarks>
+    private static void ResolveWritingMode(IDictionary<string, string> computed)
+    {
+        // `inherit` is folded later, and in the sparse-inheritance projection not at all.
+        if (!computed.TryGetValue("writing-mode", out var value) || IsKeyword(value, "inherit"))
+            return;
+
+        if (CssWritingMode.Normalize(value) is { } keyword)
+            computed["writing-mode"] = keyword;
+        else
+            computed.Remove("writing-mode");
+    }
 }

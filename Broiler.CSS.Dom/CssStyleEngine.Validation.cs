@@ -17,8 +17,12 @@ public sealed partial class CssStyleEngine
     /// CSS error recovery: returns <c>false</c> for values that are clearly
     /// invalid for the given property, so an invalid declaration is dropped and a
     /// previously cascaded valid value wins (CSS Syntax §4 / CSS 2.1 §4.1.8). Only
-    /// properties with a closed set of keyword values are validated; everything
-    /// else accepts any non-empty value, and a custom property an empty one too.
+    /// properties with a closed set of keyword values are validated, and the
+    /// flow-relative ones; everything else accepts any non-empty value, and a
+    /// custom property an empty one too.
+    /// Nothing is valid for <c>-ms-</c>, <c>-moz-</c> and <c>-o-writing-mode</c>,
+    /// and a <c>{}</c> block (<see cref="CssParser.HasStrayBlock"/>) only for a
+    /// custom property.
     /// The supplied value must already have its <c>!important</c> flag stripped (the
     /// engine tracks importance separately).
     /// </summary>
@@ -32,16 +36,50 @@ public sealed partial class CssStyleEngine
         if (string.IsNullOrWhiteSpace(value))
             return value is not null && IsCustomProperty(property);
 
+        // Chromium ignores these names, whatever they are given. Here they would count for writing-mode, as
+        // the cascade and its consumers file each prefixed name under the plain one: pages carry
+        // `-ms-writing-mode: tb-rl` for old Internet Explorer next to the standard property. Every
+        // declaration is asked, and few start like that.
+        if (property.StartsWith('-') && (IsKeyword(property, "-ms-writing-mode") ||
+            IsKeyword(property, "-moz-writing-mode") || IsKeyword(property, "-o-writing-mode")))
+        {
+            return false;
+        }
+
         var v = value.Trim().ToLowerInvariant();
 
         // CSS-wide keywords are always valid.
         if (IsCssWideKeyword(v))
             return true;
 
+        // The parser drops such a declaration, but it has not seen what a var() puts together or a script sets.
+        if (!IsCustomProperty(property) && CssParser.HasStrayBlock(v))
+            return false;
+
         // Custom-property references and env() are validated after substitution,
         // not during raw cascade, so keep them for the later resolution step.
         if (ContainsSubstitutionFunction(v))
             return true;
+
+        // A flow-relative property is checked in full. It wins over a physical one that it comes after, and an invalid
+        // `padding-inline-start` would take the place of a valid `padding-left`, which itself still takes nearly any
+        // value. In quirks mode, too, it has no length without a unit.
+        if (CssFlow.IsLogical(property))
+        {
+            if (HasUnitlessNonZeroLength(v) || !IsLogicalValue(property, SeparateParts(v)))
+                return false;
+
+            // The checks that follow know the physical names only, and are the same for each side.
+            property = CssFlow.Initial.PhysicalNameOf(property) ?? property;
+        }
+
+        // A width and a height have a grammar of their own, and the checks of other lengths would find nothing
+        // more. Acid2 has one of them: its `width: 200` must yield to the earlier `width: 2em`, and honouring the
+        // bare number stretched the bottom line of the face nearly three times its width. In quirks mode a unit can
+        // be missing.
+        var isLengthPercentage = IsLengthPercentageProperty(property);
+        if (isLengthPercentage && (IsKeyword(property, "width") || IsKeyword(property, "height")))
+            return IsSizeValue(v) || (CssDocumentMode.QuirksMode && IsUnitlessSize(v));
 
         // CSS Values 4 §10 (calc-type-checking): inside a min()/max()/clamp() used
         // in a <length-percentage> context every argument must itself resolve to a
@@ -53,18 +91,16 @@ public sealed partial class CssStyleEngine
         // yields to the earlier `height: min(100%)`). calc() is intentionally not
         // checked: a <number> is a valid operand there (e.g. `calc(100% / 3)`), and
         // that number can come from a comparison (e.g. `calc(10px * max(1, 2))`).
-        if (IsLengthPercentageProperty(property) && ComparisonMathFunctionHasBareNumberArgument(v) &&
+        if (isLengthPercentage && ComparisonMathFunctionHasBareNumberArgument(v) &&
             !Array.TrueForAll(SplitCssValues(v), CssLengthParser.IsValidLength))
         {
             return false;
         }
 
         // CSS2.1 §4.3.2: outside quirks mode the unit identifier may only be omitted for a
-        // zero length, so `width: 200` is a parse error and the declaration is dropped.
-        // Acid2 checks it — `.parser { width: 200 }` must yield to the earlier `width: 2em`,
-        // and honouring the bare number stretched the bottom line of the face nearly three
-        // times its width. In quirks mode the unitless-length quirk keeps it valid.
-        if (IsLengthPercentageProperty(property)
+        // zero length, so `margin-left: 200` is a parse error and the declaration is dropped.
+        // In quirks mode the unitless-length quirk keeps it valid.
+        if (isLengthPercentage
             && !CssDocumentMode.QuirksMode
             && HasUnitlessNonZeroLength(v))
         {
@@ -179,6 +215,16 @@ public sealed partial class CssStyleEngine
             case "box-sizing":
                 return v is "content-box" or "border-box";
 
+            case "direction":
+                return v is "ltr" or "rtl";
+
+            case "writing-mode":
+                return CssWritingMode.Normalize(v) is not null;
+
+            case "-webkit-writing-mode":
+                // By this name Chromium takes neither the legacy keywords nor the sideways ones.
+                return v is "horizontal-tb" or "vertical-rl" or "vertical-lr";
+
             case "cursor":
                 return v is "auto" or "default" or "none" or "context-menu"
                     or "help" or "pointer" or "progress" or "wait"
@@ -199,7 +245,11 @@ public sealed partial class CssStyleEngine
                     or "none";
 
             case "border-style":
-                return IsBorderStyleList(v);
+                return IsBorderStyleList(v, 4);
+
+            case "border-block-style":
+            case "border-inline-style":
+                return IsBorderStyleList(v, 2);
 
             case "border-top-style":
             case "border-right-style":
@@ -231,6 +281,8 @@ public sealed partial class CssStyleEngine
             case "color":
             case "background-color":
             case "border-color":
+            case "border-block-color":
+            case "border-inline-color":
             case "border-top-color":
             case "border-right-color":
             case "border-bottom-color":
@@ -344,7 +396,71 @@ public sealed partial class CssStyleEngine
         return true;
     }
 
-    // CSS Conditional 5 §container-shorthand: <'container-name'> [ / <'container-type'> ]?
+    /// <summary>
+    /// Whether <paramref name="value"/>, in which white space separates the parts, is one for
+    /// <paramref name="property"/>, which is flow-relative. A unit or a function that the engine does not know
+    /// passes.
+    /// </summary>
+    private static bool IsLogicalValue(string property, string value)
+    {
+        if (CssFlow.LonghandsOf(property) is not null)
+            return FitsShorthand(property, value);
+
+        property = property.ToLowerInvariant();
+        var isIntrinsic = property.StartsWith("contain-intrinsic-", StringComparison.Ordinal);
+        var parts = SplitCssValues(value);
+
+        // [ auto ]? [ none | <length [0,∞]> ]
+        if (isIntrinsic && parts is ["auto", _])
+            parts = parts[1..];
+        if (parts is not [var part])
+            return false;
+
+        if (isIntrinsic)
+            return part == "none" || (part is not ("thin" or "medium" or "thick") && IsLineWidth(part));
+
+        return property switch
+        {
+            "inline-size" or "block-size" => true, // Checked in full by the physical name, too.
+            "min-inline-size" or "min-block-size" => IsSizeValue(part),
+            "max-inline-size" or "max-block-size" => part == "none" || (part != "auto" && IsSizeValue(part)),
+
+            // The start and the end of an axis take what the shorthand for the two takes once.
+            _ => FitsShorthand(property.Replace("-start", "").Replace("-end", ""), part),
+        };
+    }
+
+    /// <summary>
+    /// CSS Sizing 4: <c>auto | &lt;length-percentage [0,∞]&gt; | min-content | max-content | fit-content |
+    /// stretch</c>, and the older names that Chromium has for the last four. The arguments of <c>calc-size()</c>
+    /// are not checked.
+    /// </summary>
+    /// <remarks>
+    /// An invalid size has to be dropped here, in the cascade. It would win over the valid one before it, and
+    /// layout gives a box no width at all if it cannot read the one it gets. It cannot read all of the valid
+    /// ones either, such as <c>stretch</c>, but those are up to layout.
+    /// </remarks>
+    private static bool IsSizeValue(string value) =>
+        value is "auto" or "min-content" or "max-content" or "fit-content" or "stretch"
+            or "-webkit-min-content" or "-webkit-max-content" or "-webkit-fit-content" or "-webkit-fill-available" ||
+        (CssLengthParser.IsLengthPercentage(value) && !IsBelowZero(value)) ||
+        (value.StartsWith("calc-size(", StringComparison.Ordinal) && IsFunctionToken(value));
+
+    /// <summary>
+    /// Whether <paramref name="length"/> is written as a number below 0, which <c>-0px</c> is not. A calculation
+    /// is brought into range.
+    /// </summary>
+    private static bool IsBelowZero(string length) =>
+        length.StartsWith('-') && length.AsSpan(1).TrimStart("0.") is [>= '1' and <= '9', ..];
+
+    /// <summary>A number by itself, which quirks mode reads as pixels. A calculation is none.</summary>
+    private static bool IsUnitlessSize(string value) =>
+        CssValueParser.TryParseNumeric(value, out var number) && number is { Unit: CssUnit.None, Number: >= 0 };
+
+    /// <summary>
+    /// CSS Conditional 5 §container-shorthand:
+    /// <c>&lt;'container-name'&gt; [ / &lt;'container-type'&gt; ]?</c>.
+    /// </summary>
     private static bool IsContainerShorthand(string value)
     {
         var (name, type) = SplitContainerShorthand(value);
@@ -470,10 +586,10 @@ public sealed partial class CssStyleEngine
         return caseSeen || fullWidth || fullSizeKana;
     }
 
-    private static bool IsBorderStyleList(string value)
+    private static bool IsBorderStyleList(string value, int maximum)
     {
         var parts = SplitCssValues(value);
-        return parts.Length is >= 1 and <= 4 && parts.All(IsBorderStyleKeyword);
+        return parts.Length > 0 && parts.Length <= maximum && parts.All(IsBorderStyleKeyword);
     }
 
     private static bool IsBorderStyleKeyword(string value) =>
@@ -488,22 +604,18 @@ public sealed partial class CssStyleEngine
     // be a bare <number>. Kept deliberately conservative — the core sizing, inset,
     // margin, padding, gap and text-indent/flex-basis families — so the
     // calc-type-checking rejection in IsAcceptableDeclarationValue can only drop a
-    // value that is genuinely invalid, never one the renderer would have honoured.
+    // value that is genuinely invalid, never one the renderer would have honoured. A flow-relative
+    // longhand is asked for by its physical name.
     private static readonly HashSet<string> LengthPercentageProperties = new(StringComparer.OrdinalIgnoreCase)
     {
         "width", "height",
         "min-width", "min-height", "max-width", "max-height",
-        "inline-size", "block-size",
-        "min-inline-size", "min-block-size", "max-inline-size", "max-block-size",
         "top", "right", "bottom", "left",
         "inset", "inset-block", "inset-inline",
-        "inset-block-start", "inset-block-end", "inset-inline-start", "inset-inline-end",
         "margin", "margin-top", "margin-right", "margin-bottom", "margin-left",
         "margin-block", "margin-inline",
-        "margin-block-start", "margin-block-end", "margin-inline-start", "margin-inline-end",
         "padding", "padding-top", "padding-right", "padding-bottom", "padding-left",
         "padding-block", "padding-inline",
-        "padding-block-start", "padding-block-end", "padding-inline-start", "padding-inline-end",
         "text-indent", "flex-basis",
         "gap", "row-gap", "column-gap",
         "grid-gap", "grid-row-gap", "grid-column-gap",
@@ -643,7 +755,7 @@ public sealed partial class CssStyleEngine
                     break;
 
                 var openParen = open + name.Length;
-                var closeParen = FindMatchingClosingParen(value, openParen);
+                var closeParen = CssSyntax.FindMatching(value, openParen, '(', ')');
                 if (closeParen < 0)
                     break;
 

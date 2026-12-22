@@ -185,7 +185,8 @@ public static class RendererStyleQueries
                 destination[family] = typeMap;
             }
 
-            var body = atRule.BlockText!;
+            // An `@` in a comment starts no block, and a comment behind the name of one is no part of it.
+            var body = CssSyntax.RemoveComments(atRule.BlockText!);
             for (var index = 0; index < body.Length;)
             {
                 var at = body.IndexOf('@', index);

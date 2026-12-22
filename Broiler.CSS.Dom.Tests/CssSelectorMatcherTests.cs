@@ -345,6 +345,93 @@ public sealed class CssSelectorMatcherTests
         Assert.True(matcher.Matches(checkbox, "input:enabled:checked"));
     }
 
+    // :scope is the scoping root wherever it is, and no other element's: `:has(:scope)` asks for one that has the
+    // root in it. It was the element itself there, which is never in itself. In `of S` there was no root at all.
+    [Theory]
+    [InlineData(":scope > .inner", true)]
+    [InlineData(".inner:not(:scope)", true)]
+    [InlineData(".inner:is(:scope > *, p)", true)]
+    [InlineData(".outer:has(:scope) .inner", true)]
+    [InlineData(".outer:has(> :scope > .inner) *", true)]
+    [InlineData(".inner:has(:scope)", false)]
+    [InlineData(".outer:has(:is(:scope > .outer)) .inner", false)]
+    [InlineData(".inner:nth-child(1 of :not(:scope))", true)]
+    [InlineData(":nth-child(1 of :scope) > .inner", true)]
+    [InlineData(".inner:nth-child(1 of :scope)", false)]
+    public void Scope_Is_The_Scoping_Root_Wherever_It_Is(string selector, bool expected)
+    {
+        var (outer, scope, inner) = NestedElements();
+        Assert.Equal("outer", outer.ClassName);
+
+        Assert.Equal(expected, new CssSelectorMatcher().Matches(inner, selector, scope));
+    }
+
+    // Where the parser leaves a `&` there is no style rule around it, and it is another :scope (CSS Nesting 1
+    // §"nest-selector"). It was passed over, and `& > .inner` asked for a parent of any kind.
+    [Theory]
+    [InlineData("& > .inner", true)]
+    [InlineData(".outer > & > *", true)]
+    [InlineData(".inner:not(&)", true)]
+    [InlineData(".outer:has(> &) .inner", true)]
+    [InlineData("&", false)]
+    [InlineData(".inner&", false)]
+    [InlineData("& & > .inner", false)]
+    [InlineData(".inner:is(&, p)", false)]
+    public void A_Nesting_Selector_Outside_Of_A_Style_Rule_Is_The_Scoping_Root(string selector, bool expected)
+    {
+        var (_, scope, inner) = NestedElements();
+
+        Assert.True(new CssSelectorMatcher().TryMatch(inner, selector, out var matches, scope));
+        Assert.Equal(expected, matches);
+    }
+
+    [Theory]
+    [InlineData("&", true)]
+    [InlineData("&&.scope:not(.inner)", true)]
+    [InlineData("div&", true)]
+    [InlineData("*&", true)]
+    // No type selector comes behind it: `&-primary` is Sass.
+    [InlineData("&div", false)]
+    [InlineData("&*", false)]
+    [InlineData("&-primary", false)]
+    public void A_Nesting_Selector_Can_Be_A_Part_Of_A_Compound(string selector, bool expected)
+    {
+        var (outer, scope, _) = NestedElements();
+
+        Assert.Equal(expected, new CssSelectorMatcher().Matches(scope, selector, scope));
+        Assert.False(new CssSelectorMatcher().Matches(outer, selector, scope));
+    }
+
+    // Selectors 4 §"the-scope-pseudo"
+    [Fact]
+    public void Without_A_Scoping_Root_Scope_Is_The_Root_Element()
+    {
+        var (outer, scope, inner) = NestedElements();
+        var matcher = new CssSelectorMatcher();
+
+        Assert.True(matcher.Matches(outer, ":scope"));
+        Assert.False(matcher.Matches(scope, ":scope"));
+        Assert.True(matcher.Matches(inner, ":scope > :not(:scope) > .inner"));
+        Assert.True(matcher.Matches(outer, ".outer:has(:is(:scope > .scope))"));
+        Assert.True(matcher.Matches(outer, "&"));
+        Assert.False(matcher.Matches(scope, "&"));
+    }
+
+    private static (DomElement Outer, DomElement Scope, DomElement Inner) NestedElements()
+    {
+        var document = new DomDocument();
+        var elements = Array.ConvertAll(new[] { "outer", "scope", "inner" }, name =>
+        {
+            var element = document.CreateElement("div");
+            element.ClassName = name;
+            return element;
+        });
+        document.AppendChild(elements[0]);
+        elements[0].AppendChild(elements[1]);
+        elements[1].AppendChild(elements[2]);
+        return (elements[0], elements[1], elements[2]);
+    }
+
     // The user-action pseudo-classes match what the state provider reports of the element itself, and
     // nothing at all without one: a still render has nothing hovered, pressed or focused.
     [Fact]
@@ -869,6 +956,7 @@ public sealed class CssSelectorMatcherTests
             Assert.True(matcher.Matches(fresh, ":link"));
             Assert.False(matcher.Matches(fresh, ":visited"));
             Assert.True(matcher.Matches(visited, ":any-link"));
+            Assert.True(matcher.Matches(visited, ":-webkit-any-link"));
 
             fresh.SetAttribute(CssElementStateMarkup.AttributeName, "visited");
             Assert.False(new CssSelectorMatcher().Matches(fresh, ":visited"));
@@ -879,6 +967,92 @@ public sealed class CssSelectorMatcherTests
         Assert.Equal(CssElementState.Target, CssElementStateMarkup.Parse("visited  target\tbogus"));
         Assert.Equal("target user-interacted user-edited",
             CssElementStateMarkup.Format(CssElementState.Target | CssElementState.UserInteracted | CssElementState.UserEdited | CssElementState.Visited));
+    }
+
+    // :-webkit-any-link is the older spelling of :any-link, and only a link matches either. The older one was
+    // guessed to match, like any other prefixed name: every element did, and TryMatch declined to answer. The
+    // answers are Chromium's.
+    [Theory]
+    [InlineData(":any-link", "a area")]
+    [InlineData(":-webkit-any-link", "a area")]
+    [InlineData("a:-WebKit-Any-Link", "a")]
+    [InlineData(":not(:any-link)", "form input label p link anchor")]
+    [InlineData(":not(:-webkit-any-link)", "form input label p link anchor")]
+    [InlineData("a:not(:-WebKit-Any-Link)", "anchor")]
+    public void Only_A_Link_Matches_Any_Link_In_Either_Spelling(string selector, string expected)
+    {
+        var (document, form) = NewForm();
+        form.Id = "form";
+        Control(document, form, "input", ("id", "input"));
+        Control(document, form, "label", ("id", "label"));
+        Control(document, form, "p", ("id", "p"));
+        Control(document, form, "a", ("id", "a"), ("href", "#"));
+        Control(document, form, "area", ("id", "area"), ("href", "#"));
+        // Neither is a link: it takes an <a> or an <area>, and an href on it.
+        Control(document, form, "link", ("id", "link"), ("href", "#"));
+        Control(document, form, "a", ("id", "anchor"));
+        var matcher = new CssSelectorMatcher();
+
+        var matched = document.Descendants().OfType<DomElement>().Where(element =>
+        {
+            Assert.True(matcher.TryMatch(element, selector, out var matches));
+            Assert.Equal(matches, matcher.Matches(element, selector));
+            return matches;
+        });
+
+        Assert.Equal(expected, string.Join(' ', matched.Select(element => element.Id)));
+    }
+
+    // An SVG <a> is a link through xlink:href as well as href. :link knew, and :any-link, which is every link,
+    // only looked for href. The answers are Chromium's.
+    [Theory]
+    [InlineData(":link")]
+    [InlineData(":any-link")]
+    [InlineData(":-webkit-any-link")]
+    public void An_Svg_Link_Is_One_Through_Either_Attribute(string selector)
+    {
+        var document = new DomDocument();
+        var link = document.CreateElementNS("http://www.w3.org/2000/svg", "a");
+        document.AppendChild(link);
+        var matcher = new CssSelectorMatcher();
+
+        Assert.False(matcher.Matches(link, selector));
+
+        link.SetAttribute("href", "#");
+        Assert.True(matcher.Matches(link, selector));
+
+        link.SetAttributeNS(DomNamespaces.XLink, "xlink:href", "#");
+        link.RemoveAttributeByQualifiedName("href");
+        Assert.True(matcher.Matches(link, selector));
+        Assert.False(matcher.Matches(link, $":not({selector})"));
+    }
+
+    // An SVG <a> is a link through an href in the XLink namespace, whatever its prefix. On an HTML element
+    // `xlink:href` is an attribute like any other, which the parser puts in no namespace. It was looked up by that
+    // name on every element, so an HTML <a> with nothing else was a link. The answers are Chromium's.
+    [Theory]
+    [InlineData(DomNamespaces.Svg, "a", DomNamespaces.XLink, "xlink:href", true)]
+    [InlineData(DomNamespaces.Svg, "a", DomNamespaces.XLink, "l:href", true)]
+    [InlineData(DomNamespaces.Svg, "a", null, "xlink:href", false)]
+    [InlineData(DomNamespaces.Svg, "area", DomNamespaces.XLink, "xlink:href", false)]
+    [InlineData(DomNamespaces.Html, "a", null, "xlink:href", false)]
+    [InlineData(DomNamespaces.Html, "a", DomNamespaces.XLink, "xlink:href", false)]
+    [InlineData(DomNamespaces.Html, "area", null, "xlink:href", false)]
+    public void An_Xlink_Href_Makes_A_Link_Of_An_Svg_A_Alone(
+        string elementNamespace, string name, string? attributeNamespace, string attribute, bool isLink)
+    {
+        var element = new DomDocument().CreateElementNS(elementNamespace, name);
+        if (attributeNamespace is null)
+            element.SetAttribute(attribute, "#");
+        else
+            element.SetAttributeNS(attributeNamespace, attribute, "#");
+        var matcher = new CssSelectorMatcher(new ElementStateProvider { States = { [element] = CssElementState.Visited } });
+
+        var matching = new[] { ":link", ":any-link", ":-webkit-any-link" }.Where(selector => matcher.Matches(element, selector));
+        Assert.Equal(isLink ? ":link :any-link :-webkit-any-link" : "", string.Join(' ', matching));
+
+        using (CssVisitedLinkMatching.Enter())
+            Assert.Equal(isLink, matcher.Matches(element, ":visited"));
     }
 
     /// <summary>

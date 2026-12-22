@@ -746,6 +746,20 @@ public sealed class CssCascadeLayerSortingTests
     // An identifier may need its escape, and a backslash in it is not one more escape.
     [InlineData(@"@layer \31 st, z; @layer z { #i { order: 2 } } @layer \31 st { @layer x { #i { order: 1 } } }", "2")]
     [InlineData(@"@layer a\\62, z, ab; @layer z { #i { order: 2 } } @layer a\\62  { @layer x { #i { order: 1 } } }", "2")]
+    // An escaped space at the end belongs to the name: `a\ ` is `a\20 `, and not `a`.
+    [InlineData(@"@layer a\ { } #i { order: 1 }", "1")]
+    [InlineData(@"@layer a\ { #i { order: 1 } }", "1")]
+    [InlineData(@"@layer a\20 , z; @layer z { #i { order: 2 } } @layer a\ { #i { order: 1 } }", "2")]
+    [InlineData(@"@layer a, z; @layer z { #i { order: 2 } } @layer a\ { #i { order: 1 } }", "1")]
+    // `default` is a name like any other, unlike for a container.
+    [InlineData("@layer default { #i { order: 1 } }", "1")]
+    [InlineData("@layer z, default; @layer default { #i { order: 1 } } @layer z { #i { order: 2 } }", "1")]
+    [InlineData(@"@layer z, d\65 fault.x; @layer default { @layer x { #i { order: 1 } } } @layer z { #i { order: 2 } }", "1")]
+    [InlineData("@layer default, z, DEFAULT; @layer z { #i { order: 2 } } @layer DEFAULT { #i { order: 1 } }", "1")]
+    [InlineData(@"@import url(""data:text/css,"") layer(default); @layer z { #i { order: 2 } } @layer default { #i { order: 1 } }", "2")]
+    // And so is a CSS-wide keyword.
+    [InlineData(@"@layer z, \69nitial.x; @layer initial { @layer x { #i { order: 1 } } } @layer z { #i { order: 2 } }", "1")]
+    [InlineData("@layer initial, z, INITIAL; @layer z { #i { order: 2 } } @layer INITIAL { #i { order: 1 } }", "1")]
     // `\$anon_1` is a name, and not the anonymous layer that the registry calls `$anon_1`.
     [InlineData(@"@layer { #i { order: 1 } } @layer z { #i { order: 2 } } @layer \$anon_1 { #i { order: 3 } }", "3")]
     [InlineData(@"@layer \$anon_1, z; @layer z { #i { order: 2 } } @layer { #i { order: 3 } } @layer \$anon_1 { #i { order: 1 } }", "3")]
@@ -771,6 +785,37 @@ public sealed class CssCascadeLayerSortingTests
         Assert.Equal(expected, OrderOf(useRuleIndex: false));
     }
 
+    /// <summary>
+    /// <c>default</c> and the CSS-wide keywords are names of layers like any other, as in Chromium 159. CSS
+    /// Cascade 5 reserves the CSS-wide keywords, and says that a rule with one for a name is invalid.
+    /// </summary>
+    [Theory]
+    [InlineData("default")]
+    [InlineData("initial")]
+    [InlineData("inherit")]
+    [InlineData("unset")]
+    [InlineData("revert")]
+    [InlineData("revert-layer")]
+    [InlineData("a.initial")]
+    [InlineData("REVERT.a")]
+    [InlineData(@"\69nitial")]
+    public void Keyword_Is_The_Name_Of_A_Layer_Like_Any_Other(string name)
+    {
+        const string Rule = "#i { order: 1 }";
+        const string Z = "@layer z { #i { order: 2 } }";
+
+        // A block applies, and a statement gives the layer its place before z or after it.
+        AssertOrder("1", $$"""@layer {{name}} { {{Rule}} }""");
+        AssertOrder("2", $$"""@layer {{name}}, z; {{Z}} @layer {{name}} { {{Rule}} }""");
+        AssertOrder("1", $$"""@layer z, {{name}}; @layer {{name}} { {{Rule}} } {{Z}}""");
+
+        // The sheet of an import applies, and is in the layer.
+        var loader = new SingleSheetLoader(Rule);
+        AssertOrder("1", $"@import url(x.css) layer({name});", loader);
+        AssertOrder("2", $"@import url(x.css) layer({name}); {Z}", loader);
+        AssertOrder("1", $"@layer z, {name}; @import url(x.css) layer({name}); {Z}", loader);
+    }
+
     // ---- 11. Blocks With An Invalid Name -----------------------------------
 
     [Theory]
@@ -779,6 +824,8 @@ public sealed class CssCascadeLayerSortingTests
     [InlineData("\"x\"")]
     [InlineData("a..b")]
     [InlineData(",")]
+    // A backslash in front of a line break is no escape.
+    [InlineData("a\\\n")]
     public void Block_With_An_Invalid_Name_Does_Not_Apply(string name)
     {
         const string Red = "a { color: red !important }";
@@ -886,4 +933,97 @@ public sealed class CssCascadeLayerSortingTests
     {
         public string? LoadStyleSheet(string href, string? referrerUrl = null) => css;
     }
+
+    // ---- 13. Malformed Blocks ----------------------------------------------
+
+    /// <summary>
+    /// A block takes the name of one layer or none. With anything else it is dropped as a whole, as in
+    /// Chromium 159: its rules do not apply, not even in the layer around it, and no layer is declared by it
+    /// or in it. One such block made every style query throw, for every element.
+    /// </summary>
+    [Theory]
+    [InlineData("@layer a, b { #i { order: 1 } }", null)]
+    [InlineData("@layer 1bad { #i { order: 1 } }", null)]
+    [InlineData("@layer b, a { #i { order: 1 } } @layer a { #i { order: 2 } } @layer b { #i { order: 3 } }", "3")]
+    [InlineData("@layer a, b { @layer z, y; } @layer y { #i { order: 1 } } @layer z { #i { order: 2 } }", "2")]
+    [InlineData("@layer p { #i { order: 1 } @layer a, b { #i { order: 2 } } }", "1")]
+    [InlineData("@media all { #i { order: 1 } @layer a, b { #i { order: 2 } } }", "1")]
+    [InlineData("#i { order: 1; @layer a, b { order: 2 } }", "1")]
+    public void Malformed_Block_Is_Dropped_As_A_Whole(string css, string? order)
+    {
+        var (_, _, body) = NewDocument();
+        var div = body.OwnerDocument.CreateElement("div");
+        div.Id = "i";
+        body.AppendChild(div);
+
+        Assert.Equal(order, Order(useRuleIndex: true));
+        Assert.Equal(order, Order(useRuleIndex: false));
+
+        string? Order(bool useRuleIndex)
+        {
+            var engine = new CssStyleEngine { UseRuleIndex = useRuleIndex };
+            engine.AddStyleSheet(new CssParser().ParseStyleSheet(css), CssOrigin.Author);
+            return engine.GetCascadedStyle(div).GetValueOrDefault("order");
+        }
+    }
+
+    /// <summary>The parser drops such a block. The cascade skips one in a rule that was not parsed.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Malformed_Block_That_Was_Not_Parsed_Is_Skipped(bool useRuleIndex)
+    {
+        var (_, _, body) = NewDocument();
+        var div = body.OwnerDocument.CreateElement("div");
+        body.AppendChild(div);
+
+        var rules = new CssParser().ParseStyleSheet("""
+            div { order: 1 }
+            @layer c { div { order: 2 } }
+            @property --x { syntax: "*"; inherits: false; initial-value: 3 }
+            """).Rules;
+        var block = new CssAtRule("layer", "a, b", blockText: string.Empty, declarations: null, rules, default);
+        var engine = new CssStyleEngine { UseRuleIndex = useRuleIndex };
+        engine.AddStyleSheet(new CssStyleSheet([block], []), CssOrigin.Author);
+
+        Assert.Empty(engine.GetCascadedStyle(div));
+        Assert.Equal(0, engine.GetLayerOrder().LayerCount);
+        Assert.Equal("", engine.GetComputedStyle(div).GetPropertyValue("--x"));
+    }
+
+    // ---- 14. Statements, and the Order as in Chromium 159 ------------------
+
+    [Theory]
+    // A layer in an anonymous one is not at the top level.
+    [InlineData("@layer { @layer x { #i { order: 1 } } #i { order: 2 } }", "2")]
+    [InlineData("@layer { @layer x { #i { order: 1 } } } @layer y { #i { order: 2 } } @layer x { #i { order: 3 } }", "3")]
+    // A name is the same with an escape and without, and another one in another case.
+    [InlineData(@"@layer \61 { @layer x { #i { order: 1 } } #i { order: 2 } }", "2")]
+    [InlineData(@"@layer \61 { #i { order: 1 } } @layer b { #i { order: 2 } } @layer a { #i { order: 3 } }", "2")]
+    [InlineData("@layer a { #i { order: 1 } } @layer A { #i { order: 2 } } @layer a { #i { order: 3 } }", "2")]
+    // A statement declares nothing in a group that does not apply, or with a malformed name in it.
+    [InlineData("@media print { @layer b, a; } @layer a { #i { order: 1 } } @layer b { #i { order: 2 } }", "2")]
+    [InlineData("@supports (nope: 1) { @layer b, a; } @layer a { #i { order: 1 } } @layer b { #i { order: 2 } }", "2")]
+    [InlineData("@layer b, 1bad, a; @layer a { #i { order: 1 } } @layer b { #i { order: 2 } }", "2")]
+    public void Layers_Have_The_Order_They_Have_In_Chromium(string css, string expected) =>
+        AssertOrder(expected, css);
+
+    // 1 wins if the statement puts b before a, and 2 if it is dropped.
+    [Theory]
+    [InlineData("b, a", "1")]
+    [InlineData("b, default, a", "1")]
+    [InlineData("b, initial, a", "1")]
+    [InlineData("b, x.revert-layer, a", "1")]
+    [InlineData("b, , a", "2")]
+    [InlineData("b, a,", "2")]
+    [InlineData("b a", "2")]
+    [InlineData("b, a .x", "2")]
+    // The space is part of this name.
+    [InlineData(@"b, x\ , a", "1")]
+    public void Statement_With_A_Malformed_Name_Is_Dropped_As_A_Whole(string names, string expected) =>
+        AssertOrder(expected, $$"""
+            @layer {{names}};
+            @layer a { #i { order: 1 } }
+            @layer b { #i { order: 2 } }
+            """);
 }

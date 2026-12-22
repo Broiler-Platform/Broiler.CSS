@@ -41,11 +41,12 @@ namespace Broiler.CSS.Dom;
 /// lifetime, so a group that does not apply is dropped at build time and costs nothing per
 /// element. <c>@container</c> depends on the element being styled, so those conditions travel with
 /// the entry and are evaluated per candidate — but only for candidates, which is already far fewer
-/// evaluations than the scan performed.
+/// evaluations than the scan performed. So does the <c>@scope</c> that a rule is in, whose prelude is
+/// read once for all the rules in it.
 /// </para>
 /// <para>
 /// An index is immutable once built, but for what it remembers of the rules it has been asked about
-/// (<see cref="TargetsAt"/>). The engine rebuilds it when the sheet set or environment
+/// (<see cref="TargetsAt"/>, <see cref="DeclarationsAt"/>). The engine rebuilds it when the sheet set or environment
 /// changes, and — importantly — <em>not</em> when the DOM mutates: the index is a function of the
 /// stylesheets alone, so DOM churn, which invalidates the computed-style caches constantly, must
 /// not throw it away.
@@ -55,14 +56,15 @@ internal sealed class CssCascadeRuleIndex
 {
     /// <summary>
     /// One style rule as the cascade will visit it: its origin, its position in document order,
-    /// and any element-dependent conditional groups enclosing it.
+    /// any element-dependent conditional groups enclosing it, and the innermost <c>@scope</c> around it.
     /// </summary>
     internal readonly record struct Entry(
         CssStyleRule Rule,
         CssOrigin Origin,
-        DomShadowRoot? Tree,
+        DomNode? Tree,
         CssAtRule[]? ContainerConditions,
-        int LayerIndex);
+        int LayerIndex,
+        CssCascadeScope? Scope);
 
     private static readonly CssCascadeLayerOrder EmptyLayerOrder = new();
 
@@ -74,21 +76,30 @@ internal sealed class CssCascadeRuleIndex
     /// For <c>slot.wide::slotted(p)</c>, which is for a <c>p</c>, the selector of the slot the element has to be
     /// in. Null for a selector without <c>::slotted()</c>.
     /// </param>
+    /// <param name="Part">
+    /// For <c>x-tabs::part(label)</c>, which is for an element inside of an <c>x-tabs</c>, what it has to be a
+    /// part of. Null for a selector without <c>::part()</c>.
+    /// </param>
     internal readonly record struct Target(
         string? PseudoElement,
         CssSelectorMatcher.ParsedSelector Element,
         CssSpecificity Specificity,
-        CssSelectorMatcher.ParsedSelector? Slot = null);
+        CssSelectorMatcher.ParsedSelector? Slot = null,
+        PartOf? Part = null);
+
+    /// <summary>The names in a <c>::part()</c>, all of which the element has to have, and the selector of the host before it.</summary>
+    internal sealed record PartOf(string[] Names, CssSelectorMatcher.ParsedSelector Host);
 
     private readonly Entry[] _entries;
     private readonly Target[]?[] _targets;
+    private readonly CssStyleEngine.CheckedDeclaration[]?[] _declarations;
     private readonly Dictionary<string, List<int>> _byId;
     private readonly Dictionary<string, List<int>> _byClass;
     private readonly Dictionary<string, List<int>> _byType;
     private readonly List<int> _universal;
     // Layers belong to their tree: the "base" of a component is not that of the page.
-    private readonly Dictionary<(CssOrigin Origin, DomShadowRoot? Tree), CssCascadeLayerOrder> _layerOrders;
-    private readonly Lazy<bool> _declaresWritingMode;
+    private readonly Dictionary<(CssOrigin Origin, DomNode? Tree), CssCascadeLayerOrder> _layerOrders;
+    private readonly Lazy<bool> _declaresFlow;
 
     private CssCascadeRuleIndex(
         Entry[] entries,
@@ -96,18 +107,20 @@ internal sealed class CssCascadeRuleIndex
         Dictionary<string, List<int>> byClass,
         Dictionary<string, List<int>> byType,
         List<int> universal,
-        Dictionary<(CssOrigin Origin, DomShadowRoot? Tree), CssCascadeLayerOrder> layerOrders)
+        Dictionary<(CssOrigin Origin, DomNode? Tree), CssCascadeLayerOrder> layerOrders)
     {
         _entries = entries;
         _targets = new Target[entries.Length][];
+        _declarations = new CssStyleEngine.CheckedDeclaration[entries.Length][];
         _byId = byId;
         _byClass = byClass;
         _byType = byType;
         _universal = universal;
         _layerOrders = layerOrders;
-        _declaresWritingMode = new Lazy<bool>(() => Array.Exists(entries, static entry =>
+        _declaresFlow = new Lazy<bool>(() => Array.Exists(entries, static entry =>
             entry.Rule.Declarations.Declarations.Any(static declaration =>
-                declaration.Name.EndsWith("writing-mode", StringComparison.OrdinalIgnoreCase))));
+                declaration.Name.EndsWith("writing-mode", StringComparison.OrdinalIgnoreCase) ||
+                declaration.Name.Equals("direction", StringComparison.OrdinalIgnoreCase))));
     }
 
     /// <summary>Total style rules in the index, after conditional-group filtering.</summary>
@@ -117,11 +130,11 @@ internal sealed class CssCascadeRuleIndex
     internal int UniversalRuleCount => _universal.Count;
 
     /// <summary>
-    /// Whether any rule declares a writing mode, by the property's own name or a prefixed one. Where none
-    /// does, an element can only have it from an inline style, its own or an ancestor's. Asked by container
-    /// queries, and only then looked up.
+    /// Whether any rule declares a direction or a writing mode, that by the property's own name or a prefixed
+    /// one. Where none does, an element can only have them from an inline style, its own or an ancestor's.
+    /// Looked up when flow-relative properties or container queries first ask for the flow of an element.
     /// </summary>
-    internal bool DeclaresWritingMode => _declaresWritingMode.Value;
+    internal bool DeclaresFlow => _declaresFlow.Value;
 
     /// <summary>The layer order registry for the given origin, of the sheets that belong to no shadow tree.</summary>
     internal CssCascadeLayerOrder GetLayerOrder(CssOrigin origin = CssOrigin.Author) =>
@@ -144,7 +157,7 @@ internal sealed class CssCascadeRuleIndex
         var byType = new Dictionary<string, List<int>>(StringComparer.OrdinalIgnoreCase);
         var universal = new List<int>();
 
-        var layerOrders = new Dictionary<(CssOrigin Origin, DomShadowRoot? Tree), CssCascadeLayerOrder>();
+        var layerOrders = new Dictionary<(CssOrigin Origin, DomNode? Tree), CssCascadeLayerOrder>();
         if (layerOrder is not null)
         {
             layerOrders[(CssOrigin.Author, null)] = layerOrder;
@@ -167,54 +180,69 @@ internal sealed class CssCascadeRuleIndex
             }
         }
 
-        void File(int entryIndex, CssStyleRule rule)
+        // A rule with no selectors at all can never match, and is not filed: under the universal
+        // bucket every element would pay for it.
+        void File(int entryIndex, CssStyleRule rule, CssCascadeScope? scope)
         {
-            var filed = false;
-
             foreach (var selector in rule.Selectors.Selectors)
             {
-                var key = CssSelectorParser.GetKey(selector.Text);
-                var bucket = key.Kind switch
+                if (FileUnder(CssSelectorParser.GetKey(selector.Text), entryIndex) ||
+                    (scope is not null && CssCascadeScope.IsForRoot(selector) && FileUnderAll(scope.RootKeys, entryIndex)))
                 {
-                    CssSelectorKeyKind.Id => byId,
-                    CssSelectorKeyKind.Class => byClass,
-                    CssSelectorKeyKind.Type => byType,
-                    _ => null,
-                };
-
-                if (bucket is null)
-                {
-                    // One unkeyable selector in the list makes the whole rule universal: the rule
-                    // is visited as a unit, and dropping it from the universal bucket because a
-                    // *different* selector in the same list was keyable would lose the match.
-                    universal.Add(entryIndex);
-                    return;
+                    continue;
                 }
 
-                var list = bucket.TryGetValue(key.Name, out var existing)
-                    ? existing
-                    : bucket[key.Name] = [];
+                // One unkeyable selector in the list makes the whole rule universal: the rule
+                // is visited as a unit, and dropping it from the universal bucket because a
+                // *different* selector in the same list was keyable would lose the match.
+                universal.Add(entryIndex);
+                return;
+            }
+        }
 
-                // A selector list may name the same key twice (`.a p, .b p`); one entry per bucket
-                // is enough, and duplicates would make the candidate merge do needless work.
-                if (list.Count == 0 || list[^1] != entryIndex)
-                    list.Add(entryIndex);
-
-                filed = true;
+        bool FileUnderAll(IReadOnlyList<CssSelectorKey> keys, int entryIndex)
+        {
+            foreach (var key in keys)
+            {
+                if (!FileUnder(key, entryIndex))
+                    return false;
             }
 
-            // A rule with no selectors at all can never match; filing it universally would only
-            // make every element pay for it.
-            if (!filed)
-                return;
+            return true;
+        }
+
+        bool FileUnder(CssSelectorKey key, int entryIndex)
+        {
+            var bucket = key.Kind switch
+            {
+                CssSelectorKeyKind.Id => byId,
+                CssSelectorKeyKind.Class => byClass,
+                CssSelectorKeyKind.Type => byType,
+                _ => null,
+            };
+
+            if (bucket is null)
+                return false;
+
+            var list = bucket.TryGetValue(key.Name, out var existing)
+                ? existing
+                : bucket[key.Name] = [];
+
+            // A selector list may name the same key twice (`.a p, .b p`); one entry per bucket
+            // is enough, and duplicates would make the candidate merge do needless work.
+            if (list.Count == 0 || list[^1] != entryIndex)
+                list.Add(entryIndex);
+
+            return true;
         }
 
         void Walk(
             IReadOnlyList<CssRule> rules,
             CssOrigin origin,
-            DomShadowRoot? tree,
+            DomNode? tree,
             List<CssAtRule>? containerConditions,
-            int layerIndex)
+            int layerIndex,
+            CssCascadeScope? scope)
         {
             foreach (var rule in rules)
             {
@@ -226,18 +254,19 @@ internal sealed class CssCascadeRuleIndex
                             origin,
                             tree,
                             containerConditions is { Count: > 0 } ? [.. containerConditions] : null,
-                            layerIndex));
-                        File(entries.Count - 1, styleRule);
+                            layerIndex,
+                            scope));
+                        File(entries.Count - 1, styleRule, scope);
                         break;
 
                     case CssAtRule atRule when atRule.Name.Equals("media", StringComparison.OrdinalIgnoreCase):
                         if (mediaApplies(atRule.Prelude))
-                            Walk(atRule.Rules, origin, tree, containerConditions, layerIndex);
+                            Walk(atRule.Rules, origin, tree, containerConditions, layerIndex, scope);
                         break;
 
                     case CssAtRule atRule when atRule.Name.Equals("supports", StringComparison.OrdinalIgnoreCase):
                         if (supportsApplies(atRule.Prelude))
-                            Walk(atRule.Rules, origin, tree, containerConditions, layerIndex);
+                            Walk(atRule.Rules, origin, tree, containerConditions, layerIndex, scope);
                         break;
 
                     case CssAtRule atRule when atRule.Name.Equals("container", StringComparison.OrdinalIgnoreCase):
@@ -246,9 +275,15 @@ internal sealed class CssCascadeRuleIndex
                         var nested = containerConditions is null
                             ? [atRule]
                             : new List<CssAtRule>(containerConditions) { atRule };
-                        Walk(atRule.Rules, origin, tree, nested, layerIndex);
+                        Walk(atRule.Rules, origin, tree, nested, layerIndex, scope);
                         break;
                     }
+
+                    case CssAtRule atRule when atRule.Name.Equals("scope", StringComparison.OrdinalIgnoreCase):
+                        // Element-dependent too, but for one that applies to no element.
+                        if (CssCascadeScope.Create(atRule, scope, tree) is { } innerScope)
+                            Walk(atRule.Rules, origin, tree, containerConditions, layerIndex, innerScope);
+                        break;
 
                     case CssAtRule atRule when atRule.Name.Equals("layer", StringComparison.OrdinalIgnoreCase):
                         if (atRule.HasBlock)
@@ -257,9 +292,10 @@ internal sealed class CssCascadeRuleIndex
                                 ? order.GetLayerIndex(atRule)
                                 : layerIndex;
 
-                            // A block without an index has an invalid name, and nothing in it applies.
+                            // A block without an index applies to nothing. Its name is invalid, or the
+                            // prelude of a group around it.
                             if (nestedLayerIndex >= 0)
-                                Walk(atRule.Rules, origin, tree, containerConditions, nestedLayerIndex);
+                                Walk(atRule.Rules, origin, tree, containerConditions, nestedLayerIndex, scope);
                         }
                         break;
                 }
@@ -267,7 +303,7 @@ internal sealed class CssCascadeRuleIndex
         }
 
         foreach (var (sheet, origin, tree) in sheets)
-            Walk(sheet.Rules, origin, tree, containerConditions: null, CssCascadeLayerOrder.UnlayeredIndex);
+            Walk(sheet.Rules, origin, tree, containerConditions: null, CssCascadeLayerOrder.UnlayeredIndex, scope: null);
 
         return new CssCascadeRuleIndex([.. entries], byId, byClass, byType, universal, layerOrders);
     }
@@ -378,5 +414,18 @@ internal sealed class CssCascadeRuleIndex
     /// more than half on the one with the longest selector lists.
     /// </summary>
     /// <remarks>Threads that race here read the same rule, so it does not matter whose array is kept.</remarks>
-    internal Target[] TargetsAt(int index) => _targets[index] ??= CssStyleEngine.TargetsOf(_entries[index].Rule);
+    internal Target[] TargetsAt(int index) =>
+        _targets[index] ??= CssStyleEngine.TargetsOf(_entries[index].Rule, isScoped: _entries[index].Scope is not null);
+
+    /// <summary>
+    /// The declarations of the rule at <paramref name="index"/>, checked and taken apart. That is done when an
+    /// element first matches the rule, and not again for the next one. What it comes to is up to the document mode
+    /// besides, and there is an index for each.
+    /// </summary>
+    /// <remarks>Threads that race here read the same rule, as in <see cref="TargetsAt"/>.</remarks>
+    internal CssStyleEngine.CheckedDeclaration[] DeclarationsAt(int index) =>
+        _declarations[index] ??= CssStyleEngine.CheckDeclarations(_entries[index].Rule.Declarations);
+
+    /// <summary>How many rules have had their declarations checked: a test's measure of who needed them.</summary>
+    internal int CheckedRuleCount => _declarations.Count(static declarations => declarations is not null);
 }
