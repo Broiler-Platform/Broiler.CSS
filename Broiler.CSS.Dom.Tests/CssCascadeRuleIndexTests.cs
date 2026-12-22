@@ -297,6 +297,39 @@ public sealed class CssCascadeRuleIndexTests
         Assert.Equal(2, index.UniversalRuleCount);
     }
 
+    /// <summary>
+    /// The parser makes <c>.dark :is(.nav .item)</c> of a nested <c>.dark &amp;</c>. What matches an <c>:is()</c> around
+    /// one selector matches that selector, so its key will do, and no other element has to test the rule. Several
+    /// selectors have no key in common, and what matches a <c>:not()</c> lacks the key.
+    /// </summary>
+    [Theory]
+    [InlineData(".nav .item { .dark & { color: red; } }", 0)]
+    [InlineData(".nav { .item { & + & { color: red; } } }", 0)]
+    [InlineData(":is(.nav .item):first-child { color: red; }", 0)]
+    [InlineData(":where(ul > li) { color: red; }", 0)]
+    [InlineData(":is(.dark :is(.nav #x)) { color: red; }", 0)]
+    [InlineData(":is(.nav .item, p) { color: red; }", 1)]
+    [InlineData(":not(.nav .item) { color: red; }", 1)]
+    [InlineData(":is([hidden]) { color: red; }", 1)]
+    public void An_Is_Around_One_Selector_Is_Filed_As_That_Selector(string css, int universalRules)
+    {
+        var index = CssCascadeRuleIndex.Build(
+            [(new CssParser().ParseStyleSheet(css), CssOrigin.Author)],
+            _ => true,
+            _ => true);
+
+        Assert.Equal(universalRules, index.UniversalRuleCount);
+        AssertCascadesAgree(
+            css + " .nav .item { margin: 1px; }",
+            body =>
+            {
+                var list = Add(Add(body, "div", className: "nav dark"), "ul");
+                Add(list, "li", id: "x", className: "item");
+                Add(list, "li", className: "item").SetAttribute("hidden", "");
+                Add(body, "p", className: "item");
+            });
+    }
+
     /// <summary>The other half of the claim: a rule is read once, and a selector that reaches nothing is not kept.</summary>
     [Fact]
     public void A_Rule_Is_Read_Once_And_Says_What_It_Is_For()

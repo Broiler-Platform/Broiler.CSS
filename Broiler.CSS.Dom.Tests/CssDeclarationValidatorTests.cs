@@ -65,6 +65,10 @@ public sealed class CssDeclarationValidatorTests
     [InlineData("color", "currentcolor", true)]
     [InlineData("color", "Canvas", true)]
     [InlineData("color", "#0f08", true)]
+    // A length can have a viewport unit or be calculated from percentages, but not from numbers.
+    [InlineData("vertical-align", "1vw", true)]
+    [InlineData("vertical-align", "calc(50% - 2px)", true)]
+    [InlineData("vertical-align", "calc(2 * 3)", false)]
     // CSS Values 4 calc-type-checking: a bare <number> (unitless, incl. 0) is a
     // type error as a top-level min()/max()/clamp() argument in a length context,
     // so the declaration is dropped (WPT css-values/max-unitless-zero-invalid).
@@ -74,6 +78,11 @@ public sealed class CssDeclarationValidatorTests
     [InlineData("height", "clamp(0, 50%, 100%)", false)]
     [InlineData("margin-left", "min(1, 10px)", false)]
     [InlineData("top", "max(50%, min(0, 10px))", false)]   // caught in the nested min()
+    // Unless it is numbers alone that are compared, and what they come to multiplies a length.
+    [InlineData("width", "calc(10px * max(1, 2))", true)]
+    [InlineData("margin", "1px calc(clamp(0, .5, 1) * 100%)", true)]
+    [InlineData("margin", "min(0, 1px) calc(10px * max(1, 2))", false)]
+    [InlineData("width", "calc(10px + max(1, 2))", false)]
     // Valid math is untouched: 0px is a length, calc() may carry a <number>, and a
     // number outside the length-property set (opacity/line-height) is not policed.
     [InlineData("height", "min(0px, 100%)", true)]
