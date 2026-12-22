@@ -125,15 +125,15 @@ public sealed partial class CssStyleEngine
             int fnIndex = FindNextSubstitutionFunction(value, position, out bool isEnv);
             if (fnIndex < 0)
             {
-                sb.Append(value, position, value.Length - position);
+                Append(value.AsSpan(position));
                 break;
             }
 
-            sb.Append(value, position, fnIndex - position);
+            Append(value.AsSpan(position, fnIndex - position));
 
             // Both "var(" and "env(" carry a 3-character name before the '('.
             int openParenIndex = fnIndex + 3;
-            int closeParenIndex = FindMatchingClosingParen(value, openParenIndex);
+            int closeParenIndex = CssSyntax.FindMatching(value, openParenIndex, '(', ')');
             if (closeParenIndex < 0)
             {
                 string inner = value[(openParenIndex + 1)..];
@@ -150,7 +150,7 @@ public sealed partial class CssStyleEngine
                 }
                 else
                 {
-                    sb.Append(recovered);
+                    Append(recovered);
                     changed = true;
                 }
                 break;
@@ -176,7 +176,7 @@ public sealed partial class CssStyleEngine
             }
             else
             {
-                sb.Append(replacement);
+                Append(replacement);
                 changed = true;
                 isOpen = isOpen || (depth == 0 && !isCustom &&
                     !ReferenceEquals(CssSyntax.CloseOpenConstructs(replacement), replacement));
@@ -197,6 +197,20 @@ public sealed partial class CssStyleEngine
         if (!changed)
             return value;
         return isOpen ? CssSyntax.CloseOpenConstructs(sb.ToString()) : sb.ToString();
+
+        // A function stands for whole tokens. What touches it, as in `var(--a)0`, is another one, and white
+        // space keeps the two from being read as one. A calculation is no exception: it can become a number.
+        void Append(ReadOnlySpan<char> text)
+        {
+            if (sb.Length > 0 && text.Length > 0 &&
+                (CssSyntax.IsNameCharacter(sb[^1]) || sb[^1] is '%' or ')') &&
+                (CssSyntax.IsNameCharacter(text[0]) || text[0] is '.' or '+' or '%'))
+            {
+                sb.Append(' ');
+            }
+
+            sb.Append(text);
+        }
     }
 
     private static string ResolveVarFunction(string inner, Func<string, string?> valueOf, int depth)
@@ -320,30 +334,14 @@ public sealed partial class CssStyleEngine
         }
     }
 
-    private static int FindMatchingClosingParen(string value, int openParenIndex)
-    {
-        int depth = 0;
-        for (int i = openParenIndex; i < value.Length; i++)
-        {
-            if (value[i] == '(')
-                depth++;
-            else if (value[i] == ')')
-            {
-                depth--;
-                if (depth == 0)
-                    return i;
-            }
-        }
-
-        return -1;
-    }
-
     private static int FindTopLevelChar(string value, char target)
     {
         int depth = 0;
         for (int i = 0; i < value.Length; i++)
         {
-            if (value[i] == '(')
+            if (value[i] == '\\')
+                i++;
+            else if (value[i] == '(')
                 depth++;
             else if (value[i] == ')')
                 depth--;

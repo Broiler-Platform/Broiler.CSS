@@ -480,6 +480,27 @@ public sealed class CssStyleEngineTests
         Assert.Same(untouchedCascade, engine.GetCascadedStyle(rows[2].Cell));
     }
 
+    // Only a link gets the style of one, in the older spelling as in the standard one. The older was guessed
+    // to match, so `:-webkit-any-link { color: green }` coloured every element of the page.
+    [Theory]
+    [InlineData(":-webkit-any-link", "a")]
+    [InlineData(":not(:-webkit-any-link)", "form input label p")]
+    [InlineData(":any-link", "a")]
+    [InlineData(":not(:any-link)", "form input label p")]
+    public void Any_Link_Styles_Only_Links_In_Either_Spelling(string selector, string styled)
+    {
+        var (document, _, body) = NewDocument();
+        foreach (var name in new[] { "form", "input", "label", "p" })
+            body.AppendChild(document.CreateElement(name));
+        Link(body, "#");
+
+        var engine = EngineWith(selector + " { color: green; }");
+
+        Assert.Equal(styled, string.Join(' ', body.ChildElements
+            .Where(element => engine.GetCascadedStyle(element).ContainsKey("color"))
+            .Select(element => element.LocalName)));
+    }
+
     // A visited link takes only its colours from its visited style -- in which :visited matches it and
     // :link does not -- each with the alpha of its unvisited colour; everything else, and every query
     // but the renderer's cascade, is as if it were not visited.
@@ -832,6 +853,34 @@ public sealed class CssStyleEngineTests
         var engine = EngineWith("div { color: var(--missing, crimson); }");
 
         Assert.Equal("crimson", engine.GetComputedStyle(div).GetPropertyValue("color"));
+    }
+
+    /// <summary>
+    /// A parenthesis in a string and an escaped one neither end a <c>var()</c> or an <c>env()</c> nor open
+    /// anything in it. <c>var(--none, ")")</c> ended in the string, and its last two characters were left over
+    /// in the value. An escaped comma belongs to the name of the property.
+    /// </summary>
+    [Theory]
+    [InlineData("content", "content: var(--none, \")\")", "\")\"")]
+    [InlineData("content", "content: \"<\" var(--none, \"a (b\") \">\"", "\"<\" \"a (b\" \">\"")]
+    [InlineData("content", "content: var(--none, \"\\\")\") 'c'", "\"\\\")\" 'c'")]
+    [InlineData("content", "content: var(--none, var(--none, ')')) \"c\"", "')' \"c\"")]
+    [InlineData("content", "--x: \"a\"; content: var(--x, \")\") \"c\"", "\"a\" \"c\"")]
+    [InlineData("content", "--x: var(--none, \")\") \"c\"; content: var(--x)", "\")\" \"c\"")]
+    [InlineData("content", "content: env(none, \")\") \"c\"", "\")\" \"c\"")]
+    [InlineData("font-family", "font-family: var(--none, a\\)b), serif", "a\\)b, serif")]
+    [InlineData("font-family", "font: 12px var(--none, \"A (B\"), serif", "\"A (B\", serif")]
+    [InlineData("width", "--a\\,b: 7px; width: var(--a\\,b, 3px)", "7px")]
+    public void Strings_And_Escapes_Are_No_Syntax_In_A_Substitution(string property, string declarations, string expected)
+    {
+        var (_, _, body) = NewDocument();
+        var div = body.OwnerDocument.CreateElement("div");
+        body.AppendChild(div);
+
+        var engine = EngineWith($"div {{ {declarations}; }}");
+
+        Assert.Equal(expected, engine.GetComputedStyle(div).GetPropertyValue(property));
+        Assert.Equal(expected, engine.GetCascadedStyle(div)[property]);
     }
 
     [Fact]
@@ -1377,6 +1426,47 @@ public sealed class CssStyleEngineTests
         Assert.Equal("2px", style.GetPropertyValue("--g"));
     }
 
+    // An @property stands for the *. A group that does not apply registers nothing, as in Chromium. One that
+    // applies to some elements only does, as a property is registered for all of them.
+    [Theory]
+    [InlineData("@media print { * }", false)]
+    [InlineData("@media screen { * }", true)]
+    [InlineData("@supports (nope: 1) { * }", false)]
+    [InlineData("@supports (order: 1) { * }", true)]
+    [InlineData("@layer a { * }", true)]
+    [InlineData("@layer a { @media print { * } }", false)]
+    [InlineData("@container (width > 99999px) { * }", true)]
+    [InlineData("@scope (.none) { * }", true)]
+    public void Custom_Property_Is_Registered_Only_In_A_Group_That_Applies(string css, bool isRegistered)
+    {
+        var (_, _, body) = NewDocument();
+        var engine = EngineWith(css.Replace("*", "@property --g { syntax: \"<length>\"; inherits: false; initial-value: 2px; }"));
+
+        Assert.Equal(isRegistered ? "2px" : "", engine.GetComputedStyle(body).GetPropertyValue("--g"));
+    }
+
+    [Fact]
+    public void Registered_Custom_Properties_Follow_The_Viewport_And_The_Style_Sheets()
+    {
+        var (_, _, body) = NewDocument();
+        var engine = EngineWith(
+            "@media (min-width: 1000px) { @property --g { syntax: \"<length>\"; inherits: false; initial-value: 2px; } }");
+        string Value() => engine.GetComputedStyle(body).GetPropertyValue("--g");
+
+        engine.UpdateEnvironment(new CssEnvironment(800, 600));
+        Assert.Equal("", Value());
+
+        engine.UpdateEnvironment(new CssEnvironment(1200, 600));
+        Assert.Equal("2px", Value());
+
+        engine.AddStyleSheet(new CssParser().ParseStyleSheet(
+            "@property --g { syntax: \"<length>\"; inherits: false; initial-value: 3px; }"));
+        Assert.Equal("3px", Value());
+
+        engine.ClearStyleSheets();
+        Assert.Equal("", Value());
+    }
+
     /// <summary>
     /// The CSS-wide keywords on a custom property, unregistered and registered either way, whose parent
     /// declares <c>--a: 2px</c>. An empty expectation is a property that is not there: an unregistered
@@ -1448,6 +1538,7 @@ public sealed class CssStyleEngineTests
     [InlineData("div { width: var(--p) } div { --p: calc(100px + 20px", "", "120px")]
     [InlineData("div { width: calc(var(--p) * 2) } div { --p: calc(100px + 20px", "", "140px")]
     [InlineData("div { width: calc(var(--p) * 2) }", "--p: calc(100px + 20px", "140px")]
+    [InlineData("div { width: var(--p) } @property --p { syntax: \"*\"; inherits: false; initial-value: calc(100px + 20px", "", "120px")]
     // Not closed in between either, by a fallback or by another custom property.
     [InlineData("div { width: calc(var(--none, var(--p)) * 2) } div { --p: calc(100px + 20px", "", "140px")]
     [InlineData("div { width: calc(var(--q) * 2); --q: var(--p) } div { --p: calc(100px + 20px", "", "140px")]
@@ -2282,6 +2373,30 @@ public sealed class CssStyleEngineTests
         Assert.DoesNotContain(property, EngineWith(css).GetCascadedStyle(button).Keys);
     }
 
+    // Nothing fills a form in here, so no field is autofilled, in the older spelling as in the standard one. The
+    // older was guessed to match, and Bootstrap has `.form-control:-webkit-autofill ~ label`: the label of every
+    // empty floating-label field was drawn small and at the top, as if the field were filled in.
+    [Theory]
+    [InlineData("input:-webkit-autofill", null)]
+    [InlineData("input:-webkit-autofill ~ label", null)]
+    [InlineData("input:not(:-webkit-autofill)", "input")]
+    [InlineData("input:autofill", null)]
+    [InlineData("input:autofill ~ label", null)]
+    [InlineData("input:not(:autofill)", "input")]
+    public void No_Field_Is_Autofilled_In_Either_Spelling(string selector, string? styled)
+    {
+        var (document, _, body) = NewDocument();
+        var input = document.CreateElement("input");
+        var label = document.CreateElement("label");
+        body.AppendChild(input);
+        body.AppendChild(label);
+
+        var engine = EngineWith(selector + " { color: green; }");
+
+        Assert.Equal(styled == "input", engine.GetCascadedStyle(input).ContainsKey("color"));
+        Assert.Equal(styled == "label", engine.GetCascadedStyle(label).ContainsKey("color"));
+    }
+
     // The selector's own pseudo-element does, and its rule still leaves the element alone.
     [Theory]
     [InlineData("a::before")]
@@ -2815,6 +2930,9 @@ public sealed class CssStyleEngineTests
     [InlineData("not ()", true)]                                           // 040 not(empty)
     [InlineData("(container: main / inline-size)", true)]                  // a shorthand with a grammar
     [InlineData("(container: main / foo)", false)]
+    [InlineData("(container-type: size scroll-state)", true)]              // and so has each of its longhands
+    [InlineData("(container-type: foo)", false)]
+    [InlineData("(container-name: main none)", false)]
     [InlineData(@"selector(.a\[)", true)]                                  // escapes, as Chromium answers
     [InlineData(@"selector(.\))", true)]
     [InlineData(@"selector(.a\""b)", true)]

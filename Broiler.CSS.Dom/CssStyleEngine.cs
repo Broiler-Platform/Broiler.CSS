@@ -931,22 +931,58 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
 
         void Add(string name, string value) =>
             map.Add(name, value == CustomPropertyInvalidMarker ? string.Empty : value);
+    }
 
-        static string? ValueOf(Longhand[] longhands, string name)
-        {
-            foreach (var longhand in longhands)
-            {
-                if (name.Equals(longhand.Name, StringComparison.OrdinalIgnoreCase))
-                    return longhand.Value;
-            }
-
+    /// <summary>
+    /// The value of <paramref name="property"/> in <paramref name="cascade"/>, which is the one of
+    /// <paramref name="element"/>, with its functions substituted. Null if it has none or is invalid then. This
+    /// is for a search that asks elements for a property or two, and does not need their styles.
+    /// </summary>
+    private string? SubstitutedValueOf(DomElement element, CascadedDeclarations cascade, string property)
+    {
+        if (!cascade.Values.TryGetValue(property, out var value))
             return null;
+
+        PendingShorthand? shorthand = null;
+        cascade.Pending?.TryGetValue(property, out shorthand);
+        return Substitute(element, property, value, shorthand);
+    }
+
+    /// <summary>
+    /// The <paramref name="value"/> that <paramref name="element"/> declares for <paramref name="property"/>,
+    /// with its functions substituted, or null if it is invalid then. If the property is pending on a
+    /// <paramref name="shorthand"/>, its value is taken from that.
+    /// </summary>
+    private string? Substitute(DomElement element, string property, string value, PendingShorthand? shorthand = null)
+    {
+        if (shorthand is null && !ContainsSubstitutionFunction(value))
+            return value;
+
+        // A longhand with a function of its own is like a shorthand that sets nothing but itself.
+        shorthand ??= new PendingShorthand(property, value);
+        var customProperties = GetResolvedCustomProperties(element, CollectCustomPropertyRegistrations());
+        if (SubstituteShorthand(shorthand, customProperties) is not { } substituted)
+            return null;
+
+        return property == shorthand.Property
+            ? substituted
+            : ValueOf(ShorthandLonghands(shorthand.Property, substituted), property);
+    }
+
+    private static string? ValueOf(Longhand[] longhands, string name)
+    {
+        foreach (var longhand in longhands)
+        {
+            if (name.Equals(longhand.Name, StringComparison.OrdinalIgnoreCase))
+                return longhand.Value;
         }
+
+        return null;
     }
 
     /// <summary>
     /// The value of <paramref name="shorthand"/> with its functions substituted and calculated, or null if
-    /// it is invalid then, as it is with a <c>var()</c> that finds nothing.
+    /// it is invalid then, as it is with a <c>var()</c> that finds nothing or something that does not fit.
     /// </summary>
     private static string? SubstituteShorthand(
         PendingShorthand shorthand,
@@ -954,9 +990,20 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
     {
         var value = ResolveKnownCustomProperties(shorthand.Value,
             name => customProperties.GetValueOrDefault(name, CustomPropertyInvalidMarker)).Trim();
-        return value != CustomPropertyInvalidMarker && IsAcceptableDeclarationValue(shorthand.Property, value)
-            ? Calculate(shorthand.Property, value)
+        if (value == CustomPropertyInvalidMarker)
+            return null;
+
+        var quirksMode = CssDocumentMode.QuirksMode;
+        if (shorthand.Last is { } last && last.Text == value && last.QuirksMode == quirksMode)
+            return last.Value;
+
+        // It is checked as it is written: what a calculation comes out as is brought into range.
+        var parts = SeparateParts(value);
+        var result = IsAcceptableDeclarationValue(shorthand.Property, parts) && FitsShorthand(shorthand.Property, parts)
+            ? Calculate(shorthand.Property, parts)
             : null;
+        shorthand.Last = new CheckedValue(value, quirksMode, result);
+        return result;
     }
 
     /// <summary>
@@ -1027,7 +1074,19 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
         public string Property => property;
 
         public string Value => value;
+
+        /// <summary>
+        /// The last value it was substituted to. The elements that share the declaration mostly come to the
+        /// same one, which is then checked once. Any thread may set it, as it is replaced as a whole.
+        /// </summary>
+        public CheckedValue? Last { get; set; }
     }
+
+    /// <summary>
+    /// The value a shorthand was substituted to, as <paramref name="Text"/>, and what it comes to in the
+    /// document mode it was checked in: <paramref name="Value"/>, or null if it is invalid.
+    /// </summary>
+    private sealed record CheckedValue(string Text, bool QuirksMode, string? Value);
 
     /// <summary>
     /// Returns the cascade-winning declared values (registered stylesheets, plus the
@@ -1163,6 +1222,16 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
             }
         }
 
+        return DeclarationsOf(winners);
+    }
+
+    /// <summary>
+    /// What <paramref name="winners"/>, the slots of a finished cascade, come to. In a method of its own, as a
+    /// container query runs the cascade recursively, up the tree, and this would take room on the stack at
+    /// every level.
+    /// </summary>
+    private static CascadedDeclarations DeclarationsOf(Dictionary<string, CascadeSlot> winners)
+    {
         var map = new Dictionary<string, string>(winners.Count, StringComparer.OrdinalIgnoreCase);
         Dictionary<string, PendingShorthand>? pending = null;
         foreach (var (prop, head) in winners)
@@ -1322,8 +1391,9 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
     }
 
     /// <summary>
-    /// Whether an @media rule applies its contents, for the linear scan. The rule index is built with the
-    /// environment that <see cref="GetOrBuildRuleIndex"/> reads once, under the lock.
+    /// Whether an @media rule applies its contents, for the linear scan and the @property registrations. The
+    /// rule index is built with the environment that <see cref="GetOrBuildRuleIndex"/> reads once, under the
+    /// lock.
     /// </summary>
     private bool MediaApplies(string prelude) =>
         EvaluateMediaQuery(prelude, _environment.ViewportWidth, _environment.ViewportHeight, CurrentCustomMedia());
@@ -1338,6 +1408,21 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
     /// </summary>
     private static bool SupportsApplies(string prelude) =>
         SupportsConditionSyntax.EvaluatesTrue(prelude, IsFeatureQuerySupported);
+
+    /// <summary>
+    /// Whether what is in <paramref name="group"/> can apply to any element: not in an @media or @supports
+    /// group whose condition is false. An @container group applies to some elements and not to others, while
+    /// there is one order of the layers and one set of registered properties for all of them. What it holds
+    /// always counts for these, and so does what is in @scope and @starting-style.
+    /// </summary>
+    internal static bool GroupMayApply(
+        CssAtRule group, Func<string, bool> mediaApplies, Func<string, bool> supportsApplies) =>
+        group.Name.ToLowerInvariant() switch
+        {
+            "media" => mediaApplies(group.Prelude),
+            "supports" => supportsApplies(group.Prelude),
+            _ => true,
+        };
 
     private void CollectFromRules(
         IReadOnlyList<CssRule> rules,
