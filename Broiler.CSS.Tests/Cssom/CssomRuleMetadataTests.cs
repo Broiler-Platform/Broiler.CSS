@@ -61,6 +61,9 @@ public sealed class CssomRuleMetadataTests
     [InlineData("@import url(\"nested(1).css\");", "nested(1).css", CssImportLayer.None, null, null, "")]
     [InlineData("@import url(\"a\\\"b.css\");", "a\"b.css", CssImportLayer.None, null, null, "")]
     [InlineData("@import url(\\31 .css);", "1.css", CssImportLayer.None, null, null, "")]
+    [InlineData("@import url(http://x.test/a/*b.css) screen;", "http://x.test/a/*b.css", CssImportLayer.None, null, null, "screen")]
+    [InlineData("@import \"a/*b*/c.css\"/* c */ layer(/* c */base) screen;", "a/*b*/c.css", CssImportLayer.Named, "base", null, "screen")]
+    [InlineData("@import url(a.css) supports(cursor: url(a/*b), auto) screen;", "a.css", CssImportLayer.None, null, "cursor: url(a/*b), auto", "screen")]
     public void GetImport_Decomposes_Cascade5_Prelude(
         string css,
         string href,
@@ -197,6 +200,35 @@ public sealed class CssomRuleMetadataTests
         Assert.Equal(string.Empty, CssLayerNameMetadata.NormalizeLayerName(""));
     }
 
+    /// <summary>
+    /// A normalized name has the escapes that CSSOM's "serialize an identifier" gives it, so that it can be
+    /// read again and two names have the same text only if they are the same. Chromium 159 writes
+    /// <c>CSSLayerBlockRule.name</c> like this.
+    /// </summary>
+    [Theory]
+    [InlineData(@"\62 ase", "base")]
+    [InlineData(@"\000062ase.\72 eset", "base.reset")]
+    [InlineData("Base", "Base")]
+    [InlineData(@"\e9 t\E9", "été")]
+    [InlineData(@"a\.b", @"a\.b")]
+    [InlineData(@"a\2e b.c", @"a\.b.c")]
+    [InlineData(@"\$anon_1", @"\$anon_1")]
+    [InlineData(@"a\\62", @"a\\62")]
+    [InlineData(@"\000031st", @"\31 st")]
+    [InlineData(@"\31", @"\31 ")]
+    [InlineData(@"-\31.a1", @"-\31 .a1")]
+    [InlineData(@"\2d", @"\-")]
+    [InlineData(@"\2d\2d", "--")]
+    [InlineData(@"a\20", @"a\ ")]
+    [InlineData(@"a\A b\7f", @"a\a b\7f ")]
+    [InlineData(@"a\0", "a\uFFFD")]
+    [InlineData("a\\\0", "a\uFFFD")]
+    public void CssLayerNameMetadata_Writes_A_Name_One_Way(string name, string expected)
+    {
+        Assert.Equal(expected, CssLayerNameMetadata.NormalizeLayerName(name));
+        Assert.Equal(expected, CssLayerNameMetadata.NormalizeLayerName(expected));
+    }
+
     [Fact]
     public void CssLayerNameMetadata_Parses_Statement_Layer_Names()
     {
@@ -205,6 +237,9 @@ public sealed class CssomRuleMetadataTests
 
         var withCommentsAndInvalid = CssLayerNameMetadata.ParseStatementLayerNames("reset, /* comment */ base, 1bad, theme;");
         Assert.Equal(["reset", "base", "theme"], withCommentsAndInvalid);
+
+        // An escaped quote is part of a name and does not keep the comment after it.
+        Assert.Equal(["a\\\"", "b"], CssLayerNameMetadata.ParseStatementLayerNames("a\\\"/* c */, b"));
 
         Assert.Empty(CssLayerNameMetadata.ParseStatementLayerNames(null));
         Assert.Empty(CssLayerNameMetadata.ParseStatementLayerNames("  ; "));

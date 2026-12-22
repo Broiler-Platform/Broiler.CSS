@@ -21,6 +21,10 @@ namespace Broiler.CSS.Dom;
 /// Normal declarations: unlayered styles beat all layers; later layers beat earlier layers.
 /// Important declarations: layer precedence is reversed.
 /// </para>
+/// <para>
+/// Names are compared as identifiers, without their escapes and with case. A layer's canonical name is
+/// the text that <see cref="CssLayerNameMetadata.NormalizeLayerName"/> gives for every spelling of it.
+/// </para>
 /// </remarks>
 public sealed class CssCascadeLayerOrder
 {
@@ -31,7 +35,10 @@ public sealed class CssCascadeLayerOrder
     public const int UnlayeredIndex = int.MaxValue;
 
     private readonly LayerNode _root = new(string.Empty, string.Empty, null);
-    private readonly Dictionary<string, LayerNode> _nodesByFullName = new(StringComparer.OrdinalIgnoreCase);
+
+    // By canonical name, in which a dot or a `$` that belongs to an identifier has a backslash. So `a\.b` is
+    // not the `b` in `a`, and a layer that is named `\$anon_1` is not the anonymous `$anon_1`.
+    private readonly Dictionary<string, LayerNode> _nodesByFullName = new(StringComparer.Ordinal);
     private readonly Dictionary<CssAtRule, LayerNode> _ruleToNode = [];
     private readonly List<string> _orderedLayerNames = [];
 
@@ -57,18 +64,24 @@ public sealed class CssCascadeLayerOrder
 
     /// <summary>
     /// Declares a layer by name (e.g. "base" or "framework.grid") in the given parent context.
-    /// Returns the resolved canonical full name (e.g. "base" or "parent.framework.grid").
+    /// Returns the resolved canonical full name (e.g. "base" or "parent.framework.grid"), or an
+    /// empty string if <paramref name="name"/> is not a valid layer name.
     /// </summary>
     public string DeclareLayer(string name, string? parentLayer = null)
     {
         ArgumentNullException.ThrowIfNull(name);
+        return DeclareLayer(name, ResolveParentNode(parentLayer))?.FullName ?? string.Empty;
+    }
+
+    private LayerNode? DeclareLayer(string name, LayerNode parent)
+    {
         _isFrozen = false;
 
-        var current = ResolveParentNode(parentLayer);
         var segments = CssLayerNameMetadata.GetSegments(name);
         if (segments.Length == 0)
-            return string.Empty;
+            return null;
 
+        var current = parent;
         foreach (var segment in segments)
         {
             if (!current.ChildrenByName.TryGetValue(segment, out var child))
@@ -82,31 +95,36 @@ public sealed class CssCascadeLayerOrder
             current = child;
         }
 
-        return current.FullName;
+        return current;
     }
 
     /// <summary>
     /// Declares a new anonymous layer in the given parent context.
     /// Returns a unique internal identifier for the anonymous layer.
     /// </summary>
-    public string DeclareAnonymousLayer(string? parentLayer = null)
+    public string DeclareAnonymousLayer(string? parentLayer = null) =>
+        DeclareAnonymousLayer(ResolveParentNode(parentLayer)).FullName;
+
+    private LayerNode DeclareAnonymousLayer(LayerNode parent)
     {
         _isFrozen = false;
-        var current = ResolveParentNode(parentLayer);
 
         var anonId = $"$anon_{++_anonCounter}";
-        var fullName = current == _root ? anonId : $"{current.FullName}.{anonId}";
-        var child = new LayerNode(anonId, fullName, current);
+        var fullName = parent == _root ? anonId : $"{parent.FullName}.{anonId}";
+        var child = new LayerNode(anonId, fullName, parent);
 
-        current.Children.Add(child);
+        parent.Children.Add(child);
         _nodesByFullName[fullName] = child;
-        return fullName;
+        return child;
     }
 
     /// <summary>
     /// Declares layer ordering from an @layer statement prelude (e.g. "reset, base, framework.grid;").
     /// </summary>
-    public void DeclareStatement(string prelude, string? parentLayer = null)
+    public void DeclareStatement(string prelude, string? parentLayer = null) =>
+        DeclareStatement(prelude, ResolveParentNode(parentLayer));
+
+    private void DeclareStatement(string prelude, LayerNode parent)
     {
         if (string.IsNullOrWhiteSpace(prelude))
             return;
@@ -114,7 +132,7 @@ public sealed class CssCascadeLayerOrder
         var names = CssLayerNameMetadata.ParseStatementLayerNames(prelude);
         foreach (var name in names)
         {
-            DeclareLayer(name, parentLayer);
+            DeclareLayer(name, parent);
         }
     }
 
@@ -133,7 +151,8 @@ public sealed class CssCascadeLayerOrder
     }
 
     /// <summary>
-    /// Returns the zero-based layer index for the given @layer block rule, or -1 if unknown.
+    /// Returns the zero-based layer index for the given @layer block rule, or -1 if it has none: it was
+    /// not scanned, or its name is invalid, and then nothing in the block applies.
     /// </summary>
     public int GetLayerIndex(CssAtRule rule)
     {
@@ -144,11 +163,17 @@ public sealed class CssCascadeLayerOrder
 
     /// <summary>
     /// Scans a sequence of rules, registering all @layer statement rules, @layer blocks,
-    /// and @import layers in their source declaration order.
+    /// and @import layers in their source declaration order. An @layer block with an invalid name is
+    /// left out, and so are the layers declared in it.
     /// </summary>
     public void Scan(IEnumerable<CssRule> rules, string? parentLayer = null)
     {
         ArgumentNullException.ThrowIfNull(rules);
+        Scan(rules, ResolveParentNode(parentLayer));
+    }
+
+    private void Scan(IEnumerable<CssRule> rules, LayerNode parent)
+    {
         _isFrozen = false;
 
         foreach (var rule in rules)
@@ -161,16 +186,18 @@ public sealed class CssCascadeLayerOrder
                 if (atRule.HasBlock)
                 {
                     var layerNode = CssLayerNameMetadata.IsAnonymous(atRule.Prelude)
-                        ? GetOrCreateAnonymousNode(atRule, parentLayer)
-                        : GetOrCreateNamedNode(atRule, parentLayer);
+                        ? GetOrCreateAnonymousNode(atRule, parent)
+                        : DeclareLayer(atRule.Prelude, parent);
+                    if (layerNode is null)
+                        continue;
 
                     _ruleToNode[atRule] = layerNode;
                     if (atRule.Rules.Count > 0)
-                        Scan(atRule.Rules, layerNode.FullName);
+                        Scan(atRule.Rules, layerNode);
                 }
                 else
                 {
-                    DeclareStatement(atRule.Prelude, parentLayer);
+                    DeclareStatement(atRule.Prelude, parent);
                 }
             }
             else if (atRule.Name.Equals("import", StringComparison.OrdinalIgnoreCase))
@@ -178,12 +205,11 @@ public sealed class CssCascadeLayerOrder
                 var meta = CssomRuleMetadata.GetImport(atRule);
                 if (meta.Layer == CssImportLayer.Anonymous)
                 {
-                    var layerNode = GetOrCreateAnonymousNode(atRule, parentLayer);
-                    _ruleToNode[atRule] = layerNode;
+                    _ruleToNode[atRule] = GetOrCreateAnonymousNode(atRule, parent);
                 }
-                else if (meta.Layer == CssImportLayer.Named && meta.LayerName is not null)
+                else if (meta.Layer == CssImportLayer.Named && meta.LayerName is not null &&
+                         DeclareLayer(meta.LayerName, parent) is { } layerNode)
                 {
-                    var layerNode = GetOrCreateNamedNode(atRule, parentLayer, meta.LayerName);
                     _ruleToNode[atRule] = layerNode;
                 }
             }
@@ -191,7 +217,7 @@ public sealed class CssCascadeLayerOrder
             {
                 // Conditional group rules (@media, @supports, @container) do not form layers,
                 // but any @layer rules declared inside them participate in the global layer order.
-                Scan(atRule.Rules, parentLayer);
+                Scan(atRule.Rules, parent);
             }
         }
     }
@@ -260,25 +286,17 @@ public sealed class CssCascadeLayerOrder
         if (string.IsNullOrEmpty(parentLayer))
             return _root;
 
+        // A canonical name is a key as it is. That of an anonymous layer is not a <layer-name>, so nothing
+        // would be left of it if it was normalized.
+        if (_nodesByFullName.TryGetValue(parentLayer, out var node))
+            return node;
+
         var normalized = CssLayerNameMetadata.NormalizeLayerName(parentLayer);
-        return _nodesByFullName.TryGetValue(normalized, out var node) ? node : _root;
+        return _nodesByFullName.TryGetValue(normalized, out node) ? node : _root;
     }
 
-    private LayerNode GetOrCreateNamedNode(CssAtRule atRule, string? parentLayer, string? explicitName = null)
-    {
-        var name = explicitName ?? atRule.Prelude;
-        var fullName = DeclareLayer(name, parentLayer);
-        return _nodesByFullName[fullName];
-    }
-
-    private LayerNode GetOrCreateAnonymousNode(CssAtRule atRule, string? parentLayer)
-    {
-        if (_ruleToNode.TryGetValue(atRule, out var existing))
-            return existing;
-
-        var fullName = DeclareAnonymousLayer(parentLayer);
-        return _nodesByFullName[fullName];
-    }
+    private LayerNode GetOrCreateAnonymousNode(CssAtRule atRule, LayerNode parent) =>
+        _ruleToNode.TryGetValue(atRule, out var existing) ? existing : DeclareAnonymousLayer(parent);
 
     private void AssignIndices(LayerNode node, ref int nextIndex)
     {
@@ -301,7 +319,7 @@ public sealed class CssCascadeLayerOrder
         public string FullName { get; } = fullName;
         public LayerNode? Parent { get; } = parent;
         public List<LayerNode> Children { get; } = [];
-        public Dictionary<string, LayerNode> ChildrenByName { get; } = new(StringComparer.OrdinalIgnoreCase);
+        public Dictionary<string, LayerNode> ChildrenByName { get; } = new(StringComparer.Ordinal);
         public int DirectRulesIndex { get; set; } = -1;
     }
 }
