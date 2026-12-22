@@ -940,4 +940,41 @@ public sealed class CssCascadeLayerSortingTests
         Assert.Empty(engine.GetCascadedStyle(div));
         Assert.Equal(0, engine.GetLayerOrder().LayerCount);
     }
+
+    // ---- 14. Statements, and the Order as in Chromium 159 ------------------
+
+    [Theory]
+    // A layer in an anonymous one is not at the top level.
+    [InlineData("@layer { @layer x { #i { order: 1 } } #i { order: 2 } }", "2")]
+    [InlineData("@layer { @layer x { #i { order: 1 } } } @layer y { #i { order: 2 } } @layer x { #i { order: 3 } }", "3")]
+    // A name is the same with an escape and without, and another one in another case.
+    [InlineData(@"@layer \61 { @layer x { #i { order: 1 } } #i { order: 2 } }", "2")]
+    [InlineData(@"@layer \61 { #i { order: 1 } } @layer b { #i { order: 2 } } @layer a { #i { order: 3 } }", "2")]
+    [InlineData("@layer a { #i { order: 1 } } @layer A { #i { order: 2 } } @layer a { #i { order: 3 } }", "2")]
+    // A statement declares nothing in a group that does not apply, or with a malformed name in it.
+    [InlineData("@media print { @layer b, a; } @layer a { #i { order: 1 } } @layer b { #i { order: 2 } }", "2")]
+    [InlineData("@supports (nope: 1) { @layer b, a; } @layer a { #i { order: 1 } } @layer b { #i { order: 2 } }", "2")]
+    [InlineData("@layer b, 1bad, a; @layer a { #i { order: 1 } } @layer b { #i { order: 2 } }", "2")]
+    public void Layers_Have_The_Order_They_Have_In_Chromium(string css, string expected) =>
+        AssertOrder(expected, css);
+
+    // 1 wins if the statement puts b before a, and 2 if it is dropped.
+    [Theory]
+    [InlineData("b, a", "1")]
+    [InlineData("b, , a", "2")]
+    [InlineData("b, a,", "2")]
+    [InlineData("b a", "2")]
+    [InlineData("b, a .x", "2")]
+    // Chromium takes a reserved name for one. Its block is dropped here, but the others keep their places.
+    [InlineData("b, default, a", "1")]
+    [InlineData("b, initial, a", "1")]
+    [InlineData("b, x.revert-layer, a", "1")]
+    // The space is part of this name.
+    [InlineData(@"b, x\ , a", "1")]
+    public void Statement_With_A_Malformed_Name_Is_Dropped_As_A_Whole(string names, string expected) =>
+        AssertOrder(expected, $$"""
+            @layer {{names}};
+            @layer a { #i { order: 1 } }
+            @layer b { #i { order: 2 } }
+            """);
 }
