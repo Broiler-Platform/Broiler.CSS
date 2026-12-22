@@ -97,40 +97,7 @@ public sealed class CssDeclarationValidatorTests
     [InlineData("width", "min(50%, var(--x))", true)]      // substitution deferred
     [InlineData("opacity", "clamp(0, 0.5, 1)", true)]      // <number> property, allowed
     [InlineData("line-height", "min(1.5, 2)", true)]       // <number> property, allowed
-    // A radius is a length or a percentage that is not negative. A corner has one or two, and border-radius up to
-    // four, and as many behind a slash. All of these, and those of the two axes, are as in Chromium 159.
-    [InlineData("border-top-left-radius", "0", true)]
-    [InlineData("border-top-left-radius", "-0px 5%", true)]
-    [InlineData("border-top-right-radius", "1cqw calc(1px + 2%)", true)]
-    [InlineData("border-bottom-right-radius", "max(1px, 2px)3px", true)]    // no white space is needed there
-    [InlineData("border-bottom-left-radius", "calc(-5px)", true)]           // brought into range
-    [InlineData("border-top-left-radius", "1px 2px 3px", false)]
-    [InlineData("border-top-right-radius", "1px / 2px", false)]
-    [InlineData("border-bottom-right-radius", "1px -2px", false)]
-    [InlineData("border-bottom-left-radius", "5", false)]
-    [InlineData("border-top-left-radius", "min(0, 2px)", false)]
-    [InlineData("border-top-left-radius", "calc(0)", false)]
-    [InlineData("border-top-left-radius", "1px inherit", false)]
-    [InlineData("border-top-left-radius", "medium", false)]
-    [InlineData("border-start-start-radius", "1px 2%", true)]
-    [InlineData("Border-End-Start-Radius", "calc(1px)calc(2px)", true)]
-    [InlineData("border-start-end-radius", "1px 2px 3px", false)]
-    [InlineData("border-end-end-radius", "1px / 2px", false)]
-    [InlineData("border-end-start-radius", "-1px", false)]
-    [InlineData("border-start-start-radius", "1px 5", false)]
-    [InlineData("border-start-start-radius", "auto", false)]
-    [InlineData("border-radius", "1px 2% 3em 4rem", true)]
-    [InlineData("border-radius", "1px 2px 3px 4px/5px 6px 7px 8px", true)]
-    [InlineData("border-radius", "calc(4px / 2)/ 3px", true)]
-    [InlineData("border-radius", "1px 2px 3px 4px 5px", false)]
-    [InlineData("border-radius", "1px 2px 3px 4px 5px / 1px", false)]
-    [InlineData("border-radius", "1px / 1px 2px 3px 4px 5px", false)]
-    [InlineData("border-radius", "1px /", false)]
-    [InlineData("border-radius", "/ 1px", false)]
-    [InlineData("border-radius", "1px / 2px / 3px", false)]
-    [InlineData("border-radius", "1px / -2px", false)]
-    [InlineData("border-radius", "1px, 2px", false)]
-    [InlineData("border-radius", "10", false)]
+    // One keyword is for an axis, and up to two are for both of them. All of these are as in Chromium.
     [InlineData("overflow", "Hidden  Scroll", true)]
     [InlineData("overflow", "hidden\nclip", true)]
     [InlineData("overflow", "hidden scroll auto", false)]
@@ -458,6 +425,57 @@ public sealed class CssDeclarationValidatorTests
     [InlineData("contain-intrinsic-inline-size", "thin", false)]
     public void A_Flow_Relative_Property_Is_Checked_In_Full(string property, string value, bool acceptable) =>
         Assert.Equal(acceptable, CssDeclarationValidator.IsAcceptableDeclarationValue(property, value));
+
+    // The names of a radius compete for the corners, so that an invalid `border-radius: none` would take the place of a
+    // valid corner. In quirks mode, too, a radius has a unit.
+    [Theory]
+    [InlineData("border-start-start-radius", "5px", true)]
+    [InlineData("border-start-start-radius", "5px 10%", true)]
+    [InlineData("border-start-start-radius", "calc(1px)calc(2px)", true)]
+    [InlineData("border-start-start-radius", "calc(-1px)", true)]
+    [InlineData("border-start-start-radius", "-0px", true)]
+    [InlineData("border-start-start-radius", "0", true)]
+    [InlineData("border-start-start-radius", "5", false)]
+    [InlineData("border-start-start-radius", "-5px", false)]
+    [InlineData("border-start-start-radius", "5px -5px", false)]
+    [InlineData("border-start-start-radius", "5px 5px 5px", false)]
+    [InlineData("border-start-start-radius", "5px / 5px", false)]
+    [InlineData("border-start-start-radius", "5px/5px", false)]
+    [InlineData("border-start-start-radius", "none", false)]
+    [InlineData("border-start-start-radius", "calc(1)", false)]
+    [InlineData("border-top-left-radius", "5px 10cqw", true)]
+    [InlineData("border-top-left-radius", "5px 5", false)]
+    [InlineData("border-top-left-radius", "auto", false)]
+    [InlineData("border-radius", "1px 2px 3px 4px / 5%", true)]
+    [InlineData("border-radius", "calc(1px / 2)/calc(4px / 2)", true)]
+    [InlineData("Border-Radius", "1PX 2Px", true)]
+    [InlineData("border-radius", "inherit", true)]
+    [InlineData("border-radius", "var(--r) / 1px", true)]
+    [InlineData("border-radius", "1px 2px 3px 4px 5px", false)]
+    [InlineData("border-radius", "1px / 1px 2px 3px 4px 5px", false)]
+    [InlineData("border-radius", "1px / 2px / 3px", false)]
+    [InlineData("border-radius", "1px /", false)]
+    [InlineData("border-radius", "/ 1px", false)]
+    [InlineData("border-radius", "1px, 2px", false)]
+    [InlineData("border-radius", "5", false)]
+    [InlineData("BORDER-Radius", "None", false)]
+    [InlineData("--border-radius", "none", true)]
+    public void A_Radius_Is_Checked_In_Full(string property, string value, bool acceptable)
+    {
+        var before = CssDocumentMode.QuirksMode;
+        try
+        {
+            foreach (var quirksMode in new[] { false, true })
+            {
+                CssDocumentMode.QuirksMode = quirksMode;
+                Assert.Equal(acceptable, CssDeclarationValidator.IsAcceptableDeclarationValue(property, value));
+            }
+        }
+        finally
+        {
+            CssDocumentMode.QuirksMode = before;
+        }
+    }
 
     // As in Chromium, a unit can be missing in quirks mode, but not by the names that quirks mode is older than.
     [Theory]

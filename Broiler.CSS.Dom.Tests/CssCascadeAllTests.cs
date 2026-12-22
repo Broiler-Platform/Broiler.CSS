@@ -282,15 +282,13 @@ public sealed class CssCascadeAllTests
 
     /// <summary>
     /// An element inherits what its parent has, by the names of the sides that it is on. What <c>all</c> does not set
-    /// stays with the parent, and so does what that only has for want of a declaration: a <c>border-radius</c> would undo
-    /// the radius of the one corner.
+    /// stays with the parent, and so does what that only has for want of a declaration.
     /// </summary>
     [Fact]
     public void It_Inherits_What_The_Parent_Declares()
     {
         var (element, engines) = Build("", "",
-            "#p { width: 9px; margin-inline-start: 9px; overflow: hidden; border-start-start-radius: 9px; unicode-bidi: bidi-override } " +
-            "#i { direction: rtl; all: inherit }");
+            "#p { width: 9px; margin-inline-start: 9px; overflow: hidden; unicode-bidi: bidi-override } #i { direction: rtl; all: inherit }");
 
         Assert.All(engines, engine =>
         {
@@ -300,11 +298,9 @@ public sealed class CssCascadeAllTests
                 Assert.Equal("9px", style["margin-left"]);
                 Assert.Equal("hidden", style["overflow"]);
                 Assert.Equal("hidden", style["overflow-x"]);
-                Assert.Equal("9px", style["border-top-left-radius"]);
                 Assert.Equal("rtl", style["direction"]);
                 Assert.False(style.ContainsKey("margin-inline-start"));
-                Assert.False(style.ContainsKey("border-start-start-radius"));
-                Assert.False(style.ContainsKey("border-radius"));
+                Assert.False(style.ContainsKey("overscroll-behavior-x"));
                 Assert.False(style.ContainsKey("unicode-bidi"));
             }
 

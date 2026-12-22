@@ -92,14 +92,19 @@ public sealed partial class CssStyleEngine
     }
 
     /// <summary>
-    /// Makes the names in <paramref name="computed"/> those that the renderer can do with. It gets the physical
-    /// ones, by which it also has the size that an attribute gives an image. Vertical text it lays out as
-    /// horizontal text and then turns, and there it takes a <c>width</c> without a <c>height</c> for both. So a
-    /// size that is declared by its flow-relative name alone keeps that in it.
+    /// Makes the names in <paramref name="computed"/>, the style that comes from <paramref name="cascade"/>, those
+    /// that the renderer can do with. It gets the physical ones, by which it also has the size that an attribute gives
+    /// an image. Vertical text it lays out as horizontal text and then turns, and there it takes a <c>width</c> without
+    /// a <c>height</c> for both. So a size that is declared by its flow-relative name alone keeps that in it.
     /// </summary>
-    private static void NameForRenderer(Dictionary<string, string> computed, IReadOnlyList<LogicalName>? logical)
+    private static void NameForRenderer(Dictionary<string, string> computed, CascadedDeclarations cascade)
     {
-        if (logical is null)
+        // It takes this one apart itself, and puts it over the corners if it comes later in the map. So the two have to
+        // agree. It cannot go without it, as that is all it reads of a ::backdrop.
+        if (computed.ContainsKey("border-radius") && HasCorner(cascade.Values))
+            computed["border-radius"] = JoinRadius(Array.ConvertAll(Corners, corner => computed.GetValueOrDefault(corner, "0px")));
+
+        if (cascade.Logical is not { } logical)
             return;
 
         // It takes these two apart itself, and would put them over what has won for each side.

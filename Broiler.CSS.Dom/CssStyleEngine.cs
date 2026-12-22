@@ -467,8 +467,8 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
     /// its flow-relative name alone keeps that, by which the renderer knows the axis.
     /// </para>
     /// <para>
-    /// A <c>border-radius</c> says what has won for each corner, as the longhands of the corners do, and not what is
-    /// declared for it. The renderer applies them all, in any order.
+    /// Next to the radius of a corner, a <c>border-radius</c> says what has won for each of them, and not what is
+    /// declared. So it does not matter which of the two comes first.
     /// </para>
     /// <para>
     /// A border that is declared without a color is <c>currentcolor</c>, and so can a background be. The renderer
@@ -629,10 +629,9 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
         // 2. Custom properties: inheritance, registered defaults, var().
         var computed = CreateStyleMap(element, pseudoElement, includeInlineStyle);
 
-        // 3. Shorthand expansion. The cascade has set the longhands, but for those that a value leaves out: with
-        // `outline: solid; all: unset` the keyword is for the color, too. It fills in every longhand that is
-        // missing, so it comes before step 4, which removes those that a keyword resets to nothing. Then `all`,
-        // for the properties that nothing else sets.
+        // 3. Shorthand expansion, for a shorthand with a vendor prefix. The cascade has set the longhands of
+        // the others. It fills in every longhand that is missing, so it comes before step 4, which removes
+        // those that a keyword resets to nothing. Then `all`, for the properties that nothing else sets.
         ExpandPhysicalShorthands(computed);
         ExpandAll(computed, pseudoElement, parentProps, forRenderer: true);
 
@@ -652,11 +651,8 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
         FoldInheritKeyword(computed, parentProps, forRenderer: true);
 
         // 7. Last, as what a size inherits is that of the same physical name.
-        NameForRenderer(computed, GetCascadedDeclarationMap(element, pseudoElement, includeInlineStyle).Logical);
+        NameForRenderer(computed, GetCascadedDeclarationMap(element, pseudoElement, includeInlineStyle));
         ResolveCurrentColorForRenderer(computed, element, pseudoElement);
-
-        // 8. So that it does not matter which of the corners and their shorthand the renderer applies last.
-        CombineRadii(computed);
 
         return computed;
     }
@@ -989,8 +985,11 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
         // projection (see GetSparseComputedStyle), whose consumers require an
         // undeclared property to read back as absent (null) rather than as its
         // initial value — the same non-clobbering contract GetCascadedStyle keeps.
+        var cascade = GetCascadedDeclarationMap(element, pseudoElement, includeInlineStyle: true);
         if (backfillInitials)
         {
+            // The corners come first, as the cascade leaves a border-radius whole where it can.
+            CompleteRadius(computed, cascade.Values);
             foreach (var kv in CssInitialValues)
                 computed.TryAdd(kv.Key, kv.Value);
         }
@@ -1000,7 +999,6 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
         // 9. The flow-relative names. A full style finds them by its flow when it is asked for them. That is the
         // flow of the parent's style and what the element declares, so no search up the tree is needed for it. The
         // sparse projection is a map, and has in it those of the sizes and the ones that are declared.
-        var cascade = GetCascadedDeclarationMap(element, pseudoElement, includeInlineStyle: true);
         if (backfillInitials)
         {
             return new CssComputedStyle(computed)
@@ -1420,6 +1418,7 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
             AddDeclarations(winners, declarations, pseudoElement, CssRuleSource.WithoutTree(CssOrigin.Author), CssCascadeLayerOrder.UnlayeredIndex, match, ref order);
         }
 
+        FileRadius(winners);
         SpreadAll(winners);
         var logical = FileLogicalDeclarations(element, pseudoElement, inline, winners);
         return DeclarationsOf(winners, logical);
@@ -1794,13 +1793,13 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
         // because it keeps any already-present longhand regardless of origin. Seeding
         // each longhand with the shorthand's rank/specificity/proximity/order lets the
         // ordinary cascade comparison resolve shorthand-vs-longhand precedence.
-        var others = ShorthandLonghands(property, value);
+        // `border-radius` does so only where a corner is declared: see FileRadius.
+        var others = IsKeyword(property, "border-radius") ? [] : ShorthandLonghands(property, value);
 
-        // What has a vendor prefix counts for the plain name as well, if that takes the value, and then for the
-        // longhands of that: `border-radius: 4px; -webkit-border-radius: 8px` is 8px at every corner.
+        // What has a vendor prefix counts for the plain name as well, if that takes the value.
         var unprefixed = CssPropertyNames.StripVendorPrefix(property);
         if (!string.Equals(unprefixed, property, StringComparison.Ordinal) && IsAcceptableDeclarationValue(unprefixed, value))
-            others = [.. others, new Longhand(unprefixed, value, null), .. ShorthandLonghands(unprefixed, value)];
+            others = [.. others, new Longhand(unprefixed, value, null)];
 
         return new CheckedDeclaration(declaration, IsValid: true, others);
     }
@@ -1969,6 +1968,11 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
             [property] = Calculate(property, value),
         };
         ExpandCssShorthands(expanded);
+
+        // Not in that expansion, as HtmlBridge has it for its own maps: see CssStyleEngine.Corners.cs.
+        if (IsKeyword(property, "border-radius"))
+            SplitRadius(expanded, expanded[property]);
+
         expanded.Remove(property);
         return expanded;
     }

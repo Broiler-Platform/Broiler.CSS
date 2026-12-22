@@ -19,8 +19,8 @@ public sealed partial class CssStyleEngine
     /// invalid for the given property, so an invalid declaration is dropped and a
     /// previously cascaded valid value wins (CSS Syntax §4 / CSS 2.1 §4.1.8). Only
     /// properties with a closed set of keyword values are validated, the sizes with
-    /// their limits, the radii of the corners, and the flow-relative ones; everything
-    /// else accepts nearly any non-empty value, and a custom property an empty one too.
+    /// their limits, the radii of corners, and the flow-relative ones; everything else
+    /// accepts nearly any non-empty value, and a custom property an empty one too.
     /// Nothing is valid for <c>-ms-</c>, <c>-moz-</c> and <c>-o-writing-mode</c>, nor
     /// for <c>all</c> and <c>pointer-events</c> with a prefix, and a <c>{}</c> block
     /// (<see cref="CssParser.HasStrayBlock"/>) only for a custom property. A malformed
@@ -79,6 +79,11 @@ public sealed partial class CssStyleEngine
         // It takes nothing but these keywords.
         if (IsKeyword(property, All))
             return false;
+
+        // A radius is checked in full by all of its names, as they compete for the corners: an invalid `border-radius`
+        // would take the place of a valid corner.
+        if (IsRadiusProperty(property))
+            return IsRadius(property, v);
 
         // A flow-relative property is checked in full. It wins over a physical one that it comes after, and an invalid
         // `padding-inline-start` would take the place of a valid `padding-left`, which itself still takes nearly any
@@ -279,17 +284,6 @@ public sealed partial class CssStyleEngine
             case "border-inline-style":
                 return IsBorderStyleList(v, 2);
 
-            case "border-radius":
-                // CSS Backgrounds 3 §5.1. Quirks mode, too, has no radius without a unit.
-                var (horizontal, vertical) = SplitRadii(SeparateParts(v));
-                return AreParts(horizontal, 4, IsLengthFromZero) && AreParts(vertical, 4, IsLengthFromZero);
-
-            case "border-top-left-radius":
-            case "border-top-right-radius":
-            case "border-bottom-right-radius":
-            case "border-bottom-left-radius":
-                return AreParts(SplitCssValues(SeparateParts(v)), 2, IsLengthFromZero);
-
             case "border-top-style":
             case "border-right-style":
             case "border-bottom-style":
@@ -446,19 +440,22 @@ public sealed partial class CssStyleEngine
             return FitsShorthand(property, value);
 
         property = property.ToLowerInvariant();
+        var isIntrinsic = property.StartsWith("contain-intrinsic-", StringComparison.Ordinal);
         var parts = SplitCssValues(value);
 
         // [ auto ]? [ none | <length [0,∞]> ]
-        if (property.StartsWith("contain-intrinsic-", StringComparison.Ordinal))
-        {
-            return (parts is ["auto", _] ? parts[1..] : parts) is [var size] &&
-                (size == "none" || (size is not ("thin" or "medium" or "thick") && IsLineWidth(size)));
-        }
+        if (isIntrinsic && parts is ["auto", _])
+            parts = parts[1..];
+        if (parts is not [var part])
+            return false;
 
-        // The start and the end of an axis take what the shorthand for the two takes once. The others, such as a
-        // size or the radius of a corner, have no such shorthand. They are checked in full by their physical names.
+        if (isIntrinsic)
+            return part == "none" || (part is not ("thin" or "medium" or "thick") && IsLineWidth(part));
+
+        // The start and the end of an axis take what the shorthand for the two takes once. The others, such as a size
+        // or an overflow, have no such shorthand. They are checked in full by their physical names.
         var shorthand = property.Replace("-start", "").Replace("-end", "");
-        return CssFlow.LonghandsOf(shorthand) is null || (parts is [var part] && FitsShorthand(shorthand, part));
+        return CssFlow.LonghandsOf(shorthand) is null || FitsShorthand(shorthand, part);
     }
 
     /// <summary>
@@ -489,11 +486,8 @@ public sealed partial class CssStyleEngine
     private static bool IsSizeValue(string value) =>
         value is "min-content" or "max-content" or "fit-content" or "stretch"
             or "-webkit-min-content" or "-webkit-max-content" or "-webkit-fit-content" or "-webkit-fill-available" ||
-        IsLengthFromZero(value) ||
+        (CssLengthParser.IsLengthPercentage(value) && !IsBelowZero(value)) ||
         (value.StartsWith("calc-size(", StringComparison.Ordinal) && IsFunctionToken(value));
-
-    /// <summary>Whether <paramref name="value"/> is a <c>&lt;length-percentage [0,∞]&gt;</c>.</summary>
-    private static bool IsLengthFromZero(string value) => CssLengthParser.IsLengthPercentage(value) && !IsBelowZero(value);
 
     /// <summary>
     /// Whether <paramref name="length"/> is written as a number below 0, which <c>-0px</c> is not. A calculation
