@@ -281,7 +281,7 @@ public sealed class CssCascadeRuleIndexTests
         // The performance claim, stated as a property rather than a timing: of these six rules
         // only the two that could match anything are left for every element to test.
         var index = CssCascadeRuleIndex.Build(
-            [(new CssParser().ParseStyleSheet(
+            [new(new CssParser().ParseStyleSheet(
                 """
                 div { color: red; }
                 .c { color: green; }
@@ -314,7 +314,7 @@ public sealed class CssCascadeRuleIndexTests
     public void An_Is_Around_One_Selector_Is_Filed_As_That_Selector(string css, int universalRules)
     {
         var index = CssCascadeRuleIndex.Build(
-            [(new CssParser().ParseStyleSheet(css), CssOrigin.Author)],
+            [new(new CssParser().ParseStyleSheet(css), CssOrigin.Author)],
             _ => true,
             _ => true);
 
@@ -335,7 +335,7 @@ public sealed class CssCascadeRuleIndexTests
     public void A_Rule_Is_Read_Once_And_Says_What_It_Is_For()
     {
         var index = CssCascadeRuleIndex.Build(
-            [(new CssParser().ParseStyleSheet(
+            [new(new CssParser().ParseStyleSheet(
                 "div, .c::before, p:AFTER, a::before:hover, x-button::part(label)::before, li::marker { color: red; }"), CssOrigin.Author)],
             _ => true,
             _ => true);
@@ -352,7 +352,7 @@ public sealed class CssCascadeRuleIndexTests
     public void An_Element_Only_Sees_Rules_Its_Own_Keys_Reach()
     {
         var index = CssCascadeRuleIndex.Build(
-            [(new CssParser().ParseStyleSheet(
+            [new(new CssParser().ParseStyleSheet(
                 """
                 div { color: red; }
                 .c { color: green; }
@@ -378,7 +378,7 @@ public sealed class CssCascadeRuleIndexTests
     public void Candidates_Come_Back_In_Document_Order()
     {
         var index = CssCascadeRuleIndex.Build(
-            [(new CssParser().ParseStyleSheet(
+            [new(new CssParser().ParseStyleSheet(
                 """
                 #x { color: blue; }
                 * { color: grey; }
