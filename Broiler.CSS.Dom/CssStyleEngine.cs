@@ -881,7 +881,8 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
     /// The map a style is computed in: the cascaded declarations of the element (or of its
     /// pseudo-element), their <c>var()</c> and <c>env()</c> functions substituted and what can be
     /// calculated calculated, with its resolved custom properties in place of the declared ones. An
-    /// invalid value is empty, or <c>unset</c> for a shorthand and its longhands.
+    /// invalid value is empty, or <c>unset</c> for a shorthand and its longhands. One that comes to a
+    /// revert keyword is that of the declaration below.
     /// </summary>
     /// <param name="room">How many more properties the caller expects to add.</param>
     private Dictionary<string, string> CreateStyleMap(
@@ -890,37 +891,23 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
         bool includeInlineStyle,
         int room = 0)
     {
-        var (declared, pending) = GetCascadedDeclarationMap(element, pseudoElement, includeInlineStyle);
+        var declared = GetCascadedDeclarationMap(element, pseudoElement, includeInlineStyle);
         var customProperties = GetResolvedCustomProperties(element, pseudoElement, declared);
-        var map = new Dictionary<string, string>(declared.Count + customProperties.Count + room, StringComparer.OrdinalIgnoreCase);
+        var map = new Dictionary<string, string>(declared.Values.Count + customProperties.Count + room, StringComparer.OrdinalIgnoreCase);
         Func<string, string?> valueOf = name => customProperties.GetValueOrDefault(name);
         PendingShorthand? substituted = null;
         string? shorthandValue = null;
         Longhand[] longhands = [];
-        foreach (var kv in declared)
+        foreach (var kv in declared.Values)
         {
-            if (pending is not null && pending.TryGetValue(kv.Key, out var shorthand))
-            {
-                // The longhands of one shorthand follow each other, so this is done once for all of them.
-                if (shorthand != substituted)
-                {
-                    substituted = shorthand;
-                    shorthandValue = SubstituteShorthand(shorthand, customProperties);
-                    longhands = shorthandValue is null ? [] : ShorthandLonghands(shorthand.Property, shorthandValue);
-                }
+            if (IsCustomProperty(kv.Key))
+                continue;
 
-                // An invalid shorthand is unset with its longhands. A valid one resets those it leaves out.
-                var value = kv.Key.Equals(shorthand.Property, StringComparison.OrdinalIgnoreCase)
-                    ? shorthandValue
-                    : ValueOf(longhands, kv.Key);
-                Add(kv.Key, value ?? "unset");
-            }
-            else if (!IsCustomProperty(kv.Key))
-            {
-                // A reference to an empty property leaves the space around it, which is no part of a value
-                // at either end.
-                Add(kv.Key, Calculate(kv.Key, ResolveKnownCustomProperties(kv.Value, valueOf).Trim()));
-            }
+            var value = Substitute(kv.Key, kv.Value, declared.Pending?.GetValueOrDefault(kv.Key), out var whole);
+            for (var slot = declared.Reverting?.GetValueOrDefault(kv.Key); slot?.RollBack(whole) is { } lower; slot = lower)
+                value = Substitute(kv.Key, lower.Value, lower.Shorthand, out whole);
+
+            Add(kv.Key, value);
         }
 
         // A custom property is there also when it is invalid. The renderer would look for one that is
@@ -928,6 +915,30 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
         foreach (var kv in customProperties)
             Add(kv.Key, kv.Value);
         return map;
+
+        // The value of a property, and the whole value of its declaration. That is the same, or for a property
+        // that is pending the shorthand's, which is null if it is invalid. A part of that is no keyword.
+        string Substitute(string name, string value, PendingShorthand? shorthand, out string? whole)
+        {
+            // A reference to an empty property leaves the space around it, which is no part of a value at
+            // either end.
+            if (shorthand is null)
+                return whole = Calculate(name, ResolveKnownCustomProperties(value, valueOf).Trim());
+
+            // The longhands of one shorthand follow each other, so this is done once for all of them.
+            if (shorthand != substituted)
+            {
+                substituted = shorthand;
+                shorthandValue = SubstituteShorthand(shorthand, customProperties);
+                longhands = shorthandValue is null ? [] : ShorthandLonghands(shorthand.Property, shorthandValue);
+            }
+
+            // An invalid shorthand is unset with its longhands. A valid one resets those it leaves out.
+            whole = shorthandValue;
+            return (name.Equals(shorthand.Property, StringComparison.OrdinalIgnoreCase)
+                ? shorthandValue
+                : ValueOf(longhands, name)) ?? "unset";
+        }
 
         void Add(string name, string value) =>
             map.Add(name, value == CustomPropertyInvalidMarker ? string.Empty : value);
@@ -970,9 +981,14 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
     /// The properties whose values wait for the <c>var()</c> of a shorthand, each with that shorthand. Null
     /// if there are none.
     /// </param>
+    /// <param name="Reverting">
+    /// The slots of those that may come to <c>revert</c> or <c>revert-layer</c> when their functions are
+    /// substituted, which is after the cascade. What is below them counts then. Null if there are none.
+    /// </param>
     private sealed record CascadedDeclarations(
         IReadOnlyDictionary<string, string> Values,
-        IReadOnlyDictionary<string, PendingShorthand>? Pending)
+        IReadOnlyDictionary<string, PendingShorthand>? Pending,
+        IReadOnlyDictionary<string, CascadeSlot>? Reverting)
     {
         /// <summary>
         /// The size container that the declarations make of the element, or null if no container query has
@@ -1135,17 +1151,27 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
 
         var map = new Dictionary<string, string>(winners.Count, StringComparer.OrdinalIgnoreCase);
         Dictionary<string, PendingShorthand>? pending = null;
+        Dictionary<string, CascadeSlot>? reverting = null;
         foreach (var (prop, head) in winners)
         {
+            // What a pending longhand has here is a part of the shorthand's text, and no keyword yet.
             var current = head;
-            while (current.RollBack() is { } lower)
+            while (current.Shorthand is null && current.RollBack(current.Value) is { } lower)
                 current = lower;
             map[prop] = current.Value;
             if (current.Shorthand is { } shorthand)
                 (pending ??= new(StringComparer.OrdinalIgnoreCase)).Add(prop, shorthand);
+
+            // A var() can only come to a keyword that is in its fallback, so the text tells. No custom property
+            // has one for its value: `--x: revert` rolls back --x itself.
+            if (current.NextTier is not null &&
+                (current.Shorthand?.Value ?? current.Value).Contains("revert", StringComparison.OrdinalIgnoreCase))
+            {
+                (reverting ??= new(StringComparer.OrdinalIgnoreCase)).Add(prop, current);
+            }
         }
 
-        return new CascadedDeclarations(map, pending);
+        return new CascadedDeclarations(map, pending, reverting);
     }
 
     /// <summary>
@@ -1652,9 +1678,9 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
         }
 
         /// <summary>
-        /// The slot that counts instead of this one if its value is <c>revert</c> or <c>revert-layer</c>: the
-        /// next one in the cascade that is in a lower origin, or in a lower layer. Null if there is none, and
-        /// if the value is anything else.
+        /// The slot that counts instead of this one if its declaration has come to <paramref name="value"/>
+        /// and that is <c>revert</c> or <c>revert-layer</c>: the next one in the cascade that is in a lower
+        /// origin, or in a lower layer. Null if there is none, and if the value is anything else.
         /// </summary>
         /// <remarks>
         /// <para>
@@ -1671,14 +1697,13 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
         /// important <c>revert</c> does.
         /// </para>
         /// </remarks>
-        public CascadeSlot? RollBack()
+        public CascadeSlot? RollBack(string? value)
         {
-            // The value of a pending longhand is not known yet. This one is a part of the shorthand's text.
-            if (NextTier is null || Shorthand is not null)
+            if (NextTier is null)
                 return null;
 
-            var toLowerOrigin = IsKeyword(Value, "revert");
-            if (!toLowerOrigin && !IsKeyword(Value, "revert-layer"))
+            var toLowerOrigin = IsKeyword(value, "revert");
+            if (!toLowerOrigin && !IsKeyword(value, "revert-layer"))
                 return null;
 
             var slot = NextTier;

@@ -166,6 +166,8 @@ public sealed class CssCascadeRevertTests
     [InlineData("#i { --c: 1 }", "", "#i { --c: 3 } #i { --c: revert }", "", "1")]
     [InlineData("#i { --c: 1 }", "", "#i { --c: 3 } #i { --c: revert !important }", "", "1")]
     [InlineData("#i { --c: 1 }", "", "#i { --c: 3 }", "--c: revert", "1")]
+    [InlineData("#i { --c: 1 }", "#i { --c: revert }", "#i { --c: revert }", "", "1")]
+    [InlineData("#i { --c: 1 }", "@layer a { #i { --c: 2 } } #i { --c: revert-layer }", "#i { --c: revert }", "", "2")]
     [InlineData("", "", "#i { --c: 3 } #i { --c: revert }", "", "5")]
     [InlineData("#i { --c: initial }", "", "#i { --c: 3 } #i { --c: revert }", "", "9")]
     [InlineData("#i { --c: inherit }", "", "#i { --c: 3 } #i { --c: revert }", "", "5")]
@@ -182,14 +184,101 @@ public sealed class CssCascadeRevertTests
     public void An_Inherited_Property_Goes_Back(string userAgent, string expected) =>
         Assert.Equal(expected, Compute("text-indent", userAgent, "", "#p { text-indent: 5px } #i { text-indent: 3px } #i { text-indent: revert }"));
 
-    [Fact]
-    public void A_Pseudo_Element_Goes_Back()
+    [Theory]
+    [InlineData("revert")]
+    [InlineData("var(--none, revert)")]
+    public void A_Pseudo_Element_Goes_Back(string value)
     {
-        var (element, engines) = Build("#i::before { order: 1 }", "", "#i::before { order: 3 } #i::before { order: revert }");
+        var (element, engines) = Build("#i::before { order: 1 }", "", $"#i::before {{ order: 3 }} #i::before {{ order: {value} }}");
 
         Assert.All(engines, engine =>
             Assert.Equal("1", engine.GetComputedStyle(element, pseudoElement: "::before").GetPropertyValue("order")));
     }
+
+    // ---- A keyword that comes out of a var() --------------------------------
+    //
+    // The cascade is over when a var() is substituted. It goes on from there if the value is `revert` or
+    // `revert-layer` then, just as if that had been declared (CSS Variables 1 §3).
+
+    [Theory]
+    [InlineData("@layer a { #i { order: 3 } } #i { order: var(--none, revert-layer) }", "3")]
+    [InlineData("@layer a { #i { order: 3 } } #i { order: var(--none, revert) }", "1")]
+    [InlineData("@layer a { #i { order: 3 } } #i { order: var(--none, Revert-Layer ) }", "3")]
+    [InlineData("@layer a { #i { order: 3 } } #i { order: var(--none, var(--neither, revert-layer)) }", "3")]
+    [InlineData("@layer a { #i { order: 3 } } #i { order: env(none, revert-layer) }", "3")]
+    [InlineData("@layer a { #i { order: 3 } } #i { --empty: ; order: var(--empty) revert-layer }", "3")]
+    [InlineData("@layer a { #i { order: 3 } } #i { order: 4 } #i { order: var(--none, revert-layer) !important }", "3")]
+    [InlineData("#i { order: 3 }", "3", "order: var(--none, revert-layer)")]
+    [InlineData("#i { order: 3 }", "1", "order: var(--none, revert)")]
+    [InlineData("#i { order: 3 !important }", "3", "order: var(--none, revert-layer) !important")]
+    [InlineData("#i { order: 3 !important }", "1", "order: var(--none, revert) !important")]
+    // What it goes back to is another keyword, written out or not, or a var() with a value.
+    [InlineData("@layer a { #i { order: 3 } } @layer b { #i { order: revert-layer } } #i { order: var(--none, revert-layer) }", "3")]
+    [InlineData("@layer a { #i { order: 3 } } @layer b { #i { order: var(--none, revert-layer) } } #i { order: revert-layer }", "3")]
+    [InlineData("@layer a { #i { order: 3 } } @layer b { #i { order: var(--none, revert) } } #i { order: var(--none, revert-layer) }", "1")]
+    [InlineData("@layer a { #i { --x: 3; order: var(--x) } } #i { order: var(--none, revert-layer) }", "3")]
+    // It does not come to a revert keyword. That of --x is its own, and leaves it without a value.
+    [InlineData("@layer a { #i { order: 3 } } #i { --x: 4; order: var(--x, revert-layer) }", "4")]
+    [InlineData("@layer a { #i { order: 3 } } #i { --x: revert-layer; order: var(--x, 4) }", "4")]
+    [InlineData("@layer a { #i { order: 3 } } #i { order: var(--none, unset) }", "0")]
+    public void A_Var_That_Comes_To_The_Keyword_Goes_Back(string author, string expected, string inline = "") =>
+        Assert.Equal(expected, Compute("order", UserAgentOrder, "", author, inline));
+
+    [Theory]
+    [InlineData("#i { order: 2 } #i { order: var(--none, revert) !important }", "#i { order: 3 !important }", "", "1")]
+    [InlineData("@layer a { #i { order: 2 } } #i { order: var(--none, revert-layer) }", "", "", "2")]
+    [InlineData("", "#i { order: var(--none, revert-layer) }", "::slotted(#i) { order: 4 }", "4")]
+    [InlineData("", "#i { order: 3 !important }", "::slotted(#i) { order: var(--none, revert) !important }", "1")]
+    public void A_Var_Goes_Back_In_Every_Origin(string user, string author, string component, string expected) =>
+        Assert.Equal(expected, Compute("order", UserAgentOrder, user, author, component: component));
+
+    /// <summary>The whole shorthand has to come to the keyword, and then each longhand goes back.</summary>
+    [Theory]
+    [InlineData("#i { margin: 1px 2px }", "#i { margin: 9px } #i { margin: var(--none, revert) }", "margin-right", "2px")]
+    [InlineData("#i { margin-left: 1px }", "#i { margin: 9px } #i { margin: var(--none, revert) }", "margin-left", "1px")]
+    [InlineData("#i { margin-left: 1px }", "#i { margin: 9px } #i { margin: var(--none, revert) }", "margin-top", "0px")]
+    [InlineData("#i { margin: 1px }", "#i { margin: 9px } #i { margin-left: var(--none, revert) }", "margin-left", "1px")]
+    [InlineData("#i { margin: 1px }", "#i { margin: 9px } #i { margin-left: var(--none, revert) }", "margin-top", "9px")]
+    [InlineData("#i { margin: 1px }", "#i { --empty: ; margin: 9px } #i { margin: var(--empty) revert }", "margin-top", "1px")]
+    [InlineData("", "@layer a { #i { margin: 9px } } #i { --empty: ; margin: var(--empty) revert }", "margin-top", "0px")]
+    [InlineData("", "@layer a { #i { margin: 9px } } #i { --empty: ; margin: var(--empty) revert }", "margin-right", "0px")]
+    [InlineData("#i { margin: 1px }", "#i { margin: 9px } #i { margin: 5px var(--none, revert) }", "margin-right", "0px")]
+    [InlineData("#i { margin: 1px }", "#i { margin: 9px } #i { --x: 5px; margin: var(--x) revert }", "margin-right", "0px")]
+    [InlineData("#i { border: 3px solid rgb(1, 2, 3) }", "#i { border: var(--none, revert) }", "border-top-width", "3px")]
+    [InlineData("#i { border: 3px solid rgb(1, 2, 3) }", "#i { border: var(--none, revert) }", "border-top-style", "solid")]
+    [InlineData("#i { border: 3px solid rgb(1, 2, 3) }", "#i { border: var(--none, revert) }", "border-top-color", "rgb(1, 2, 3)")]
+    [InlineData("#i { outline: 3px solid rgb(1, 2, 3) }", "#i { outline: 9px dotted red } #i { outline: var(--none, revert) }", "outline-width", "3px")]
+    [InlineData("#i { font-size: 11px }", "#i { font: 30px serif } #i { font: var(--none, revert) }", "font-size", "11px")]
+    [InlineData("#i { background: rgb(1, 2, 3) no-repeat }", "#i { background: var(--none, revert) }", "background-repeat", "no-repeat")]
+    // What it goes back to is a shorthand with a var() of its own.
+    [InlineData("", "@layer a { #i { --x: 3px solid; border: var(--x) red } } #i { border: var(--none, revert-layer) }", "border-top-width", "3px")]
+    [InlineData("", "@layer a { #i { --x: 3px solid; border: var(--x) red } } #i { border-top: var(--none, revert-layer) }", "border-top-style", "solid")]
+    [InlineData("", "@layer a { #i { --x: 3px solid; border: var(--x) red } } #i { border: revert-layer }", "border-top-style", "solid")]
+    public void A_Shorthand_With_A_Var_Goes_Back_As_A_Whole(string userAgent, string author, string property, string expected) =>
+        Assert.Equal(expected, Compute(property, userAgent, "", author));
+
+    /// <summary>
+    /// A custom property too, before those that refer to it have their values. 9 is that of a <c>var(--c, 9)</c>
+    /// when <c>--c</c> has none, as one in a cycle.
+    /// </summary>
+    [Theory]
+    [InlineData("@layer a { #i { --c: 3 } } #i { --c: var(--none, revert-layer) }", "3")]
+    [InlineData("@layer a { #i { --c: 3 } } #i { --c: var(--none, revert) }", "1")]
+    [InlineData("@layer a { #i { --c: var(--none, revert) } } #i { --c: var(--none, revert-layer) }", "1")]
+    [InlineData("@layer a { #i { --c: 3 } } @layer b { #i { --c: var(--none, revert-layer) } } #i { --c: var(--none, revert-layer) }", "3")]
+    [InlineData("@layer a { #i { --x: 3; --c: var(--x) } } #i { --c: var(--none, revert-layer) }", "3")]
+    [InlineData("@layer a { #i { --c: 3 } } #i { --c: var(--d); --d: var(--none, revert-layer) }", "9")]
+    [InlineData("@layer a { #i { --d: 3 } } #i { --c: var(--d); --d: var(--none, revert-layer) }", "3")]
+    [InlineData("@layer a { #i { --d: 3 } } #i { --d: var(--none, revert-layer); --c: var(--d) }", "3")]
+    // The one below closes a cycle, with itself or with one that waits for it.
+    [InlineData("@layer a { #i { --c: var(--c) } } #i { --c: var(--none, revert-layer) }", "9")]
+    [InlineData("@layer a { #i { --d: var(--c) } } #i { --c: var(--d); --d: var(--none, revert-layer) }", "9")]
+    // One in a cycle does not go back, and one that refers to a cycle does.
+    [InlineData("@layer a { #i { --c: 3 } } #i { --c: var(--d, revert-layer); --d: var(--c) }", "9")]
+    [InlineData("@layer a { #i { --d: var(--c) } } #i { --d: var(--e, revert-layer); --e: var(--d); --c: var(--d, 4) }", "4")]
+    [InlineData("@layer a { #i { --c: 3 } } #i { --c: var(--d, revert-layer); --d: var(--d) }", "3")]
+    public void A_Custom_Property_With_A_Var_Goes_Back(string author, string expected) =>
+        Assert.Equal(expected, Compute("order", "#i { --c: 1 }", "", $"#p {{ --c: 5 }} #i {{ order: var(--c, 9) }} {author}"));
 
     /// <summary>
     /// The computed <paramref name="property"/> of a <c>&lt;div id="i"&gt;</c> in a <c>&lt;div id="p"&gt;</c>. The
