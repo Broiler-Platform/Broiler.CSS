@@ -115,6 +115,45 @@ public sealed class CssStyleEngineRenderModeTests
     }
 
     /// <summary>
+    /// The rule index remembers which declarations of a rule are valid and what they set, for every element and for
+    /// as long as the sheets stay the same. Without a unit a length is valid in quirks mode only, so what is
+    /// remembered in one mode must not count in the other, however often they take turns.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void What_Is_Remembered_Of_A_Rule_Does_Not_Count_In_The_Other_Document_Mode(bool quirksFirst)
+    {
+        var (engine, div) = Build(
+            """
+            div { width: 10px; width: 200; height: 1px !important; height: 2 !important; margin: 3px; margin: 4 5; }
+            div { padding-left: 6px; padding-inline-start: 7; }
+            """);
+        var sibling = div.OwnerDocument!.CreateElement("div");
+        div.ParentElement!.AppendChild(sibling);
+
+        string Declared(DomElement element)
+        {
+            var values = engine.GetCascadedDeclaredValues(element);
+            return string.Join("; ", new[] { "width", "height", "margin-top", "margin-left", "padding-left" }.Select(name => values[name]));
+        }
+
+        for (var round = 0; round < 3; round++)
+        {
+            foreach (var quirks in new[] { quirksFirst, !quirksFirst })
+            {
+                // As after a change of the document, which leaves the rules as they are.
+                engine.InvalidateComputedStyleCaches();
+
+                // A flow-relative property needs its unit in quirks mode, too.
+                var expected = quirks ? "200; 2; 4; 5; 6px" : "10px; 1px; 3px; 3px; 6px";
+                Assert.Equal(expected, InDocumentMode(quirks, () => Declared(div)));
+                Assert.Equal(expected, InDocumentMode(quirks, () => Declared(sibling)));
+            }
+        }
+    }
+
+    /// <summary>
     /// An <c>@property</c> in an <c>@media</c> group is registered only where the group applies, so what is
     /// registered has to be known per mode as well.
     /// </summary>
