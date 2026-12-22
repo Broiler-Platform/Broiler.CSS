@@ -264,11 +264,11 @@ public sealed class CssCascadeAllTests
         Assert.Equal("square", Render("list-style-type", $"html {{ list-style-type: square }} #i {{ {declarations} }}"));
 
     /// <summary>
-    /// What a shorthand says that the engine keeps as it is written is not undone by what the renderer is told about its
-    /// longhands.
+    /// What a shorthand says that the renderer gets as it is written is not undone by what it is told about the longhands.
     /// </summary>
     [Theory]
-    [InlineData("all: initial; list-style: square", "list-style-type", "square")]
+    [InlineData("all: initial; list-style: square", "list-style-type", null)]
+    [InlineData("all: initial; list-style: inherit", "list-style-type", null)]
     [InlineData("list-style: square; all: initial", "list-style-type", "disc")]
     [InlineData("all: initial; word-wrap: break-word", "overflow-wrap", "break-word")]
     [InlineData("word-wrap: break-word; all: initial", "overflow-wrap", "normal")]

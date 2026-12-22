@@ -174,6 +174,10 @@ public sealed partial class CssStyleEngine
         (KindOf(part) is PartKind.Color or PartKind.Unknown && !HasInvalidLegacyColorFunction(part)) ||
         part.StartsWith("-webkit-", StringComparison.Ordinal);
 
+    /// <summary>Whether <paramref name="part"/> is an image, or a function that the engine does not know.</summary>
+    private static bool IsImagePart(string part) =>
+        part[0] is not ('"' or '\'') && part.Contains('(') && KindOf(part.ToLowerInvariant()) is PartKind.Image or PartKind.Unknown;
+
     /// <summary>Whether <paramref name="parts"/> are a width, a style and a color, each once at most and in any order.</summary>
     private static bool IsLine(string[] parts, bool isOutline)
     {
@@ -257,46 +261,6 @@ public sealed partial class CssStyleEngine
         }
 
         return true;
-    }
-
-    /// <summary>
-    /// The longhand of <c>list-style</c> that <paramref name="part"/> is for, or null for a <c>none</c>, which can be for
-    /// the image or for the type.
-    /// </summary>
-    private static string? ListStyleLonghandOf(string part) =>
-        part == "none" ? null
-        : part is "inside" or "outside" ? "list-style-position"
-        : !part.StartsWith('"') && !part.StartsWith('\'') && part.Contains('(') && !part.StartsWith("symbols(", StringComparison.Ordinal)
-            ? "list-style-image"
-        : "list-style-type";
-
-    /// <summary>
-    /// Whether <paramref name="parts"/> are a position, an image and a type, each once at most and in any order. A type
-    /// is a string, a function or a name, which can be that of a style that an <c>@counter-style</c> defines.
-    /// </summary>
-    private static bool IsListStyle(string[] parts)
-    {
-        int positions = 0, images = 0, types = 0, nones = 0;
-        foreach (var part in parts)
-        {
-            switch (ListStyleLonghandOf(part))
-            {
-                case null: nones++; break;
-                case "list-style-position" when positions == 0: positions++; break;
-                case "list-style-image": images++; break;
-                default:
-                    if (part[0] is not ('"' or '\'') && !part.Contains('(') && !part.Contains('\\') &&
-                        (!IsMediaIdent(part) || part == "default" || IsCssWideKeyword(part)))
-                    {
-                        return false;
-                    }
-
-                    types++;
-                    break;
-            }
-        }
-
-        return images <= 1 && types <= 1 && images + types + nones <= 2;
     }
 
     /// <summary>Whether <paramref name="value"/> is a list of background layers, with a color in the last one if any.</summary>

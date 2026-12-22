@@ -21,6 +21,10 @@ public sealed partial class CssStyleEngine
     /// their tree. The initial value would end its search.
     /// </remarks>
     /// <param name="declared">Which of them the element declares.</param>
+    /// <param name="reset">
+    /// Which of them the element does not inherit unless it is told to: see <see cref="ResolveResets"/>, by which these
+    /// have a keyword then.
+    /// </param>
     /// <param name="leavesAttributes">
     /// Whether an attribute can set the properties too, as in SVG, and who reads the style looks for that where a
     /// property is absent. Then the element has only what it declares.
@@ -28,13 +32,15 @@ public sealed partial class CssStyleEngine
     private static IReadOnlyList<string> InheritRareProperties(
         Dictionary<string, string> computed,
         IReadOnlyList<string> declared,
+        string[] reset,
         CssComputedStyle? parent,
         bool leavesAttributes)
     {
         List<string>? names = null;
-        foreach (var property in declared)
+        foreach (var property in reset.Length > 0 ? declared.Union(reset) : declared)
         {
-            // The style sheets may have changed since the style was started, and have more. It is not kept then.
+            // One that is reset may not be there. And the style sheets may have changed since the style was started, and
+            // have more. It is not kept then.
             if (!computed.TryGetValue(property, out var value))
                 continue;
 
@@ -57,7 +63,7 @@ public sealed partial class CssStyleEngine
         {
             foreach (var property in parent.RareNames)
             {
-                if (!IsReset(property))
+                if (Array.IndexOf(reset, property) < 0 && !IsSetByShorthand(property))
                     Inherit(property);
             }
         }
@@ -70,7 +76,7 @@ public sealed partial class CssStyleEngine
                 (names ??= []).Add(property);
         }
 
-        bool IsReset(string property)
+        bool IsSetByShorthand(string property)
         {
             foreach (var shorthand in ShorthandsOf(property))
             {

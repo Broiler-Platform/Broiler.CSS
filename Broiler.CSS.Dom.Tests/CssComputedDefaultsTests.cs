@@ -10,6 +10,7 @@ public sealed class CssComputedDefaultsTests
     [InlineData("color", "rgb(0, 0, 0)")]
     [InlineData("text-align-last", "auto")]
     [InlineData("pointer-events", "auto")]
+    [InlineData("list-style-image", "none")]
     public void InitialValues_Exposes_Canonical_Defaults(string property, string expected)
     {
         Assert.True(CssComputedDefaults.InitialValues.TryGetValue(property, out var value));
@@ -29,7 +30,11 @@ public sealed class CssComputedDefaultsTests
     [InlineData("text-align-last", true)]
     [InlineData("writing-mode", true)]
     [InlineData("pointer-events", true)]
-    [InlineData("List-Style-Type", true)]
+    [InlineData("list-style-type", true)]
+    [InlineData("list-style-position", true)]
+    [InlineData("list-style-image", true)]
+    [InlineData("border-collapse", true)]
+    [InlineData("border-spacing", true)]
     [InlineData("width", false)]
     [InlineData("margin-top", false)]
     [InlineData("display", false)]

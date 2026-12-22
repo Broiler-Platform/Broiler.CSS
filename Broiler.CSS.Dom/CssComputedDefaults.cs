@@ -222,7 +222,10 @@ public static class CssComputedDefaults
     /// <summary>
     /// The set of properties that inherit by default (CSS cascade §inheritance).
     /// A property absent from a cascade takes its parent's computed value when it
-    /// is in this set, and its <see cref="InitialValues"/> entry otherwise.
+    /// is in this set, and its <see cref="InitialValues"/> entry otherwise. But a table
+    /// does not take <c>border-collapse</c> and <c>border-spacing</c> from its parent,
+    /// nor does a list take <c>list-style-type</c>: the style sheet of every browser
+    /// sets them there.
     /// </summary>
     public static IReadOnlySet<string> InheritedProperties { get; } =
         new HashSet<string>(Inherited.Keys, StringComparer.OrdinalIgnoreCase);

@@ -15,7 +15,7 @@ public sealed partial class CssStyleEngine
     /// <summary>
     /// Public entry point to the CSS shorthand-expansion pass. Given a property map, fills in
     /// longhand properties for any shorthands present (font, margin/padding/border families, inset,
-    /// background, list-style, outline, container, and the flow-relative ones of CSS Logical
+    /// background, outline, list-style, container, and the flow-relative ones of CSS Logical
     /// Properties, whose longhands are flow-relative as well). Additive and idempotent:
     /// it never removes the shorthand key and never overwrites a longhand that is already present.
     /// This is the single canonical implementation — <c>Broiler.HtmlBridge</c> routes its
@@ -73,7 +73,7 @@ public sealed partial class CssStyleEngine
         if (computed.TryGetValue("background", out var bgVal))
             ExpandBackgroundShorthand(computed, bgVal);
 
-        if (computed.TryGetValue("list-style", out var listStyleVal))
+        if (computed.TryGetValue(ListStyle, out var listStyleVal))
             ExpandListStyleShorthand(computed, listStyleVal);
 
         if (computed.TryGetValue("container", out var containerVal))
@@ -581,38 +581,59 @@ public sealed partial class CssStyleEngine
         }
     }
 
+    private const string ListStyle = "list-style";
+
     /// <summary>
-    /// CSS Lists 3 §3.5: sets the position, the image and the type of a list item's marker, and always all three. A
-    /// <c>none</c> is for the type if there is no other, and the image has none anyway.
+    /// CSS Lists 3 §list-style-property: sets the marker of a list item, its position and its image, and always all
+    /// three. What the <paramref name="value"/> leaves out is initial.
     /// </summary>
     private static void ExpandListStyleShorthand(IDictionary<string, string> computed, string value)
     {
-        if (TryExpandCssWideKeyword(computed, value, "list-style-position", "list-style-image", "list-style-type"))
-            return;
-
-        var parts = SplitCssValues(SeparateParts(value));
-        if (parts.Length == 0)
-            return;
-
-        string? position = null, image = null, type = null;
-        var hasNone = false;
-        foreach (var part in parts)
+        if (TryExpandCssWideKeyword(computed, value, "list-style-type", "list-style-position", "list-style-image") ||
+            SplitListStyle(value) is not var (type, position, image))
         {
-            var lower = part.ToLowerInvariant();
-            switch (ListStyleLonghandOf(lower))
-            {
-                case "list-style-position" when position is null: position = lower; break;
-                case "list-style-image": image ??= part; break;
-                case null: hasNone = true; break;
-
-                // A name that a sheet defines keeps its case.
-                default: type ??= IsAcceptableDeclarationValue("list-style-type", lower) ? lower : part; break;
-            }
+            return;
         }
 
-        computed.TryAdd("list-style-position", position ?? CssInitialValues["list-style-position"]);
-        computed.TryAdd("list-style-image", image ?? CssInitialValues["list-style-image"]);
-        computed.TryAdd("list-style-type", type ?? (hasNone ? "none" : CssInitialValues["list-style-type"]));
+        computed.TryAdd("list-style-type", type);
+        computed.TryAdd("list-style-position", position);
+        computed.TryAdd("list-style-image", image);
+    }
+
+    /// <summary>
+    /// The parts of a <c>list-style</c>, which can come in any order, or null if it is invalid. A <c>none</c> stands
+    /// for the type or for the image, whichever has no other part, and by itself for both.
+    /// </summary>
+    private static (string Type, string Position, string Image)? SplitListStyle(string value)
+    {
+        string? type = null, position = null, image = null;
+        var parts = SplitCssValues(SeparateParts(value));
+        var nones = 0;
+        foreach (var part in parts)
+        {
+            if (IsKeyword(part, "none"))
+                nones++;
+            else if (position is null && (IsKeyword(part, "inside") || IsKeyword(part, "outside")))
+                position = part.ToLowerInvariant();
+            else if (type is null && IsCounterStyle(part))
+                type = IsAcceptableDeclarationValue("list-style-type", part) ? part.ToLowerInvariant() : part;
+            else if (image is null && IsImagePart(part))
+                image = part;
+            else
+                return null;
+        }
+
+        if (parts.Length == 0 || nones > (type is null ? 1 : 0) + (image is null ? 1 : 0))
+            return null;
+
+        return (type ?? (nones > 0 ? "none" : CssInitialValues["list-style-type"]),
+            position ?? CssInitialValues["list-style-position"],
+            image ?? CssInitialValues["list-style-image"]);
+
+        // A name can be that of an @counter-style, so any will do, even the `outside` in `inside outside`. It keeps its
+        // case.
+        static bool IsCounterStyle(string part) => part[0] is '"' or '\'' ||
+            part.StartsWith("symbols(", StringComparison.OrdinalIgnoreCase) || IsCustomIdentifier(part);
     }
 
     /// <summary>

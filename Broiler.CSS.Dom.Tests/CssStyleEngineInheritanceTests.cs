@@ -627,12 +627,20 @@ public sealed class CssStyleEngineInheritanceTests
         }).Distinct());
     }
 
-    /// <summary>The value of <paramref name="property"/> that the renderer has for <c>#i</c>. It inherits what is not there.</summary>
+    /// <summary>
+    /// The value of <paramref name="property"/> that the renderer has for <c>#i</c>. It inherits what is not there, and takes
+    /// a <c>list-style</c> apart by itself.
+    /// </summary>
     private static string Render(string property, string author)
     {
         var (element, engines) = Build(author);
         return Assert.Single(engines.Select(engine => Read(property, name => Ancestry(element)
-            .Select(ancestor => engine.GetCascadedStyle(ancestor).GetValueOrDefault(name))
+            .Select(ancestor =>
+            {
+                var style = new Dictionary<string, string>(engine.GetCascadedStyle(ancestor));
+                CssStyleEngine.ExpandShorthands(style);
+                return style.GetValueOrDefault(name);
+            })
             .FirstOrDefault(static value => value is not null))).Distinct());
     }
 

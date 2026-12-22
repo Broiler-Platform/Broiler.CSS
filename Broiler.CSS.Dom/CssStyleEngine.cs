@@ -476,6 +476,10 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
     /// element inherit what is written, and that would be of its own font size.
     /// </para>
     /// <para>
+    /// A <c>list-style</c> is here without its longhands, as the renderer takes it apart. Where another declaration
+    /// has won for one of these they are here instead of it, because the renderer would undo that one.
+    /// </para>
+    /// <para>
     /// A border that is declared without a color is <c>currentcolor</c>, and so can a background be. The renderer
     /// does not know that keyword in these two, so they have the color of the text here. Where no declaration has
     /// one the keyword stays: the color can come from an attribute, which is not in the cascade.
@@ -654,6 +658,7 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
         // 6. Fold any remaining `inherit` to the parent's computed (used) value so the
         // renderer projects a concrete value. Drop it if the parent has none.
         FoldInheritKeyword(computed, parentProps, forRenderer: true);
+        GiveListStyleOnce(computed);
 
         // 7. Last, as what a size inherits is that of the same physical name.
         var cascade = GetCascadedDeclarationMap(element, pseudoElement, includeInlineStyle);
@@ -663,6 +668,28 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
             ResolveFontRelativeLengths(computed, fontSize);
 
         return computed;
+    }
+
+    /// <summary>
+    /// Leaves in <paramref name="computed"/>, a style for the renderer, either <c>list-style</c>, which that takes
+    /// apart by itself, or its longhands, if another declaration has won for one of them. The renderer would undo that
+    /// one if it came to <c>list-style</c> after it.
+    /// </summary>
+    private static void GiveListStyleOnce(Dictionary<string, string> computed)
+    {
+        if (!computed.TryGetValue(ListStyle, out var value))
+            return;
+
+        var longhands = ShorthandLonghands(ListStyle, value);
+        if (Array.TrueForAll(longhands, longhand => computed.GetValueOrDefault(longhand.Name) == longhand.Value))
+        {
+            foreach (var longhand in longhands)
+                computed.Remove(longhand.Name);
+        }
+        else
+        {
+            computed.Remove(ListStyle);
+        }
     }
 
     /// <summary>
@@ -953,11 +980,13 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
 
         // 4. Shorthand expansion, before the CSS-wide keywords for the reason in ComputeCascadedStyle.
         ExpandPhysicalShorthands(computed);
+        var reset = pseudoElement is null ? ResetByBrowsers(element) : [];
+        ResolveResets(computed, reset);
         ExpandAll(computed, pseudoElement, parentStyle);
 
         // 4b. Inheritance of the properties that few elements declare.
         var cascade = GetCascadedDeclarationMap(element, pseudoElement, includeInlineStyle: true);
-        var rareNames = InheritRareProperties(computed, cascade.RareNames, parent,
+        var rareNames = InheritRareProperties(computed, cascade.RareNames, reset, parent,
             leavesAttributes: sparseInheritance && element.NamespaceUri == DomNamespaces.Svg);
 
         // 5. CSS-wide keywords (initial / unset / revert; inherit preserved), and attr() length
