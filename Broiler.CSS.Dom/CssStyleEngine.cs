@@ -292,7 +292,7 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
     /// <summary>
     /// Returns the full computed-style pipeline for <paramref name="element"/> —
     /// cascade winners (stylesheets + inline), custom-property/<c>var()</c> resolution,
-    /// CSS-wide keyword handling, shorthand expansion, <c>attr()</c> length substitution,
+    /// shorthand expansion, CSS-wide keyword handling, <c>attr()</c> length substitution,
     /// relative font-weight resolution, inheritance backfill, form-control size synthesis
     /// and logical-size aliases — but <em>without</em> the initial-value backfill that
     /// <see cref="GetComputedStyle"/> applies. An undeclared, non-inherited property is
@@ -378,7 +378,7 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
     /// Returns the cascade-resolved values for <paramref name="element"/> intended for
     /// the HTML renderer's box projection: cascade winners from all registered
     /// stylesheets (origin/importance/specificity/source order), with custom-property
-    /// and <c>var()</c> resolution, CSS-wide keyword handling, shorthand expansion,
+    /// and <c>var()</c> resolution, shorthand expansion, CSS-wide keyword handling,
     /// <c>attr()</c> length substitution, and relative font-weight resolution — but
     /// <em>without</em> inheritance backfill, initial-value backfill, or the
     /// form-control/logical-size synthesis that <see cref="GetComputedStyle"/> performs.
@@ -546,11 +546,14 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
         // 2. Custom properties: inheritance, registered defaults, var().
         var computed = CreateStyleMap(element, pseudoElement, includeInlineStyle);
 
-        // 3. CSS-wide keywords (initial/unset/revert resolved; inherit preserved here).
-        ResolveCssWideKeywordProperties(computed, parentProps);
+        // 3. Shorthand expansion, for a shorthand with a vendor prefix. The cascade has set the longhands of
+        // the others. It fills in every longhand that is missing, so it comes before step 4, which removes
+        // those that a keyword resets to nothing.
+        ExpandCssShorthands(computed);
 
-        // 4. Shorthand expansion and attr() length substitution.
-        ExpandCssShorthands(computed, cascaded: true);
+        // 4. CSS-wide keywords (initial/unset/revert resolved; inherit preserved here), and attr() length
+        // substitution.
+        ResolveCssWideKeywordProperties(computed, parentProps);
         ResolveLengthAttrFunctions(computed, element, _attributesReadByAttr);
 
         // 5. Relative font-weight keywords need the inherited numeric weight.
@@ -825,11 +828,12 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
         var computed = CreateStyleMap(element, pseudoElement, includeInlineStyle: true,
             room: backfillInitials ? CssInitialValues.Count : CssInheritedProperties.Count);
 
-        // 4. CSS-wide keywords (initial / unset / revert; inherit preserved).
-        ResolveCssWideKeywordProperties(computed, parentStyle);
+        // 4. Shorthand expansion, before the CSS-wide keywords for the reason in ComputeCascadedStyle.
+        ExpandCssShorthands(computed);
 
-        // 5. Shorthand expansion and attr() length substitution.
-        ExpandCssShorthands(computed, cascaded: true);
+        // 5. CSS-wide keywords (initial / unset / revert; inherit preserved), and attr() length
+        // substitution.
+        ResolveCssWideKeywordProperties(computed, parentStyle);
         ResolveLengthAttrFunctions(computed, element, _attributesReadByAttr);
 
         // 6. Relative font-weight keywords need the inherited numeric weight.
