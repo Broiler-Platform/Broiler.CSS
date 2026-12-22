@@ -546,8 +546,9 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
         // 2. Custom properties: inheritance, registered defaults, var().
         var computed = CreateStyleMap(element, pseudoElement, includeInlineStyle);
 
-        // 3. Shorthand expansion, for what a var() hid from the cascade. It fills in every longhand that is
-        // missing, so it comes before step 4, which removes those that a keyword resets to nothing.
+        // 3. Shorthand expansion, for a shorthand with a vendor prefix. The cascade has set the longhands of
+        // the others. It fills in every longhand that is missing, so it comes before step 4, which removes
+        // those that a keyword resets to nothing.
         ExpandCssShorthands(computed);
 
         // 4. CSS-wide keywords (initial/unset/revert resolved; inherit preserved here), and attr() length
