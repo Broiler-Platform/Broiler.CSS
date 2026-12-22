@@ -84,6 +84,8 @@ public sealed class CssSelectorMatcherEscapeTests
     [InlineData(@".w-\[10px\]", "w-[10px]", true)]
     [InlineData(@".w-\[10px\][class]", "w-[10px]", true)]
     [InlineData(@".w-\[10px\][title]", "w-[10px]", false)]
+    [InlineData(@".\[a\:b\]", "[a:b]", true)]
+    [InlineData(@".a\[:not(.x)", "a[", true)] // The bracket opens nothing that could hold the pseudo-class.
     [InlineData(@".min-h-\[calc\(100vh-4rem\)\]", "min-h-[calc(100vh-4rem)]", true)]
     [InlineData(@".\[\&\>p\]\:mt-0", "[&>p]:mt-0", true)]
     [InlineData(@".before\:content-\[\'\'\]", "before:content-['']", true)]

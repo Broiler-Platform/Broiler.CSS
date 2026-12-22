@@ -2320,6 +2320,28 @@ public sealed class CssStyleEngineTests
         Assert.Equal(applies, engine.GetCascadedDeclaredValues(div, pseudoElement).ContainsKey("color"));
     }
 
+    // An escaped colon was taken for the start of a pseudo-class or a pseudo-element, and an escaped bracket for
+    // that of an attribute selector, so that each of these did the opposite: only the last one applied.
+    [Theory]
+    [InlineData(@".sm\:flex", "sm:flex", null, true)]
+    [InlineData(@".top-\[10px\]", "top-[10px]", null, true)]
+    [InlineData(@".\[a\:b\]", "[a:b]", null, true)]
+    [InlineData(@".a\:before", "a:before", null, true)]
+    [InlineData(@":is(.sm\:flex)", "sm:flex", null, true)]
+    [InlineData(@".sm\:flex::before", "sm:flex", "::before", true)]
+    [InlineData(@":not(.sm\:flex)", "sm:flex", null, false)]
+    public void A_Rule_Reads_An_Escaped_Class_Name_Whole(string selector, string className, string? pseudoElement, bool applies)
+    {
+        var (document, _, body) = NewDocument();
+        var link = document.CreateElement("a");
+        link.ClassName = className;
+        body.AppendChild(link);
+
+        var engine = EngineWith(selector + " { color: red; }");
+
+        Assert.Equal(applies, engine.GetCascadedDeclaredValues(link, pseudoElement).ContainsKey("color"));
+    }
+
     // Acid2's second line of face. `[class=second\ two]` is the value "second two"; the same
     // selector without the backslash is invalid and its rule is dropped.
     [Fact]
