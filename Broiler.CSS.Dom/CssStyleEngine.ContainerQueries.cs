@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Runtime.CompilerServices;
 using System.Text;
 using Broiler.CSS.Cssom;
 using Broiler.Dom;
@@ -13,6 +14,12 @@ namespace Broiler.CSS.Dom;
 /// </summary>
 /// <remarks>
 /// <para>
+/// One container answers for every size a query asks about: the nearest that has each axis the query
+/// needs. So a width that is asked for together with a height is the width of a <c>size</c> container,
+/// also where an <c>inline-size</c> container is nearer. A <c>style()</c> query next to them has a
+/// container of its own.
+/// </para>
+/// <para>
 /// The engine resolves a query container's size from the container's own declared
 /// <c>width</c>/<c>height</c> (explicit lengths and viewport units) rather than from layout, because
 /// the cascade runs before layout. Explicitly-sized containers (the common modal / dialog /
@@ -24,8 +31,8 @@ namespace Broiler.CSS.Dom;
 /// What the engine cannot judge is not false but <em>unknown</em>, which is null in the
 /// <c>bool?</c> of the methods below: a feature it does not know, a malformed range, a bound it cannot
 /// read (one in percent or container units, or in viewport units where there is no viewport), a query
-/// function it does not support, a condition outside the grammar, and a size where there is no
-/// container to ask for it, such as the height within an <c>inline-size</c> container. As with
+/// function it does not support, a condition outside the grammar, and every size in a query that needs
+/// an axis no container has, such as the height where all are <c>inline-size</c> containers. As with
 /// <see cref="MediaMatch"/>, a plain bool would let <c>not</c> turn a condition the engine cannot honour
 /// into one that matches everything. The operators <c>!</c>, <c>&amp;</c> and <c>|</c> of <c>bool?</c>
 /// are three-valued logic: <c>not</c> unknown is unknown, unknown <c>and</c> false is false, unknown
@@ -89,7 +96,36 @@ public sealed partial class CssStyleEngine
             return false;
 
         // Only here, where nothing is left to negate it, does unknown count as false.
-        return EvaluateContainerCondition(condition, sizeContainer, styleContainer) ?? false;
+        return AskContainers(condition, name, sizeContainer, styleContainer) ?? false;
+    }
+
+    /// <summary>
+    /// Evaluates a condition against the containers found for its query. If the size container lacks an
+    /// axis that the query needs, all of the query, its widths too, is asked again of the next one
+    /// further out that has both axes. Every size in it is unknown if there is none.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Which axes a query needs shows only as its features are read. A query for only a width has its
+    /// answer then, and does not pay for a search further out.
+    /// </para>
+    /// <para>
+    /// Not inlined, for two reasons. The search in the caller goes up the tree recursively, and would
+    /// take the room for all of this on the stack at every level. And the JIT compiles a second search
+    /// next to that one badly: a query for a height that no container has took half as long again.
+    /// </para>
+    /// </remarks>
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private bool? AskContainers(
+        string condition, string? name, ContainerBox? sizeContainer, DomElement? styleContainer)
+    {
+        var containers = new QueryContainers { Size = sizeContainer, Style = styleContainer };
+        var answer = EvaluateContainerCondition(condition, ref containers);
+        if (!containers.NeedsBlockAxis || sizeContainer is not { HasBlockAxis: false } nearest)
+            return answer;
+
+        containers.Size = FindQueryContainer(nearest.Element, null, name, needsBlockAxis: true);
+        return EvaluateContainerCondition(condition, ref containers);
     }
 
     /// <summary>
@@ -152,11 +188,27 @@ public sealed partial class CssStyleEngine
         name is not null && CssLayerNameMetadata.IsValidSegment(name) && !IsKeyword(name, "none") && !IsCombinator(name);
 
     /// <summary>
-    /// The size container found for a query, by <paramref name="QueriedName"/> if the query has one.
-    /// A size is null if it needs layout. An <c>inline-size</c> container has no block axis.
+    /// The size container found for a query. A size is null if it needs layout. An <c>inline-size</c>
+    /// container has no block axis.
     /// </summary>
     private readonly record struct ContainerBox(
-        DomElement Element, string? QueriedName, double? InlineSize, double? BlockSize, bool HasBlockAxis);
+        DomElement Element, double? InlineSize, double? BlockSize, bool HasBlockAxis);
+
+    /// <summary>The containers a query is asked of, and what it turned out to need of them.</summary>
+    private struct QueryContainers
+    {
+        /// <summary>The container for the size features, or null if there is none.</summary>
+        public ContainerBox? Size;
+
+        /// <summary>The container for the <c>style()</c> queries, or null if there is none.</summary>
+        public DomElement? Style;
+
+        /// <summary>
+        /// Set by a size feature that only a container with a block axis can answer, whether or not
+        /// <see cref="Size"/> has one.
+        /// </summary>
+        public bool NeedsBlockAxis;
+    }
 
     /// <summary>
     /// Finds the query container for (<paramref name="element"/>, <paramref name="pseudoElement"/>):
@@ -184,7 +236,7 @@ public sealed partial class CssStyleEngine
 
             var inlineSize = ResolveContainerLength(declared.GetValueOrDefault("width"));
             var blockSize = hasBlockAxis ? ResolveContainerLength(declared.GetValueOrDefault("height")) : null;
-            return new ContainerBox(ancestor, name, inlineSize, blockSize, hasBlockAxis);
+            return new ContainerBox(ancestor, inlineSize, blockSize, hasBlockAxis);
         }
 
         return null;
@@ -228,8 +280,7 @@ public sealed partial class CssStyleEngine
     /// say: CSS drops a rule with such a condition, and reads one in parentheses as
     /// <c>&lt;general-enclosed&gt;</c>.
     /// </summary>
-    private bool? EvaluateContainerCondition(
-        string condition, ContainerBox? sizeContainer, DomElement? styleContainer, int depth = 0)
+    private bool? EvaluateContainerCondition(string condition, ref QueryContainers containers, int depth = 0)
     {
         if (depth > MaxContainerConditionDepth)
             return null;
@@ -239,14 +290,17 @@ public sealed partial class CssStyleEngine
             return null;
 
         if (tokens.Count == 2)
-            return !Evaluate(tokens[1]);
+            return !EvaluateContainerGroup(tokens[1], ref containers, depth);
 
-        var answer = Evaluate(tokens[0]);
+        // Every query is evaluated, also once the answer is certain: each may need an axis.
+        var answer = EvaluateContainerGroup(tokens[0], ref containers, depth);
         for (var i = 2; i < tokens.Count; i += 2)
-            answer = IsKeyword(tokens[i - 1], "or") ? answer | Evaluate(tokens[i]) : answer & Evaluate(tokens[i]);
-        return answer;
+        {
+            var next = EvaluateContainerGroup(tokens[i], ref containers, depth);
+            answer = IsKeyword(tokens[i - 1], "or") ? answer | next : answer & next;
+        }
 
-        bool? Evaluate(string query) => EvaluateContainerGroup(query, sizeContainer, styleContainer, depth);
+        return answer;
     }
 
     /// <summary>
@@ -334,15 +388,14 @@ public sealed partial class CssStyleEngine
     }
 
     /// <summary>Evaluates a single <c>&lt;query-in-parens&gt;</c>.</summary>
-    private bool? EvaluateContainerGroup(
-        string group, ContainerBox? sizeContainer, DomElement? styleContainer, int depth)
+    private bool? EvaluateContainerGroup(string group, ref QueryContainers containers, int depth)
     {
         var inner = group.Trim();
 
         // style(...) is a feature, not a nesting group — check before unwrapping parentheses, or
         // its argument would be mistaken for a nested condition.
         if (TryReadStyleFeature(inner, out var styleFeature))
-            return EvaluateStyleFeature(styleFeature, styleContainer);
+            return EvaluateStyleFeature(styleFeature, containers.Style);
 
         // Any other lone query function — anchored(), scroll-state(), a future one — is
         // <general-enclosed> in css-conditional-5 and unknown, exactly like an unsupported
@@ -355,7 +408,7 @@ public sealed partial class CssStyleEngine
         inner = unwrapped;
 
         if (TryReadStyleFeature(inner, out styleFeature))
-            return EvaluateStyleFeature(styleFeature, styleContainer);
+            return EvaluateStyleFeature(styleFeature, containers.Style);
 
         if (IsFunctionToken(inner))
             return null;
@@ -363,9 +416,9 @@ public sealed partial class CssStyleEngine
         // A nested query (a parenthesised group, or an and/or/not combination) recurses; otherwise
         // this is a single size feature.
         if (IsNestedCondition(inner))
-            return EvaluateContainerCondition(inner, sizeContainer, styleContainer, depth + 1);
+            return EvaluateContainerCondition(inner, ref containers, depth + 1);
 
-        return EvaluateSizeFeature(inner, sizeContainer);
+        return EvaluateSizeFeature(inner, ref containers);
     }
 
     /// <summary>
@@ -537,7 +590,7 @@ public sealed partial class CssStyleEngine
         return sb.ToString();
     }
 
-    private bool? EvaluateSizeFeature(string feature, ContainerBox? container)
+    private bool? EvaluateSizeFeature(string feature, ref QueryContainers containers)
     {
         var f = feature.Trim();
 
@@ -567,13 +620,13 @@ public sealed partial class CssStyleEngine
         else if (!TryParseRangeCondition(f, out name, out bounds))
         {
             // Boolean form: `(width)` is true when the size is known and non-zero.
-            return TryGetAxisSize(f.ToLowerInvariant(), container, out var extent)
+            return TryGetAxisSize(f.ToLowerInvariant(), ref containers, out var extent)
                 ? extent is > 0
                 : null;
         }
 
         // A malformed range has no bounds.
-        if (bounds.Count == 0 || !TryGetAxisSize(name, container, out var size))
+        if (bounds.Count == 0 || !TryGetAxisSize(name, ref containers, out var size))
             return null;
 
         var matches = true;
@@ -593,27 +646,26 @@ public sealed partial class CssStyleEngine
 
     /// <summary>
     /// The container's size on the axis the feature <paramref name="name"/> asks about, or null if it
-    /// needs layout. Returns false, which makes the feature unknown, for a name that is not a size
-    /// feature and for an axis that no container has.
+    /// needs layout. Returns false, which makes the feature unknown, for a name the engine does not
+    /// evaluate and for an axis the container does not have.
     /// </summary>
-    private bool TryGetAxisSize(string name, ContainerBox? container, out double? size)
+    private static bool TryGetAxisSize(string name, ref QueryContainers containers, out double? size)
     {
         size = null;
-        if (container is not { } box)
-            return false;
-
         switch (name)
         {
             case "width" or "inline-size":
-                size = box.InlineSize;
-                return true;
+                size = containers.Size?.InlineSize;
+                return containers.Size is not null;
             case "height" or "block-size":
-                size = box.BlockSize;
-                // A browser goes past an inline-size container to one that has a height. The engine does
-                // not, but where there is one, the height is a size it cannot tell, like one that needs
-                // layout.
-                return box.HasBlockAxis ||
-                    FindQueryContainer(box.Element, null, box.QueriedName, needsBlockAxis: true) is not null;
+                containers.NeedsBlockAxis = true;
+                size = containers.Size?.BlockSize;
+                return containers.Size is { HasBlockAxis: true };
+            case "aspect-ratio" or "orientation":
+                // The engine does not evaluate these two. They take both axes though, which decides what
+                // container the rest of the query is asked of.
+                containers.NeedsBlockAxis = true;
+                return false;
             default:
                 return false;
         }
