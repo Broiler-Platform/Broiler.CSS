@@ -58,6 +58,8 @@ public sealed class CssValueGrammarTests
     [Theory]
     [InlineData("<integer>", "0 ¦ 12 ¦ +3 ¦ -4 ¦ calc(1.5) ¦ round(2.5)", "1.0 ¦ 1e1 ¦ 1px ¦ 1% ¦ a ¦ calc(1px)")]
     [InlineData("<integer>{2}", "1 2 ¦ 1-2 ¦ 1+2", "12 ¦ 1--2 ¦ 1-a")]
+    [InlineData("<integer> -a", "1 -a", "1-a ¦ 1 - a")]
+    [InlineData("<length>", "1\\70 x ¦ 1p\\78", "1\\78 p ¦ 1-px")]
     [InlineData("<length>{2}", "0-1px ¦ 0+1px ¦ 1px+2px ¦ 1px.5px ¦ 1e1px+0", "1px-2px ¦ 0--1px ¦ 0- 1px ¦ 1px")]
     [InlineData("<number>", "0 ¦ 1.5 ¦ -.5 ¦ 1e1 ¦ calc(1 / 3) ¦ sin(30deg) ¦ calc(2px / 1px)", "1. ¦ 1px ¦ calc(1px) ¦ calc(1 + 1px)")]
     [InlineData("<length>", "0 ¦ -0.0 ¦ 1.5em ¦ -2cqw ¦ calc(1px + 2em) ¦ min(1px, 1vw)", "1 ¦ 1% ¦ 1xx ¦ calc(0) ¦ calc(1px + 1%) ¦ calc(1px+1px) ¦ 1 px")]
