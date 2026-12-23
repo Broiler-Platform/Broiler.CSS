@@ -534,9 +534,24 @@ public sealed class CssParser
                         atRule.Range.Length);
                     continue;
                 }
-                // Any other at-rule, such as `@layer a;` or @font-face, is not valid in a style rule. A browser
-                // drops it, and the declarations around it stay together.
-                if (!nesting.InStyleRule || (atRule.HasBlock && IsGroup(atRule.Name)))
+
+                // A layer statement is no group, and so it is not valid in a style rule (CSS Nesting §"conditionals"),
+                // nor in a group there. In an @scope it is valid again, even if that is in a style rule itself.
+                var isLayerStatement = atRule.Name is "layer" && !atRule.HasBlock;
+                if (isLayerStatement && nesting.Parent is not null)
+                {
+                    AddDiagnostic(
+                        "CSS1008",
+                        "@layer statement in a style rule was ignored.",
+                        CssDiagnosticSeverity.Warning,
+                        atRule.Range.Start,
+                        atRule.Range.Length);
+                    continue;
+                }
+
+                // Any other at-rule, such as @font-face, is not valid in a style rule either, nor in an @scope there.
+                // A browser drops it, and the declarations around it stay together.
+                if (!nesting.InStyleRule || isLayerStatement || (atRule.HasBlock && IsGroup(atRule.Name)))
                     EndRun();
                 nestedRules.Add(atRule);
                 continue;

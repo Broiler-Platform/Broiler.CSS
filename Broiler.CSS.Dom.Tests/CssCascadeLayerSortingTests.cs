@@ -1008,6 +1008,33 @@ public sealed class CssCascadeLayerSortingTests
     public void Layers_Have_The_Order_They_Have_In_Chromium(string css, string expected) =>
         AssertOrder(expected, css);
 
+    /// <summary>
+    /// A statement holds no rules, and so it is not valid in a style rule. It put b before a from there, and 1 won.
+    /// In an <c>@scope</c> it is valid, wherever that is, and so is a block in a style rule.
+    /// </summary>
+    [Theory]
+    [InlineData("a { @layer b, a; }", "2")]
+    [InlineData("a { color: red; @layer b; @layer a }", "2")]
+    [InlineData("a { & b { @layer b, a; } }", "2")]
+    [InlineData("a { @media all { @layer b, a; } }", "2")]
+    [InlineData("a { @container (width > 0px) { @supports (order: 1) { @layer b, a; } } }", "2")]
+    [InlineData("a { @layer { @layer b, a; } }", "2")]
+    [InlineData("@scope (.x) { a { @layer b, a; } }", "2")]
+    [InlineData("a { @scope (.x) { a { @layer b, a; } } }", "2")]
+    [InlineData("@scope (.x) { @layer b, a; }", "1")]
+    [InlineData("a { @scope (.x) { @layer b, a; } }", "1")]
+    [InlineData("a { @scope (.x) { @media all { @layer b, a; } } }", "1")]
+    // But not if the style rule around the @scope is invalid.
+    [InlineData("a:nope { @scope (.x) { @layer b, a; } }", "2")]
+    [InlineData("a { @layer b { } }", "1")]
+    [InlineData("a { @layer c, a; @layer b { color: red } }", "1")]
+    public void Statement_In_A_Style_Rule_Does_Not_Count_Outside_Of_A_Scope(string css, string expected) =>
+        AssertOrder(expected, css + " @layer a { #i { order: 1 } } @layer b { #i { order: 2 } }");
+
+    [Fact]
+    public void Statement_In_A_Layer_Block_In_A_Style_Rule_Does_Not_Order_The_Layers_In_That() =>
+        AssertOrder("2", "a { @layer x { @layer b, a; } } @layer x.a { #i { order: 1 } } @layer x.b { #i { order: 2 } }");
+
     // 1 wins if the statement puts b before a, and 2 if it is dropped.
     [Theory]
     [InlineData("b, a", "1")]
