@@ -120,6 +120,25 @@ public sealed class CssColor4Tests
         Assert.Equal(Resolve("oklch(0.8 0.4 0)"), Resolve("oklch(0.8 0.4 none)"));
     }
 
+    /// <summary>The name of a space has no case, and <c>xyz</c> is not the same with the white of D50. The
+    /// values are Chromium's.</summary>
+    [Theory]
+    [InlineData("color(xyz-d50 0.2 0.3 0.1)", 86, 166, 83)]
+    [InlineData("color(xyz-d65 0.2 0.3 0.1)", 104, 164, 67)]
+    [InlineData("color(XYZ 0.2 0.3 0.1)", 104, 164, 67)]
+    [InlineData("color(sRGB 0.2 0.5 0.7)", 51, 128, 179)]
+    public void ColorKnowsASpaceByItsName(string value, int r, int g, int b) => AssertClose(value, r, g, b);
+
+    /// <summary>There is no chroma below 0 (§9.3).</summary>
+    [Theory]
+    [InlineData("oklch(60% -0.1 150)", "oklch(60% 0 150)")]
+    [InlineData("lch(60 -10 150)", "lch(60 0 150)")]
+    [InlineData("oklch(from red l calc(c - 1) h)", "oklch(0.627966 0 0)")]
+    public void AChromaIsNotNegative(string value, string expected)
+    {
+        Assert.Equal(Resolve(expected), Resolve(value));
+    }
+
     // ---------------------------------------------------------------- alpha
 
     /// <summary>
@@ -132,6 +151,8 @@ public sealed class CssColor4Tests
     {
         Assert.Equal((0, 128, 128, 0.5), Resolve("rgb(0 128 128 / 50%)"));
         Assert.Equal((0, 128, 128, 0.5), Resolve("rgb(0 128 128 / 0.5)"));
+        Assert.Equal((0, 128, 128, 0.5), Resolve("rgba(0 128 128 / 0.5)"));
+        Assert.False(CssColor4.TryParse("rgb(0, 128, 128 / 0.5)", out _));
         Assert.Equal((0, 128, 128, 1.0), Resolve("hsl(180 100% 25% / 1)"));
     }
 
@@ -310,6 +331,16 @@ public sealed class CssColor4Tests
         AssertClose($"color-mix(in {space}, {converted}, #336699)", expected.R, expected.G, expected.B);
     }
 
+    /// <summary>Half of two channels is rounded up, as Chromium does it. By way of a scale from 0 to 1 it can be
+    /// a trifle less than that, 163.49999999999997 for the first.</summary>
+    [Theory]
+    [InlineData("color-mix(in srgb, rgb(72 72 72), white)", "rgba(164, 164, 164, 1)")]
+    [InlineData("color-mix(in srgb, rgb(40 40 40), white)", "rgba(148, 148, 148, 1)")]
+    public void HalfOfTwoChannelsIsRoundedUp(string mix, string expected)
+    {
+        Assert.Equal(expected, CssColor4.NormalizeColorFunctions(mix));
+    }
+
     /// <summary>Without a <c>currentcolor</c> the caller supplies, the mix is left unconverted
     /// rather than resolved against an invented black.</summary>
     [Fact]
@@ -459,6 +490,17 @@ public sealed class CssColor4Tests
     {
         Assert.False(CssColor4.TryParse(relative, out _));
         Assert.False(CssColor4.TryParse(absolute, out _));
+    }
+
+    /// <summary>The angle has its units here, too, as in the absolute notation.</summary>
+    [Theory]
+    [InlineData("oklch(from red 0.6 0.1 0.25turn)", "oklch(0.6 0.1 90)")]
+    [InlineData("lch(from red 50 30 200DEG)", "lch(50 30 200)")]
+    [InlineData("hsl(from red 120deg s l)", "hsl(120 100% 50% / 1)")]
+    [InlineData("hwb(from red 100grad 20% 30%)", "hwb(90 20% 30%)")]
+    public void ARelativeColorsHueCanBeAnAngle(string relative, string absolute)
+    {
+        Assert.Equal(Resolve(absolute), Resolve(relative));
     }
 
     /// <summary>The origin may itself be any colour, including one this class had to resolve first.</summary>
