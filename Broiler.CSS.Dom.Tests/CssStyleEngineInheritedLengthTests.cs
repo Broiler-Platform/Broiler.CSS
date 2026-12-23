@@ -180,7 +180,8 @@ public sealed class CssStyleEngineInheritedLengthTests
     [Fact]
     public void What_Only_The_Renderer_Can_Know_Stays()
     {
-        var page = Page("#t { line-height: 1.5em } .size { font-size: 12px } .calculated { font-size: calc(1em + 2px) }", parentName: "font");
+        var page = Page("#t { line-height: 1.5em } .size { font-size: 12px } .calculated { font-size: calc(1em + 2px) } " +
+            ".inherited { font-size: inherit }", parentName: "font");
         var parent = page.Declaring.ParentElement!;
         Assert.Equal("24px", LineHeight());
 
@@ -192,6 +193,9 @@ public sealed class CssStyleEngineInheritedLengthTests
         Assert.Equal("18px", LineHeight());
 
         parent.ClassName = "calculated";
+        Assert.Equal("1.5em", LineHeight());
+
+        page.Declaring.ClassName = "inherited";
         Assert.Equal("1.5em", LineHeight());
 
         page.Declaring.ClassName = "size";
