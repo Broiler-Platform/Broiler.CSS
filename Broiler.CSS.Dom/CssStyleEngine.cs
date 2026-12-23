@@ -642,7 +642,7 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
         // 1. Cascade declarations from all registered stylesheets and, when requested,
         // the inline declaration block at author origin with inline specificity.
         // 2. Custom properties: inheritance, registered defaults, var().
-        var computed = CreateStyleMap(element, pseudoElement, includeInlineStyle);
+        var computed = CreateStyleMap(element, pseudoElement, includeInlineStyle, hasInitials: true);
 
         // 3. Shorthand expansion, for a shorthand with a vendor prefix. The cascade has set the longhands of
         // the others. It fills in every longhand that is missing, so it comes before step 4, which removes
@@ -974,7 +974,7 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
 
         // 1-2. Stylesheet and inline declarations share one origin-aware cascade.
         // 3. Custom properties: resolve inheritance, registered defaults, and var().
-        var computed = CreateStyleMap(element, pseudoElement, includeInlineStyle: true,
+        var computed = CreateStyleMap(element, pseudoElement, includeInlineStyle: true, hasInitials: backfillInitials,
             room: backfillInitials ? CommonInitialValues.Length : CommonInheritedProperties.Length);
 
         // The `dir` attribute counts where nothing is declared: see DeclaredFlow.
@@ -1073,15 +1073,17 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
     /// <summary>
     /// The map a style is computed in: the cascaded declarations of the element (or of its
     /// pseudo-element), their <c>var()</c> and <c>env()</c> functions substituted, what can be calculated
-    /// calculated and each <c>light-dark()</c> resolved, with its resolved custom properties in place of the
-    /// declared ones. A value that is invalid then is <c>unset</c>, and that of a custom property empty. One
-    /// that comes to a revert keyword is that of a declaration below: see <see cref="ResolveSlot"/>.
+    /// calculated and the colors those of its color scheme, with its resolved custom properties in place of
+    /// the declared ones. A value that is invalid then is <c>unset</c>, and that of a custom property empty.
+    /// One that comes to a revert keyword is that of a declaration below: see <see cref="ResolveSlot"/>.
     /// </summary>
+    /// <param name="hasInitials">See <see cref="ResolveColorScheme"/>.</param>
     /// <param name="room">How many more properties the caller expects to add.</param>
     private Dictionary<string, string> CreateStyleMap(
         DomElement element,
         string? pseudoElement,
         bool includeInlineStyle,
+        bool hasInitials,
         int room = 0)
     {
         var cascade = GetCascadedDeclarationMap(element, pseudoElement, includeInlineStyle);
@@ -1119,16 +1121,12 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
             }
         }
 
-        ResolveLightDark(map, element, pseudoElement);
+        ResolveColorScheme(map, element, pseudoElement, hasInitials);
 
         // A custom property is there also when it is invalid. The renderer would look for one that is
         // missing further up the tree.
         foreach (var kv in customProperties)
             Add(kv.Key, kv.Value);
-
-        // For the color itself, the keyword stands for the inherited one.
-        if (map.TryGetValue("color", out var color) && IsKeyword(color, "currentcolor"))
-            map["color"] = "inherit";
         return map;
 
         void Add(string name, string value) =>

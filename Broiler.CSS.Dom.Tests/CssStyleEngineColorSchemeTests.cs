@@ -3,11 +3,11 @@ using Broiler.Dom;
 namespace Broiler.CSS.Dom.Tests;
 
 /// <summary>
-/// The color scheme of an element (CSS Color Adjust 1 §2) and <c>light-dark()</c>, which has a color for a light one and
-/// one for a dark one (CSS Color 5). The two can be images as well.
+/// The color scheme of an element (CSS Color Adjust 1 §2) and what goes by it: <c>light-dark()</c>, which has a color for
+/// a light one and one for a dark one, or two images (CSS Color 5), the system colors, and the initial color of the text.
 /// <para>
 /// REGRESSION GUARD: a style had the function as it is written. The renderer does not know it, and all these colors were
-/// black there.
+/// black there. So was the text of a dark page that has no color of its own, on a ground that is nearly black.
 /// </para>
 /// </summary>
 /// <remarks>The expected values are the ones Chromium chooses, for a user who prefers a light scheme.</remarks>
@@ -39,6 +39,22 @@ public sealed class CssStyleEngineColorSchemeTests
         Assert.Equal(expected, engine.GetComputedStyle(element, pseudoElement: pseudoElement).GetPropertyValue(property));
         Assert.Equal(expected, engine.GetCascadedStyle(element, pseudoElement, includeInlineStyle: true)[property]);
         Assert.Equal(expected, engine.GetSparseComputedStyle(element, pseudoElement, sparseInheritance: true)[property]);
+    }
+
+    /// <summary>The color of the text in <paramref name="element"/>, for a script and in the renderer, which inherits it by itself.</summary>
+    private static (CssColor Script, CssColor Renderer) TextColors(CssStyleEngine engine, DomElement element, string? pseudoElement = null)
+    {
+        var renderer = engine.GetCascadedStyle(element, pseudoElement, includeInlineStyle: true).GetValueOrDefault("color");
+        for (var box = pseudoElement is null ? element.ParentNode : element; renderer is null && box is DomElement parent; box = box.ParentNode)
+            renderer = engine.GetCascadedStyle(parent, includeInlineStyle: true).GetValueOrDefault("color");
+
+        return (Read(engine.GetComputedStyle(element, pseudoElement: pseudoElement).GetPropertyValue("color")), Read(renderer ?? "black"));
+
+        static CssColor Read(string value)
+        {
+            Assert.True(CssValueParser.TryParseColor(value, out var color), value);
+            return color;
+        }
     }
 
     [Theory]
@@ -129,6 +145,25 @@ public sealed class CssStyleEngineColorSchemeTests
     // This is just text.
     [InlineData("content: \"light-dark(red, blue)\"", "content",
         "\"light-dark(red, blue)\"", "\"light-dark(red, blue)\"")]
+    // The system colors have no function, and a reader knows those of a light scheme by their names.
+    [InlineData("color: canvastext", "color", "canvastext", "rgb(255, 255, 255)")]
+    [InlineData("color: LinkText", "color", "LinkText", "rgb(158, 158, 255)")]
+    [InlineData("color: light-dark(red, canvastext)", "color", "red", "rgb(255, 255, 255)")]
+    [InlineData("color: color-mix(in srgb, canvastext 20%, red)", "color",
+        "color-mix(in srgb, canvastext 20%, red)", "color-mix(in srgb, rgb(255, 255, 255) 20%, red)")]
+    [InlineData("--c: canvas; background-color: var(--c)", "background-color", "canvas", "rgb(18, 18, 18)")]
+    [InlineData("border: 1px solid GrayText", "border-left-color", "GrayText", "rgb(128, 128, 128)")]
+    [InlineData("border-inline-start: 1px solid field", "border-left-color", "field", "rgb(59, 59, 59)")]
+    [InlineData("outline: 1px solid Highlight", "outline-color", "Highlight", "rgba(0, 65, 198, 0.8)")]
+    [InlineData("box-shadow: 0 0 1px canvastext,1px 1px linktext inset", "box-shadow",
+        "0 0 1px canvastext,1px 1px linktext inset", "0 0 1px rgb(255, 255, 255),1px 1px rgb(158, 158, 255) inset")]
+    [InlineData("background: canvas url(menu.png) no-repeat", "background-color", "canvas", "rgb(18, 18, 18)")]
+    [InlineData("background: canvas url(menu.png) no-repeat", "background-image", "url(menu.png)", "url(menu.png)")]
+    [InlineData("background-image: linear-gradient(canvas,ButtonFace 9px)", "background-image",
+        "linear-gradient(canvas,ButtonFace 9px)", "linear-gradient(rgb(18, 18, 18),rgb(107, 107, 107) 9px)")]
+    [InlineData("fill: canvastext", "fill", "canvastext", "rgb(255, 255, 255)")]
+    [InlineData("filter: url(#menu) drop-shadow(0 0 1px canvastext)", "filter",
+        "url(#menu) drop-shadow(0 0 1px canvastext)", "url(#menu) drop-shadow(0 0 1px rgb(255, 255, 255))")]
     public void A_Style_Has_The_One_That_Counts(string declarations, string property, string light, string dark)
     {
         foreach (var (scheme, expected) in new[] { ("light", light), ("dark", dark) })
@@ -151,6 +186,70 @@ public sealed class CssStyleEngineColorSchemeTests
         Assert.Equal("inside", script.GetPropertyValue("list-style-position"));
         Assert.Equal("square", script.GetPropertyValue("list-style-type"));
         Assert.Equal("inside url(b.png) square", engine.GetCascadedStyle(div)["list-style"]);
+    }
+
+    // The names of the system colors are words like any other elsewhere.
+    [Theory]
+    [InlineData("grid-row-start", "menu")]
+    [InlineData("transition-property", "background, color")]
+    [InlineData("will-change", "scrollbar")]
+    [InlineData("animation-name", "highlight")]
+    [InlineData("font-family", "Window, Menu")]
+    [InlineData("background-image", "url(\"canvas (mark).png\")")]
+    [InlineData("background-image", "url('a\\'canvas')")]
+    [InlineData("background-image", "url( window.png )")]
+    [InlineData("background-image", "url(field.png)")]
+    [InlineData("background-color", "attr(data-mark type(<color>), red)")]
+    public void A_Word_Is_Not_Always_A_Color(string property, string value)
+    {
+        var (engine, div) = Build($"div {{ color-scheme: dark; {property}: {value}; }}");
+
+        Assert.Equal(value, engine.GetCascadedStyle(div)[property]);
+    }
+
+    [Theory]
+    [InlineData("main { color-scheme: dark; }", 255)]
+    [InlineData("main { --scheme: dark; color-scheme: var(--scheme); }", 255)]
+    [InlineData("main { color-scheme: light dark; }", 0)]
+    // It is inherited as what it is at the root, into another scheme too.
+    [InlineData("main { color-scheme: dark; } div { color-scheme: light; }", 255)]
+    [InlineData("section { color-scheme: dark; }", 0)]
+    [InlineData("div { color-scheme: dark; }", 0)]
+    [InlineData("main { color-scheme: dark; color: black; }", 0)]
+    [InlineData("main { color-scheme: dark; } section { all: unset; }", 255)]
+    // The keyword gives an element the one of its own scheme.
+    [InlineData("div { color-scheme: dark; color: initial; }", 255)]
+    [InlineData("section { color-scheme: dark; color: initial; } div { color-scheme: light; }", 255)]
+    [InlineData("main { color-scheme: dark; } div { color-scheme: light; color: initial; }", 0)]
+    [InlineData("main { color-scheme: dark; } div { all: initial; }", 0)]
+    [InlineData("div { all: initial; color-scheme: dark; }", 255)]
+    [InlineData("main { color-scheme: dark; } section { color: red; } div { color: initial; }", 255)]
+    // A system color is inherited as what it is, too.
+    [InlineData("section { color: canvastext; } div { color-scheme: dark; }", 0)]
+    [InlineData("section { color-scheme: dark; color: canvastext; } div { color-scheme: light; }", 255)]
+    public void A_Text_Without_A_Color_Is_White_In_A_Dark_Scheme(string css, byte expected)
+    {
+        var (engine, div) = Build(css);
+
+        var color = new CssColor(expected, expected, expected);
+        Assert.Equal((color, color), TextColors(engine, div));
+        Assert.Equal((color, color), TextColors(engine, div, "::before"));
+    }
+
+    // Chromium has black for a keyword at the root that stands for an inherited color. There is none, so the initial one
+    // counts (CSS Cascade 5 §7.2), and black cannot be read there.
+    [Theory]
+    [InlineData("inherit")]
+    [InlineData("unset")]
+    [InlineData("revert")]
+    [InlineData("currentcolor")]
+    [InlineData("var(--color)")]
+    public void The_Root_Has_No_Color_To_Inherit(string color)
+    {
+        var (engine, div) = Build($"main {{ color-scheme: dark; color: {color}; }}");
+
+        var white = new CssColor(255, 255, 255);
+        Assert.Equal((white, white), TextColors(engine, div));
     }
 
     [Theory]
@@ -288,6 +387,43 @@ public sealed class CssStyleEngineColorSchemeTests
         var style = engine.GetCascadedStyle(div);
         Assert.Equal("blue", style["border-top-color"]);
         Assert.Equal("blue", style["background-color"]);
+    }
+
+    [Fact]
+    public void A_Border_Has_The_Color_Of_A_Text_Without_One()
+    {
+        var (engine, div) = Build("main { color-scheme: dark; } div, div::before { content: \"\"; border: 1px solid; }");
+        var section = (DomElement)div.ParentNode!;
+        var main = (DomElement)section.ParentNode!;
+        AssertBorders("rgb(255, 255, 255)");
+
+        section.SetAttribute("style", "color: red");
+        AssertBorders("red");
+
+        section.RemoveAttribute("style");
+        main.SetAttribute("style", "color-scheme: normal");
+        Assert.Equal("currentcolor", engine.GetCascadedStyle(div)["border-top-color"]);
+        Assert.Equal("rgb(0, 0, 0)", engine.GetComputedStyle(div).GetPropertyValue("border-top-color"));
+
+        void AssertBorders(string expected)
+        {
+            foreach (var pseudoElement in new[] { null, "::before" })
+            {
+                Assert.Equal(expected, engine.GetCascadedStyle(div, pseudoElement)["border-top-color"]);
+                Assert.Equal(expected,
+                    engine.GetComputedStyle(div, pseudoElement: pseudoElement).GetPropertyValue("border-top-color"));
+            }
+        }
+    }
+
+    // HtmlBridge does without what nobody declares.
+    [Fact]
+    public void The_Sparse_Style_Does_Not_Have_The_Initial_Color()
+    {
+        var (engine, div) = Build("main { color-scheme: dark; }");
+
+        Assert.DoesNotContain("color", engine.GetSparseComputedStyle(div, sparseInheritance: true));
+        Assert.DoesNotContain("color", engine.GetSparseComputedStyle((DomElement)div.ParentNode!.ParentNode!));
     }
 
     [Theory]
