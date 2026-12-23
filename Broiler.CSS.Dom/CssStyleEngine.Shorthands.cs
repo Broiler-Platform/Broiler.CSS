@@ -15,8 +15,9 @@ public sealed partial class CssStyleEngine
     /// <summary>
     /// Public entry point to the CSS shorthand-expansion pass. Given a property map, fills in
     /// longhand properties for any shorthands present (font, margin/padding/border families, inset,
-    /// background, outline, list-style, overflow, overscroll-behavior, container, and the flow-relative ones
-    /// of CSS Logical Properties, whose longhands are flow-relative as well). Additive and idempotent:
+    /// background, outline, list-style, overflow, overscroll-behavior, place-content, place-items, place-self,
+    /// container, and the flow-relative ones of CSS Logical Properties, whose longhands are flow-relative as
+    /// well). Additive and idempotent:
     /// it never removes the shorthand key and never overwrites a longhand that is already present.
     /// This is the single canonical implementation — <c>Broiler.HtmlBridge</c> routes its
     /// computed/declared style maps through it instead of a bridge-private copy that could drift
@@ -75,6 +76,15 @@ public sealed partial class CssStyleEngine
 
         if (computed.TryGetValue("overscroll-behavior", out var overscrollVal))
             ExpandPairShorthand(computed, overscrollVal, "overscroll-behavior-x", "overscroll-behavior-y");
+
+        if (computed.TryGetValue("place-content", out var placeContentVal))
+            ExpandPlaceShorthand(computed, placeContentVal, "align-content", "justify-content", besideBaseline: "start");
+
+        if (computed.TryGetValue("place-items", out var placeItemsVal))
+            ExpandPlaceShorthand(computed, placeItemsVal, "align-items", "justify-items");
+
+        if (computed.TryGetValue("place-self", out var placeSelfVal))
+            ExpandPlaceShorthand(computed, placeSelfVal, "align-self", "justify-self");
 
         if (computed.TryGetValue("background", out var bgVal))
             ExpandBackgroundShorthand(computed, bgVal);
@@ -335,6 +345,32 @@ public sealed partial class CssStyleEngine
 
         computed.TryAdd(first, parts[0]);
         computed.TryAdd(second, parts.Length > 1 ? parts[1] : parts[0]);
+    }
+
+    /// <summary>
+    /// CSS Box Alignment 3: an alignment for the block axis, which <paramref name="align"/> gets, and then one for the
+    /// inline axis, which <paramref name="justify"/> gets. A single one stands for both, unless it is a baseline and
+    /// <paramref name="justify"/> takes none: that gets <paramref name="besideBaseline"/> then.
+    /// </summary>
+    private static void ExpandPlaceShorthand(
+        IDictionary<string, string> computed, string value, string align, string justify, string? besideBaseline = null)
+    {
+        // The cascade has usually set them already.
+        if (computed.ContainsKey(align) && computed.ContainsKey(justify)) return;
+
+        var parts = SplitCssValues(value);
+        if (parts.Length == 0) return;
+
+        // The first word tells whether the next one belongs to it, as in `first baseline` and `safe center`.
+        var word = parts[0].ToLowerInvariant();
+        var length = word is "first" or "last" or "safe" or "unsafe" ? Math.Min(2, parts.Length) : 1;
+        var first = string.Join(' ', parts[..length]);
+        var second = parts.Length > length ? string.Join(' ', parts[length..])
+            : word is "first" or "last" or "baseline" ? besideBaseline ?? first
+            : first;
+
+        computed.TryAdd(align, first);
+        computed.TryAdd(justify, second);
     }
 
     /// <summary>
