@@ -247,6 +247,14 @@ public sealed partial class CssPropertyGrammarTests
     [InlineData("border-color", "if(style(--a): red; else: blue) --f(1)", true)]
     [InlineData("display", "if(style(--a): none; else: block)", false)]
     [InlineData("flex-direction", "--f()", false)]
+    // With a # or an @ right in front of its name it is none.
+    [InlineData("width", "@attr(data-w)", false)]
+    [InlineData("border-color", "@if(else: red)", false)]
+    [InlineData("border-color", "red @--f(1)", false)]
+    [InlineData("border-color", "#var(--a)", false)]
+    [InlineData("width", @"@\61ttr(data-w)", false)]
+    [InlineData("width", "@ attr(data-w)", true)]
+    [InlineData("width", "@a(attr(data-w))", true)]
     public void A_Function_That_Stands_For_Something_Else(string property, string value, bool expected) =>
         Assert.Equal(expected, CssPropertyGrammar.Allows(property, value));
 

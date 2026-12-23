@@ -108,10 +108,6 @@ internal static class SubstitutionSyntax
 
         var result = Substitutions.None;
 
-        // Whether there is another function that a browser substitutes. Until then it takes a `#var(--x)` beside or in
-        // that for any property.
-        var hasOther = false;
-
         // The brackets that are open, the innermost on top, and how many of them have a fallback in them. Most values
         // are a `var(--x)` with nothing in brackets, and need no stack.
         Stack<(char Closer, bool IsFallback)>? open = null;
@@ -145,10 +141,6 @@ internal static class SubstitutionSyntax
                         index = end + 1;
                     else if (fallbacks > 0)
                         return Substitutions.Malformed;
-                }
-                else
-                {
-                    hasOther |= IsSubstitutedByBrowsers(value, name, index);
                 }
 
                 continue;
@@ -207,7 +199,7 @@ internal static class SubstitutionSyntax
             index++;
         }
 
-        return hasOther && result == Substitutions.CustomOnly ? Substitutions.None : result;
+        return result;
     }
 
     /// <summary>
@@ -251,11 +243,6 @@ internal static class SubstitutionSyntax
         isEnv = IsFunctionNamed("env", value, start, end);
         return isEnv || IsFunctionNamed("var", value, start, end);
     }
-
-    // An attr(), an if() or a custom function.
-    private static bool IsSubstitutedByBrowsers(string value, int start, int end) =>
-        IsFunctionNamed("attr", value, start, end) || IsFunctionNamed("if", value, start, end) ||
-        (end < value.Length && value[end] == '(' && IsCustomPropertyName(value.AsSpan(start, end - start)));
 
     /// <summary>
     /// Whether what is between <paramref name="start"/> and <paramref name="end"/>, which <see cref="ConsumeName"/>

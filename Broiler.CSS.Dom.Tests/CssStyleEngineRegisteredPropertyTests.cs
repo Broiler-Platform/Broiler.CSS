@@ -178,6 +178,12 @@ public sealed class CssStyleEngineRegisteredPropertyTests
         AssertProperty("5 5", Rule("initial-value: 5", "<integer>") + Rule(untyped, "<integer>", "true"));
     }
 
+    // The hash of a color is of one, also beside the mere text of a function.
+    [Fact]
+    public void A_Rule_With_A_Type_Can_Have_A_Hash() =>
+        Assert.NotEqual("7", ValueOf("--b", "",
+            Rule("initial-value: linear-gradient(#00f, red), url(\"var(x).png\")", "<image>#") + "p { --b: var(--r, 7) }"));
+
     [Fact]
     public void A_Rule_With_A_Type_Can_Lack_An_Initial_Value() =>
         Assert.Equal("1", ValueOf("--b", "", Rule("", "<integer>") + "p { --r: 1; --b: var(--r, 7) }"));

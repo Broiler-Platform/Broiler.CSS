@@ -52,14 +52,10 @@ public sealed partial class CssStyleEngine
         if (IsCssWideKeyword(v))
             return true;
 
-        // A malformed var() or env() is invalid here and now, and an earlier declaration counts. So it does for a
-        // `#var(--x)`, which has nothing to substitute, unless the property is a custom one.
+        // A malformed var() or env() is invalid here and now, and an earlier declaration counts.
         var substitutions = SubstitutionSyntax.Check(v);
-        if (substitutions == Substitutions.Malformed ||
-            (substitutions == Substitutions.CustomOnly && !IsCustomProperty(property)))
-        {
+        if (substitutions == Substitutions.Malformed)
             return false;
-        }
 
         // The parser drops such a declaration, but it has not seen what a var() puts together or a script sets. It
         // also keeps a block for the mere text of a var() in it, as in `{ a: "var(--x)" }`.
@@ -78,6 +74,7 @@ public sealed partial class CssStyleEngine
         if (IsKeyword(property, All))
             return false;
 
-        return CssPropertyGrammar.Allows(property, v) ?? true;
+        // A property that is not in the table takes anything but a `#var(--x)`, which only a custom one can have.
+        return CssPropertyGrammar.Allows(property, v) ?? (substitutions == Substitutions.None || IsCustomProperty(property));
     }
 }

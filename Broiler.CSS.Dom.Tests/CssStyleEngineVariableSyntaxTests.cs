@@ -100,6 +100,8 @@ public sealed class CssStyleEngineVariableSyntaxTests
     [InlineData("var(--x, (url(a b)))")]
     // One malformed function is enough, wherever it is.
     [InlineData("red var(x)")]
+    [InlineData("# var(x)")]
+    [InlineData("#a env(1px)")]
     [InlineData("var(--red) var(x)")]
     [InlineData("var(x) var(--red)")]
     [InlineData("var(--red)var(x)")]
@@ -455,7 +457,7 @@ public sealed class CssStyleEngineVariableSyntaxTests
         Assert.True(CssDeclarationValidator.IsAcceptableDeclarationValue("--a", value));
         Assert.True(CssStyleEngine.EvaluatesSupportsCondition($"(--a: {value})"));
 
-        foreach (var (property, valid) in new[] { ("color", "green"), ("width", "1px"), ("margin-left", "1px"), ("fill", "blue"), ("z-index", "1") })
+        foreach (var (property, valid) in new[] { ("color", "green"), ("width", "1px"), ("margin-left", "1px"), ("fill", "blue"), ("-webkit-app-region", "drag") })
         {
             Assert.Equal(valid, ValueOf(property, "", $"{property}: {valid}; {property}: {value}"));
             Assert.Equal(valid, ValueOf(property, $"p {{ {property}: {valid}; {property}: {value}; }}"));
@@ -504,7 +506,7 @@ public sealed class CssStyleEngineVariableSyntaxTests
     {
         Assert.Equal(expected, ValueOf("--a", "", $"--a: 1; --a: {value}"));
         Assert.Equal(expected, ValueOf("--a", $"p {{ --a: 1; --a: {value}; }}"));
-        foreach (var property in new[] { "color", "width", "margin", "--a" })
+        foreach (var property in new[] { "color", "width", "display", "--a" })
         {
             Assert.True(CssDeclarationValidator.IsAcceptableDeclarationValue(property, value));
             Assert.True(CssStyleEngine.EvaluatesSupportsCondition($"({property}: {value})"));
@@ -536,7 +538,6 @@ public sealed class CssStyleEngineVariableSyntaxTests
     [InlineData("attr #var(--y)", false)]
     [InlineData("attr (x) #var(--y)", false)]
     [InlineData("--f #var(--y)", false)]
-    [InlineData("--(1) #var(--y)", false)]
     [InlineData("my-if(1) #var(--y)", false)]
     [InlineData("#attr(x) #var(--y)", false)]
     [InlineData("\"attr(x)\" #var(--y)", false)]
