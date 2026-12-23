@@ -1,7 +1,9 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
 using System.Text;
+using Rgba = (double R, double G, double B, double A);
 
 namespace Broiler.CSS;
 
@@ -135,7 +137,23 @@ public static class CssColor4
     /// </summary>
     public static bool TryParse(string? text, out (double R, double G, double B, double A) rgba)
     {
+        if (!TryRead(text, out rgba, out var space))
+            return false;
+
+        var (r, g, b) = space.Fit(rgba.R, rgba.G, rgba.B);
+        rgba = (r, g, b, rgba.A);
+        return true;
+    }
+
+    /// <summary>
+    /// Reads what <see cref="TryParse"/> does, but leaves a colour outside sRGB as it is, with channels below 0 or above
+    /// 255. A mix of it or another colour relative to it starts from there, and only the result has to fit.
+    /// </summary>
+    /// <param name="space">The space that the colour comes from.</param>
+    private static bool TryRead(string? text, out Rgba rgba, [NotNullWhen(true)] out CssColorSpace? space)
+    {
         rgba = default;
+        space = null;
         if (string.IsNullOrWhiteSpace(text))
             return false;
 
@@ -160,9 +178,9 @@ public static class CssColor4
         _depth++;
         try
         {
-            return StartsWithKeyword(body, "from")
-                ? TryParseRelative(name, body, out rgba)
-                : Dispatch(name, body, out rgba);
+            return name == "color-mix"
+                ? TryParseColorMix(body, out rgba, out space)
+                : TryParseComponents(name, body, out rgba, out space);
         }
         finally
         {
@@ -178,30 +196,13 @@ public static class CssColor4
     [ThreadStatic]
     private static int _depth;
 
-    private static bool Dispatch(string name, string body, out (double R, double G, double B, double A) rgba)
-    {
-        rgba = default;
-        return name switch
-        {
-            "hwb" => TryParseHwb(body, out rgba),
-            "lab" => TryParseLabLike(body, isOk: false, polar: false, out rgba),
-            "lch" => TryParseLabLike(body, isOk: false, polar: true, out rgba),
-            "oklab" => TryParseLabLike(body, isOk: true, polar: false, out rgba),
-            "oklch" => TryParseLabLike(body, isOk: true, polar: true, out rgba),
-            "color" => TryParseColorFunction(body, out rgba),
-            "color-mix" => TryParseColorMix(body, out rgba),
-            "rgb" or "rgba" => TryParseModernRgb(body, out rgba),
-            "hsl" or "hsla" => TryParseModernHsl(body, out rgba),
-            _ => false,
-        };
-    }
-
-    // ------------------------------------------------------- relative colour syntax
+    // ---------------------------------------------------------------- a colour by its components
 
     /// <summary>
-    /// CSS Color 5 §4: <c>&lt;function&gt;(from &lt;color&gt; [&lt;space&gt;] c1 c2 c3[ / a])</c>,
-    /// where the origin colour is converted into the destination space and its channels become
-    /// keywords the components may name, arithmetic on, or ignore.
+    /// A function with the components of a colour in one space, <c>lab(50 20 -30 / 0.5)</c> or
+    /// <c>color(display-p3 1 0 0)</c>, or the relative one (CSS Color 5 §4),
+    /// <c>lab(from &lt;color&gt; l a b)</c>. There the origin colour is converted into that space and its
+    /// channels become keywords the components may name, arithmetic on, or ignore.
     /// </summary>
     /// <remarks>
     /// The origin is resolved with the same machinery as any other colour, so it may itself be a
@@ -210,62 +211,72 @@ public static class CssColor4
     /// g b)</c> binds red's display-p3 coordinates, not its sRGB ones, which is the whole point of
     /// the syntax and the part that cannot be faked by string substitution.
     /// </remarks>
-    private static bool TryParseRelative(
-        string name, string body, out (double R, double G, double B, double A) rgba)
+    private static bool TryParseComponents(
+        string name, string body, out Rgba rgba, [NotNullWhen(true)] out CssColorSpace? space)
     {
         rgba = default;
+        space = CssColorSpace.OfFunction(name);
 
-        var rest = body.AsSpan().TrimStart();
-        rest = rest[4..].TrimStart(); // "from"
-
-        if (!TrySplitOriginColor(rest.ToString(), out var originToken, out var remainder) ||
-            !TryResolveAnyColor(originToken, out var origin))
+        var (originToken, origin) = (string.Empty, default(Rgba));
+        var isRelative = StartsWithKeyword(body, "from");
+        if (isRelative)
         {
-            return false;
-        }
-
-        var space = name;
-        if (name == "color")
-        {
-            var spaceSplit = remainder.AsSpan().TrimStart();
-            var spaceEnd = 0;
-            while (spaceEnd < spaceSplit.Length && !char.IsWhiteSpace(spaceSplit[spaceEnd]))
-                spaceEnd++;
-            if (spaceEnd == 0)
+            if (!TrySplitOriginColor(body.TrimStart()["from".Length..], out originToken, out body) ||
+                !TryResolveAnyColor(originToken, out origin))
+            {
                 return false;
-            space = spaceSplit[..spaceEnd].ToString().ToLowerInvariant();
-            remainder = spaceSplit[spaceEnd..].ToString();
+            }
         }
-
-        if (!TryBindOriginChannels(space, origin, out var bindings, out var percentReferences))
-            return false;
-
-        // A hue the origin does not have is 0 to the keyword, like any missing component (§4.4).
-        if (bindings.ContainsKey("h"))
+        else if (name is "rgb" or "rgba" or "hsl" or "hsla" && (!body.Contains('/') || body.Contains(',')))
         {
-            var polar = space == "hsla" ? "hsl" : space;
-            bindings["h"] = HueOf(polar, originToken, ToMixSpace(polar, origin)) ?? 0;
+            // The base parser rewrites the slash to a comma and then splits on commas, which turns the
+            // three space-separated channels into a single token and fails the arity check — so
+            // `rgb(0 128 128 / 50%)` parsed as nothing and painted black. Every other spelling is one that
+            // it handles correctly.
+            return false;
         }
 
-        if (!TrySplitComponents(remainder, out var parts, out var alphaToken) || parts.Count != 3)
+        if (!TrySplitComponents(body, out var parts, out var alphaToken))
             return false;
 
-        var resolved = new double[3];
+        if (name == "color" && parts.Count > 0)
+        {
+            space = CssColorSpace.OfName(parts[0].ToLowerInvariant());
+            parts.RemoveAt(0);
+        }
+
+        if (space is null || parts.Count != 3)
+            return false;
+
+        var channels = isRelative ? ChannelsOf(space, originToken, origin) : null;
+        var components = new double[3];
         for (var index = 0; index < 3; index++)
         {
-            if (!TryRelativeComponent(parts[index], bindings, percentReferences[index], out resolved[index]))
+            if (!TryComponent(parts[index], channels, space.PercentReference(index), out components[index]))
                 return false;
         }
 
-        // An omitted alpha inherits the origin's, which is the one place the syntax defaults to
+        // An omitted alpha is opaque, or that of the origin, which is the one place the syntax defaults to
         // something other than the property's initial value (§4.1).
-        double alpha;
-        if (alphaToken is null)
-            alpha = origin.A;
-        else if (!TryRelativeComponent(alphaToken, bindings, percentReference: 1.0, out alpha))
+        var alpha = isRelative ? origin.A : 1;
+        if (alphaToken is not null && !TryComponent(alphaToken, channels, percentReference: 1.0, out alpha))
             return false;
 
-        return TryResolveAnyColor(BuildAbsolute(name, space, resolved, Clamp(alpha, 0, 1)), out rgba);
+        // What is written in rgb(), hsl() and hwb() is held to the range of sRGB, but whiteness and blackness above 100%
+        // name the grey of their relation. What comes from another colour is not: `hsl(from color(display-p3 0 1 0) h s l)`
+        // has a saturation of 302%, and is that green again.
+        if (!isRelative && space.IsSrgb)
+        {
+            for (var index = 0; index < 3; index++)
+            {
+                if (space.PercentReference(index) is { } reference)
+                    components[index] = Clamp(components[index], 0, name == "hwb" ? double.MaxValue : reference);
+            }
+        }
+
+        var (r, g, b) = space.ToRgb(components);
+        rgba = (r, g, b, Clamp(alpha, 0, 1));
+        return true;
     }
 
     /// <summary>Reads the origin colour off the front of a relative colour's body, keeping a nested
@@ -303,167 +314,80 @@ public static class CssColor4
 
     /// <summary>
     /// The origin colour's coordinates in the destination space, keyed by the channel names that
-    /// space exposes, plus <c>alpha</c>; and what <c>100%</c> is worth in each of its components.
+    /// space exposes, plus <c>alpha</c>.
     /// </summary>
-    /// <param name="percentReferences">
-    /// CSS Color 4's percent reference range of each component, the one the absolute notation of the
-    /// same space uses; null for a hue, which takes no percentage. It belongs to the space and not to
-    /// the channel's name: <c>b</c> is a blue of 255 in <c>rgb()</c>, a blackness of 100 in
-    /// <c>hwb()</c>, and an axis of 125 in <c>lab()</c> and of 0.4 in <c>oklab()</c>.
-    /// </param>
-    private static bool TryBindOriginChannels(
-        string space,
-        (double R, double G, double B, double A) origin,
-        out Dictionary<string, double> bindings,
-        out double?[] percentReferences)
+    private static Dictionary<string, double> ChannelsOf(CssColorSpace space, string originToken, Rgba origin)
     {
-        bindings = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
-        percentReferences = Array.Empty<double?>();
+        var components = space.FromRgb(origin.R, origin.G, origin.B);
 
-        string[] channelNames;
-        double[] channels;
-        switch (space)
-        {
-            case "rgb":
-            case "rgba":
-                channelNames = new[] { "r", "g", "b" };
-                channels = new[] { origin.R, origin.G, origin.B };
-                percentReferences = new double?[] { 255.0, 255.0, 255.0 };
-                break;
-            case "hsl":
-            case "hsla":
-            {
-                var (h, s, l) = RgbToHsl(origin.R / 255.0, origin.G / 255.0, origin.B / 255.0);
-                channelNames = new[] { "h", "s", "l" };
-                channels = new[] { h, s * 100.0, l * 100.0 };
-                percentReferences = new double?[] { null, 100.0, 100.0 };
-                break;
-            }
+        // A hue the origin does not have is 0 to the keyword, like any missing component (§4.4).
+        if (space.HueIndex >= 0)
+            components[space.HueIndex] = HueOf(space, originToken, components) ?? 0;
 
-            case "hwb":
-            {
-                var (h, w, b) = RgbToHwb(origin.R / 255.0, origin.G / 255.0, origin.B / 255.0);
-                channelNames = new[] { "h", "w", "b" };
-                channels = new[] { h, w * 100.0, b * 100.0 };
-                percentReferences = new double?[] { null, 100.0, 100.0 };
-                break;
-            }
-
-            case "lab":
-            case "oklab":
-                channelNames = new[] { "l", "a", "b" };
-                channels = ToMixSpace(space, origin);
-                percentReferences = space == "lab"
-                    ? new double?[] { 100.0, 125.0, 125.0 }
-                    : new double?[] { 1.0, 0.4, 0.4 };
-                break;
-            case "lch":
-            case "oklch":
-                channelNames = new[] { "l", "c", "h" };
-                channels = ToMixSpace(space, origin);
-                percentReferences = space == "lch"
-                    ? new double?[] { 100.0, 150.0, null }
-                    : new double?[] { 1.0, 0.4, null };
-                break;
-            case "xyz":
-            case "xyz-d50":
-            case "xyz-d65":
-                channelNames = new[] { "x", "y", "z" };
-                channels = ToMixSpace(space, origin);
-                percentReferences = new double?[] { 1.0, 1.0, 1.0 };
-                break;
-            case "srgb":
-            case "srgb-linear":
-            case "display-p3":
-            case "display-p3-linear":
-            case "a98-rgb":
-            case "prophoto-rgb":
-            case "rec2020":
-                channelNames = new[] { "r", "g", "b" };
-                channels = SrgbToPredefined(space, origin);
-                percentReferences = new double?[] { 1.0, 1.0, 1.0 };
-                break;
-            default:
-                return false;
-        }
-
+        var channels = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase) { ["alpha"] = origin.A };
         for (var index = 0; index < 3; index++)
-            bindings[channelNames[index]] = channels[index];
-        bindings["alpha"] = origin.A;
-        return true;
-    }
-
-    /// <summary>The inverse of the <c>color()</c> decoding: sRGB bytes back out into one of the
-    /// predefined spaces, so a relative colour can read the origin's coordinates there.</summary>
-    private static double[] SrgbToPredefined(string space, (double R, double G, double B, double A) color)
-    {
-        var linear = (SrgbToLinear(color.R / 255.0), SrgbToLinear(color.G / 255.0), SrgbToLinear(color.B / 255.0));
-        switch (space)
-        {
-            case "srgb":
-                return new[] { color.R / 255.0, color.G / 255.0, color.B / 255.0 };
-            case "srgb-linear":
-                return new[] { linear.Item1, linear.Item2, linear.Item3 };
-            case "display-p3-linear":
-                return AsArray(Transform(Invert(DisplayP3ToXyzD65), LinearSrgbToXyzD65(linear)));
-            case "display-p3":
-            {
-                var p3 = Transform(Invert(DisplayP3ToXyzD65), LinearSrgbToXyzD65(linear));
-                return new[] { LinearToSrgb(p3.Item1), LinearToSrgb(p3.Item2), LinearToSrgb(p3.Item3) };
-            }
-
-            case "a98-rgb":
-            {
-                var a98 = Transform(Invert(A98ToXyzD65), LinearSrgbToXyzD65(linear));
-                return new[] { LinearToA98(a98.Item1), LinearToA98(a98.Item2), LinearToA98(a98.Item3) };
-            }
-
-            case "prophoto-rgb":
-            {
-                var pro = Transform(Invert(ProPhotoToXyzD50), XyzD65ToD50(LinearSrgbToXyzD65(linear)));
-                return new[]
-                {
-                    LinearToProPhoto(pro.Item1), LinearToProPhoto(pro.Item2), LinearToProPhoto(pro.Item3),
-                };
-            }
-
-            case "rec2020":
-            {
-                var rec = Transform(Invert(Rec2020ToXyzD65), LinearSrgbToXyzD65(linear));
-                return new[]
-                {
-                    LinearToRec2020(rec.Item1), LinearToRec2020(rec.Item2), LinearToRec2020(rec.Item3),
-                };
-            }
-
-            default:
-                return new[] { color.R / 255.0, color.G / 255.0, color.B / 255.0 };
-        }
+            channels[space.Channels.Substring(index, 1)] = components[index];
+        return channels;
     }
 
     /// <summary>
-    /// One component of a relative colour: a channel keyword, a plain number or percentage,
-    /// <c>none</c>, or a math function over those.
+    /// One component as a number: a number, a percentage, an angle, or <c>none</c>, which reads as 0; and in a
+    /// relative colour, a channel keyword, or a math function over those.
     /// </summary>
-    private static bool TryRelativeComponent(
-        string token, Dictionary<string, double> bindings, double? percentReference, out double value)
+    /// <param name="channels">What the keywords of a relative colour stand for; null in any other.</param>
+    /// <param name="percentReference">What 100% is worth, or null for a hue, which is an angle.</param>
+    /// <remarks>
+    /// CSS Color 4 §4.4 makes a missing component behave as zero everywhere it is not being interpolated
+    /// against a present one, which is exactly what
+    /// <c>css-images/gradient/gradient-single-stop-none-interpolation</c> asserts.
+    /// </remarks>
+    private static bool TryComponent(
+        string token, Dictionary<string, double>? channels, double? percentReference, out double value)
     {
         value = 0;
-        if (string.IsNullOrEmpty(token))
+        if (channels is not null)
+        {
+            if (channels.TryGetValue(token, out value))
+                return true;
+
+            if (token.Contains('('))
+            {
+                var isRead = CssCalculation<ChannelUnits>.TryEvaluateFunction(
+                    WithChannels(token, channels), new ChannelUnits(percentReference), out var result);
+                value = result.Value;
+                return isRead;
+            }
+        }
+
+        if (token.Equals("none", StringComparison.OrdinalIgnoreCase))
+            return true;
+        if (percentReference is not { } reference)
+            return TryAngle(token, out value);
+        if (!token.EndsWith('%'))
+            return double.TryParse(token, NumberStyles.Float, CultureInfo.InvariantCulture, out value);
+        if (!double.TryParse(token[..^1], NumberStyles.Float, CultureInfo.InvariantCulture, out var percent))
             return false;
 
-        if (bindings.TryGetValue(token, out value))
-            return true;
+        value = percent / 100.0 * reference;
+        return true;
+    }
 
-        // A percentage in a relative colour is relative to that component's own reference range in
-        // the destination space, the same one the absolute notation uses.
-        if (!token.Contains('('))
-            return TryComponent(token, percentReference, out value);
+    /// <summary>An <c>&lt;angle&gt;</c> or bare number in degrees.</summary>
+    private static bool TryAngle(string token, out double degrees)
+    {
+        degrees = 0;
+        var (suffix, perTurn) = token.EndsWith("deg", StringComparison.OrdinalIgnoreCase) ? ("deg", 360.0)
+            : token.EndsWith("grad", StringComparison.OrdinalIgnoreCase) ? ("grad", 400.0)
+            : token.EndsWith("rad", StringComparison.OrdinalIgnoreCase) ? ("rad", 2 * Math.PI)
+            : token.EndsWith("turn", StringComparison.OrdinalIgnoreCase) ? ("turn", 1.0)
+            : (string.Empty, 360.0);
 
-        var isRead = CssCalculation<ChannelUnits>.TryEvaluateFunction(
-            WithChannels(token, bindings), new ChannelUnits(percentReference), out var result);
-        value = result.Value;
-        return isRead;
+        var number = suffix.Length == 0 ? token : token[..^suffix.Length];
+        if (!double.TryParse(number, NumberStyles.Float, CultureInfo.InvariantCulture, out var raw))
+            return false;
+
+        degrees = raw / perTurn * 360.0;
+        return true;
     }
 
     /// <summary>
@@ -501,79 +425,16 @@ public static class CssColor4
         }
     }
 
-    /// <summary>Re-spells a resolved relative colour as the equivalent absolute one, so the single
-    /// conversion path above handles it rather than a second, parallel one here.</summary>
-    private static string BuildAbsolute(string name, string space, double[] c, double alpha)
-    {
-        static string N(double v) => v.ToString("0.######", CultureInfo.InvariantCulture);
-
-        return name switch
-        {
-            "rgb" or "rgba" => $"rgb({N(c[0])} {N(c[1])} {N(c[2])} / {N(alpha)})",
-            "hsl" or "hsla" => $"hsl({N(c[0])} {N(c[1])}% {N(c[2])}% / {N(alpha)})",
-            "hwb" => $"hwb({N(c[0])} {N(c[1])}% {N(c[2])}% / {N(alpha)})",
-            "color" => $"color({space} {N(c[0])} {N(c[1])} {N(c[2])} / {N(alpha)})",
-            _ => $"{name}({N(c[0])} {N(c[1])} {N(c[2])} / {N(alpha)})",
-        };
-    }
-
-    private static double LinearToA98(double channel)
-    {
-        var sign = channel < 0 ? -1.0 : 1.0;
-        return sign * Math.Pow(Math.Abs(channel), 256.0 / 563.0);
-    }
-
-    private static double LinearToProPhoto(double channel)
-    {
-        var magnitude = Math.Abs(channel);
-        var sign = channel < 0 ? -1.0 : 1.0;
-        return magnitude <= 1.0 / 512.0 ? channel * 16.0 : sign * Math.Pow(magnitude, 1 / 1.8);
-    }
-
-    private static double LinearToRec2020(double channel)
-    {
-        const double Alpha = 1.09929682680944;
-        const double Beta = 0.018053968510807;
-        var magnitude = Math.Abs(channel);
-        var sign = channel < 0 ? -1.0 : 1.0;
-        return magnitude < Beta
-            ? channel * 4.5
-            : sign * ((Alpha * Math.Pow(magnitude, 0.45)) - (Alpha - 1));
-    }
-
-    /// <summary>Inverts a 3×3 primary matrix, so each predefined space needs only its forward
-    /// constants and the reverse direction cannot drift out of step with them.</summary>
-    private static double[,] Invert(double[,] m)
-    {
-        var determinant =
-            (m[0, 0] * ((m[1, 1] * m[2, 2]) - (m[1, 2] * m[2, 1]))) -
-            (m[0, 1] * ((m[1, 0] * m[2, 2]) - (m[1, 2] * m[2, 0]))) +
-            (m[0, 2] * ((m[1, 0] * m[2, 1]) - (m[1, 1] * m[2, 0])));
-
-        var inverse = new double[3, 3];
-        inverse[0, 0] = ((m[1, 1] * m[2, 2]) - (m[1, 2] * m[2, 1])) / determinant;
-        inverse[0, 1] = ((m[0, 2] * m[2, 1]) - (m[0, 1] * m[2, 2])) / determinant;
-        inverse[0, 2] = ((m[0, 1] * m[1, 2]) - (m[0, 2] * m[1, 1])) / determinant;
-        inverse[1, 0] = ((m[1, 2] * m[2, 0]) - (m[1, 0] * m[2, 2])) / determinant;
-        inverse[1, 1] = ((m[0, 0] * m[2, 2]) - (m[0, 2] * m[2, 0])) / determinant;
-        inverse[1, 2] = ((m[0, 2] * m[1, 0]) - (m[0, 0] * m[1, 2])) / determinant;
-        inverse[2, 0] = ((m[1, 0] * m[2, 1]) - (m[1, 1] * m[2, 0])) / determinant;
-        inverse[2, 1] = ((m[0, 1] * m[2, 0]) - (m[0, 0] * m[2, 1])) / determinant;
-        inverse[2, 2] = ((m[0, 0] * m[1, 1]) - (m[0, 1] * m[1, 0])) / determinant;
-        return inverse;
-    }
-
     /// <summary>The canonical <c>rgba()</c> spelling of a resolved colour, as the existing parser
     /// reads it: integer channels, alpha to three decimals, invariant culture.</summary>
-    private static string Format((double R, double G, double B, double A) rgba)
+    private static string Format(Rgba rgba)
     {
-        var r = (int)Math.Round(Clamp(rgba.R, 0, 255), MidpointRounding.AwayFromZero);
-        var g = (int)Math.Round(Clamp(rgba.G, 0, 255), MidpointRounding.AwayFromZero);
-        var b = (int)Math.Round(Clamp(rgba.B, 0, 255), MidpointRounding.AwayFromZero);
-        var a = Clamp(rgba.A, 0, 1);
+        var r = (int)Math.Round(rgba.R, MidpointRounding.AwayFromZero);
+        var g = (int)Math.Round(rgba.G, MidpointRounding.AwayFromZero);
+        var b = (int)Math.Round(rgba.B, MidpointRounding.AwayFromZero);
         return string.Create(
             CultureInfo.InvariantCulture,
-            $"rgba({r}, {g}, {b}, {a.ToString("0.###", CultureInfo.InvariantCulture)})");
+            $"rgba({r}, {g}, {b}, {rgba.A.ToString("0.###", CultureInfo.InvariantCulture)})");
     }
 
     // ---------------------------------------------------------------- scanning
@@ -730,242 +591,7 @@ public static class CssColor4
         return true;
     }
 
-    // ---------------------------------------------------------------- components
-
-    /// <summary>
-    /// A component value as a number, with <c>none</c> reading as 0. CSS Color 4 §4.4 makes a
-    /// missing component behave as zero everywhere it is not being interpolated against a present
-    /// one, which is exactly what
-    /// <c>css-images/gradient/gradient-single-stop-none-interpolation</c> asserts.
-    /// </summary>
-    private static bool TryComponent(string? token, double? percentReference, out double value)
-    {
-        value = 0;
-        if (string.IsNullOrEmpty(token))
-            return false;
-
-        return token.Equals("none", StringComparison.OrdinalIgnoreCase) ||
-            TryNumberOrPercentage(token, percentReference, out value);
-    }
-
-    /// <summary>
-    /// A number, or a percentage of <paramref name="percentReference"/> — which is null for a
-    /// component that takes none, where a percentage is declined.
-    /// </summary>
-    private static bool TryNumberOrPercentage(string token, double? percentReference, out double value)
-    {
-        if (!token.EndsWith('%'))
-            return double.TryParse(token, NumberStyles.Float, CultureInfo.InvariantCulture, out value);
-
-        value = 0;
-        if (percentReference is not { } reference ||
-            !double.TryParse(token[..^1], NumberStyles.Float, CultureInfo.InvariantCulture, out var percent))
-        {
-            return false;
-        }
-
-        value = percent / 100.0 * reference;
-        return true;
-    }
-
-    /// <summary>An <c>&lt;angle&gt;</c> or bare number in degrees, with <c>none</c> reading as 0.</summary>
-    private static bool TryAngle(string? token, out double degrees)
-    {
-        degrees = 0;
-        if (string.IsNullOrEmpty(token))
-            return false;
-        if (token.Equals("none", StringComparison.OrdinalIgnoreCase))
-            return true;
-
-        var (suffix, perTurn) = token.EndsWith("deg", StringComparison.OrdinalIgnoreCase) ? ("deg", 360.0)
-            : token.EndsWith("grad", StringComparison.OrdinalIgnoreCase) ? ("grad", 400.0)
-            : token.EndsWith("rad", StringComparison.OrdinalIgnoreCase) ? ("rad", 2 * Math.PI)
-            : token.EndsWith("turn", StringComparison.OrdinalIgnoreCase) ? ("turn", 1.0)
-            : (string.Empty, 360.0);
-
-        var number = suffix.Length == 0 ? token : token[..^suffix.Length];
-        if (!double.TryParse(number, NumberStyles.Float, CultureInfo.InvariantCulture, out var raw))
-            return false;
-
-        degrees = raw / perTurn * 360.0;
-        return true;
-    }
-
-    /// <summary>Alpha as 0–1, accepting both the number and percentage spellings; a missing tail is
-    /// fully opaque.</summary>
-    private static bool TryAlpha(string? token, out double alpha)
-    {
-        alpha = 1;
-        if (token is null)
-            return true;
-        if (!TryComponent(token, percentReference: 1.0, out alpha))
-            return false;
-        alpha = Clamp(alpha, 0, 1);
-        return true;
-    }
-
-    // ---------------------------------------------------------------- functions
-
-    private static bool TryParseHwb(string body, out (double R, double G, double B, double A) rgba)
-    {
-        rgba = default;
-        if (!TrySplitComponents(body, out var parts, out var alphaToken) || parts.Count != 3)
-            return false;
-        if (!TryAngle(parts[0], out var hue) ||
-            !TryComponent(parts[1], 100, out var whiteness) ||
-            !TryComponent(parts[2], 100, out var blackness) ||
-            !TryAlpha(alphaToken, out var alpha))
-        {
-            return false;
-        }
-
-        whiteness /= 100.0;
-        blackness /= 100.0;
-
-        // CSS Color 4 §7: whiteness and blackness that together reach or exceed 1 name a grey, and
-        // the hue drops out entirely.
-        if (whiteness + blackness >= 1)
-        {
-            var grey = whiteness / (whiteness + blackness) * 255.0;
-            rgba = (grey, grey, grey, alpha);
-            return true;
-        }
-
-        var (r, g, b) = HslToRgb(hue, 1, 0.5);
-        var scale = 1 - whiteness - blackness;
-        rgba = (
-            (r * scale + whiteness) * 255.0,
-            (g * scale + whiteness) * 255.0,
-            (b * scale + whiteness) * 255.0,
-            alpha);
-        return true;
-    }
-
-    /// <summary>
-    /// The four CIE/OKLab functions, which differ only in their component scales and in whether the
-    /// chroma/hue pair has to be unwound into rectangular a/b first.
-    /// </summary>
-    private static bool TryParseLabLike(
-        string body, bool isOk, bool polar, out (double R, double G, double B, double A) rgba)
-    {
-        rgba = default;
-        if (!TrySplitComponents(body, out var parts, out var alphaToken) || parts.Count != 3)
-            return false;
-
-        // Percentage references, CSS Color 4 §8–9: lightness spans the full range; a/b are ±125 for
-        // lab and ±0.4 for oklab; chroma is 150 and 0.4 respectively.
-        var lightnessReference = isOk ? 1.0 : 100.0;
-        var axisReference = isOk ? 0.4 : 125.0;
-        var chromaReference = isOk ? 0.4 : 150.0;
-
-        if (!TryComponent(parts[0], lightnessReference, out var lightness) ||
-            !TryAlpha(alphaToken, out var alpha))
-        {
-            return false;
-        }
-
-        // CSS Color 4 §8.2/§9.2 clamp lightness to the reference range, and the tests say so
-        // directly: oklab-l-over-1-1 asserts `oklab(1.5 0.5 0.2)` renders as `oklab(1 0.5 0.2)`.
-        // Without the clamp an over-1 lightness reached the gamut mapper's "L >= 1 is white"
-        // short-circuit while the in-range twin did not, and the two painted different colours.
-        lightness = Clamp(lightness, 0, lightnessReference);
-
-        double a, b;
-        if (polar)
-        {
-            if (!TryComponent(parts[1], chromaReference, out var chroma) ||
-                !TryAngle(parts[2], out var hue))
-            {
-                return false;
-            }
-
-            // A negative chroma is clamped rather than reflected through the hue (§9.3).
-            chroma = Math.Max(chroma, 0);
-            var radians = hue * Math.PI / 180.0;
-            a = chroma * Math.Cos(radians);
-            b = chroma * Math.Sin(radians);
-        }
-        else
-        {
-            if (!TryComponent(parts[1], axisReference, out a) ||
-                !TryComponent(parts[2], axisReference, out b))
-            {
-                return false;
-            }
-        }
-
-        var linear = isOk
-            ? OkLabToLinearSrgb(lightness, a, b)
-            : XyzD65ToLinearSrgb(XyzD50ToD65(LabToXyzD50(lightness, a, b)));
-
-        rgba = ToSrgbBytes(linear, alpha);
-        return true;
-    }
-
-    private static bool TryParseColorFunction(string body, out (double R, double G, double B, double A) rgba)
-    {
-        rgba = default;
-        if (!TrySplitComponents(body, out var parts, out var alphaToken) || parts.Count != 4)
-            return false;
-        if (!TryAlpha(alphaToken, out var alpha))
-            return false;
-
-        var space = parts[0].ToLowerInvariant();
-        if (!TryComponent(parts[1], 1, out var c1) ||
-            !TryComponent(parts[2], 1, out var c2) ||
-            !TryComponent(parts[3], 1, out var c3))
-        {
-            return false;
-        }
-
-        // The predefined spaces of CSS Color 4 §10, each reduced to linear sRGB: decode the space's
-        // own transfer function, rotate its primaries into XYZ, and rotate XYZ into sRGB's.
-        (double R, double G, double B) linear;
-        switch (space)
-        {
-            case "srgb":
-                linear = (SrgbToLinear(c1), SrgbToLinear(c2), SrgbToLinear(c3));
-                break;
-            case "srgb-linear":
-                linear = (c1, c2, c3);
-                break;
-            case "display-p3":
-                linear = XyzD65ToLinearSrgb(
-                    Transform(DisplayP3ToXyzD65, (SrgbToLinear(c1), SrgbToLinear(c2), SrgbToLinear(c3))));
-                break;
-            // Same primaries as display-p3 with the transfer function already undone, so the
-            // components go straight into the primary rotation.
-            case "display-p3-linear":
-                linear = XyzD65ToLinearSrgb(Transform(DisplayP3ToXyzD65, (c1, c2, c3)));
-                break;
-            case "a98-rgb":
-                linear = XyzD65ToLinearSrgb(
-                    Transform(A98ToXyzD65, (A98ToLinear(c1), A98ToLinear(c2), A98ToLinear(c3))));
-                break;
-            case "prophoto-rgb":
-                linear = XyzD65ToLinearSrgb(XyzD50ToD65(
-                    Transform(ProPhotoToXyzD50,
-                        (ProPhotoToLinear(c1), ProPhotoToLinear(c2), ProPhotoToLinear(c3)))));
-                break;
-            case "rec2020":
-                linear = XyzD65ToLinearSrgb(
-                    Transform(Rec2020ToXyzD65,
-                        (Rec2020ToLinear(c1), Rec2020ToLinear(c2), Rec2020ToLinear(c3))));
-                break;
-            case "xyz":
-            case "xyz-d65":
-                linear = XyzD65ToLinearSrgb((c1, c2, c3));
-                break;
-            case "xyz-d50":
-                linear = XyzD65ToLinearSrgb(XyzD50ToD65((c1, c2, c3)));
-                break;
-            default:
-                return false;
-        }
-
-        rgba = ToSrgbBytes(linear, alpha);
-        return true;
-    }
+    // ---------------------------------------------------------------- color-mix()
 
     /// <summary>
     /// <c>color-mix(in &lt;space&gt;[ &lt;hue-method&gt; hue], c1 [p1], c2 [p2])</c>, CSS Color 5 §3.
@@ -976,11 +602,16 @@ public static class CssColor4
     /// hue circle to travel; <c>shorter</c> is the default and the other three are supported because
     /// picking the wrong arc is a visible error, not a rounding one.
     /// </remarks>
-    private static bool TryParseColorMix(string body, out (double R, double G, double B, double A) rgba)
+    private static bool TryParseColorMix(
+        string body, out Rgba rgba, [NotNullWhen(true)] out CssColorSpace? space)
     {
         rgba = default;
+        space = null;
 
+        // A mix that names no space is one in oklab.
         var arguments = SplitTopLevel(body, ',');
+        if (arguments.Count == 2)
+            arguments.Insert(0, "in oklab");
         if (arguments.Count != 3)
             return false;
 
@@ -988,7 +619,10 @@ public static class CssColor4
         if (head.Length < 2 || !head[0].Equals("in", StringComparison.OrdinalIgnoreCase))
             return false;
 
-        var space = head[1].ToLowerInvariant();
+        space = SpaceToMixIn(head[1].ToLowerInvariant());
+        if (space is null)
+            return false;
+
         var hueMethod = "shorter";
         if (head.Length >= 4 && head[3].Equals("hue", StringComparison.OrdinalIgnoreCase))
             hueMethod = head[2].ToLowerInvariant();
@@ -1031,17 +665,14 @@ public static class CssColor4
         p1 /= total;
         p2 /= total;
 
-        if (!TryMixInSpace(space, hueMethod, first, second, p1, p2, out var mixed))
-            return false;
-
-        rgba = (mixed.R, mixed.G, mixed.B, Clamp(mixed.A * alphaScale, 0, 1));
+        rgba = MixInSpace(space, hueMethod, first, second, p1, p2);
+        rgba.A = Clamp(rgba.A * alphaScale, 0, 1);
         return true;
     }
 
     /// <summary>A colour to mix, with its share of the mix if it states one.</summary>
     /// <param name="Written">The colour as it is written, which may spell out a hue (<see cref="HueOf"/>).</param>
-    private readonly record struct MixOperand(
-        (double R, double G, double B, double A) Color, string Written, double? Percent);
+    private readonly record struct MixOperand(Rgba Color, string Written, double? Percent);
 
     /// <summary>One <c>&lt;color&gt; &amp;&amp; &lt;percentage&gt;?</c> operand of a
     /// <c>color-mix()</c>, in either order.</summary>
@@ -1078,7 +709,7 @@ public static class CssColor4
     /// Any absolute colour, whether this class converts it or the base parser already did: a
     /// <c>color-mix()</c> operand is much more often <c>red</c> or <c>#0f0</c> than an OKLCH.
     /// </summary>
-    private static bool TryResolveAnyColor(string token, out (double R, double G, double B, double A) color)
+    private static bool TryResolveAnyColor(string token, out Rgba color)
     {
         // CSS Color 5 §3: `currentcolor` is an ordinary operand of a mix, and the commonest one
         // after a literal. It resolves against the element, which only the caller knows.
@@ -1093,7 +724,7 @@ public static class CssColor4
             token = _currentColor;
         }
 
-        if (TryParse(token, out color))
+        if (TryRead(token, out color, out _))
             return true;
 
         if (CssValueParser.TryParseColor(token, out var parsed))
@@ -1106,14 +737,18 @@ public static class CssColor4
         return false;
     }
 
-    private static bool TryMixInSpace(
-        string space, string hueMethod,
-        MixOperand first, MixOperand second,
-        double p1, double p2,
-        out (double R, double G, double B, double A) mixed)
+    /// <summary>The space that a <c>color-mix()</c> knows by that name, in lower case, or null.</summary>
+    private static CssColorSpace? SpaceToMixIn(string name) => name switch
     {
-        mixed = default;
+        // On the scale of rgb(), where half of 72 and 255 is 163.5, and not a trifle less, which would be rounded down.
+        "srgb" => CssColorSpace.OfFunction("rgb"),
+        "rgb" or "rgba" or "hsla" => null,
+        _ => CssColorSpace.OfName(name) ?? CssColorSpace.OfFunction(name),
+    };
 
+    private static Rgba MixInSpace(
+        CssColorSpace space, string hueMethod, MixOperand first, MixOperand second, double p1, double p2)
+    {
         // CSS Color 4 §12.3: a colour counts for its alpha as well as its percentage, so that mixing in
         // `transparent` fades the other colour and does not blacken it. Channels are premultiplied by
         // their alpha, mixed, and divided by the alpha of the result, which comes to these weights. If
@@ -1122,65 +757,39 @@ public static class CssColor4
         var w1 = alpha > 0 ? first.Color.A * p1 / alpha : 0;
         var w2 = alpha > 0 ? second.Color.A * p2 / alpha : 0;
 
-        switch (space)
+        var a = space.FromRgb(first.Color.R, first.Color.G, first.Color.B);
+        var b = space.FromRgb(second.Color.R, second.Color.G, second.Color.B);
+        var components = new double[3];
+        for (var index = 0; index < 3; index++)
+            components[index] = (a[index] * w1) + (b[index] * w2);
+
+        if (space.HueIndex >= 0)
         {
-            case "srgb":
-            case "srgb-linear":
-            case "xyz":
-            case "xyz-d65":
-            case "xyz-d50":
-            case "lab":
-            case "lch":
-            case "oklab":
-            case "oklch":
-            case "hsl":
-            case "hwb":
-            {
-                var a = ToMixSpace(space, first.Color);
-                var b = ToMixSpace(space, second.Color);
-                var components = new double[3];
-                for (var index = 0; index < 3; index++)
-                    components[index] = (a[index] * w1) + (b[index] * w2);
-
-                if (space is "lch" or "oklch" or "hsl" or "hwb")
-                {
-                    // A hue is an angle and not an amount, so it goes by the percentages alone. A colour
-                    // without one takes the other's (§12.2), and only then is the arc between them chosen:
-                    // the longer one from a hue to itself is the whole circle. If neither has a hue, nor
-                    // does the mix, and a missing component is 0.
-                    var hueA = HueOf(space, first.Written, a);
-                    var hueB = HueOf(space, second.Written, b);
-                    var hue = (hueA ?? hueB) is { } from && (hueB ?? hueA) is { } to
-                        ? InterpolateHue(from, to, p2, hueMethod)
-                        : 0;
-
-                    // In hsl/hwb the hue is the first component; in lch/oklch it is the third.
-                    components[space is "hsl" or "hwb" ? 0 : 2] = hue;
-                }
-
-                var rgb = FromMixSpace(space, components);
-                mixed = (rgb.R, rgb.G, rgb.B, alpha);
-                return true;
-            }
-
-            default:
-                return false;
+            // A hue is an angle and not an amount, so it goes by the percentages alone. A colour
+            // without one takes the other's (§12.2), and only then is the arc between them chosen:
+            // the longer one from a hue to itself is the whole circle. If neither has a hue, nor
+            // does the mix, and a missing component is 0.
+            var hueA = HueOf(space, first.Written, a);
+            var hueB = HueOf(space, second.Written, b);
+            components[space.HueIndex] = (hueA ?? hueB) is { } from && (hueB ?? hueA) is { } to
+                ? InterpolateHue(from, to, p2, hueMethod)
+                : 0;
         }
+
+        var (red, green, blue) = space.ToRgb(components);
+        return (red, green, blue, alpha);
     }
 
     /// <summary>The least chroma that has a hue, in <c>lch()</c> and <c>oklch()</c> alike. Chromium draws
     /// the line here, so that <c>#6c757d</c> is a grey to the second and slightly blue to the first.</summary>
     private const double LeastChromaWithHue = 0.02;
 
-    /// <summary>How far apart the channels of a grey may be, on a scale of 1, from rounding alone.</summary>
-    private const double GreyTolerance = 1e-6;
-
     /// <summary>
     /// The hue that a colour brings to the polar <paramref name="space"/>, or null when it has none, as
     /// white, black and the greys do not.
     /// </summary>
     /// <param name="written">The colour as it is written, which may spell the hue out.</param>
-    /// <param name="converted">Its components in <paramref name="space"/>, from <see cref="ToMixSpace"/>.</param>
+    /// <param name="converted">Its components in <paramref name="space"/>, from <see cref="CssColorSpace.FromRgb"/>.</param>
     /// <remarks>
     /// <para>
     /// CSS Color 4 §4.4 makes the hue of a colour without chroma powerless, and missing once it is
@@ -1194,36 +803,34 @@ public static class CssColor4
     /// towards pink, as it does in a browser. <c>none</c> is no hue in any space, whatever the chroma.
     /// </para>
     /// <para>
-    /// Any other colour has the hue it converts to, even if it is written with one. The two differ only
-    /// outside sRGB, where the conversion starts from the colour it was mapped to, and the written hue
-    /// would not go with that colour's lightness and chroma.
+    /// Any other colour has the hue it converts to, which is the one it is written with, if it is in the same space.
     /// </para>
     /// </remarks>
-    private static double? HueOf(string space, string written, double[] converted)
+    private static double? HueOf(CssColorSpace space, string written, double[] converted)
     {
         var isWritten = TryReadWrittenHue(written, out var writtenSpace, out var token);
         if (isWritten && token.Equals("none", StringComparison.OrdinalIgnoreCase))
             return null;
 
-        var (hasHue, hue) = space switch
+        var hasHue = space.Channels switch
         {
-            "hsl" => (converted[1] > 0, converted[0]),
-            "hwb" => (converted[1] + converted[2] < 1 - GreyTolerance, converted[0]),
-            _ => (converted[1] >= LeastChromaWithHue, converted[2]),
+            "hsl" => converted[1] > 0,
+            "hwb" => converted[1] + converted[2] < 100 * (1 - CssColorSpace.GreyTolerance),
+            _ => converted[1] >= LeastChromaWithHue,
         };
         if (hasHue)
-            return hue;
+            return converted[space.HueIndex];
 
         return isWritten && writtenSpace == space && TryAngle(token, out var spelledOut)
-            ? NormalizeDegrees(spelledOut)
+            ? CssColorSpace.NormalizeDegrees(spelledOut)
             : null;
     }
 
     /// <summary>The hue in a colour as it is written, and the polar space it is written in: <c>120</c>
     /// and <c>oklch</c> for <c>oklch(0.5 0 120)</c>.</summary>
-    private static bool TryReadWrittenHue(string written, out string space, out string hue)
+    private static bool TryReadWrittenHue(string written, [NotNullWhen(true)] out CssColorSpace? space, out string hue)
     {
-        space = hue = string.Empty;
+        (space, hue) = (null, string.Empty);
         if (written.Equals("currentcolor", StringComparison.OrdinalIgnoreCase))
             written = _currentColor?.Trim() ?? string.Empty;
 
@@ -1235,95 +842,19 @@ public static class CssColor4
             return false;
         }
 
-        space = name == "hsla" ? "hsl" : name;
-        hue = space switch
-        {
-            "hsl" or "hwb" => parts[0],
-            "lch" or "oklch" => parts[2],
-            _ => string.Empty,
-        };
-        return hue.Length > 0;
-    }
+        space = CssColorSpace.OfFunction(name);
+        if (space is not { HueIndex: >= 0 and var index })
+            return false;
 
-    private static double[] ToMixSpace(string space, (double R, double G, double B, double A) color)
-    {
-        var linear = (SrgbToLinear(color.R / 255.0), SrgbToLinear(color.G / 255.0), SrgbToLinear(color.B / 255.0));
-        switch (space)
-        {
-            case "srgb-linear":
-                return new[] { linear.Item1, linear.Item2, linear.Item3 };
-            case "xyz":
-            case "xyz-d65":
-                return AsArray(LinearSrgbToXyzD65(linear));
-            case "xyz-d50":
-                return AsArray(XyzD65ToD50(LinearSrgbToXyzD65(linear)));
-            case "lab":
-                return AsArray(XyzD50ToLab(XyzD65ToD50(LinearSrgbToXyzD65(linear))));
-            case "lch":
-                return AsArray(ToPolar(XyzD50ToLab(XyzD65ToD50(LinearSrgbToXyzD65(linear)))));
-            case "oklab":
-                return AsArray(LinearSrgbToOkLab(linear));
-            case "oklch":
-                return AsArray(ToPolar(LinearSrgbToOkLab(linear)));
-            case "hsl":
-                return AsArray(RgbToHsl(color.R / 255.0, color.G / 255.0, color.B / 255.0));
-            case "hwb":
-                return AsArray(RgbToHwb(color.R / 255.0, color.G / 255.0, color.B / 255.0));
-            default:
-                return new[] { color.R, color.G, color.B };
-        }
-    }
-
-    private static (double R, double G, double B) FromMixSpace(string space, double[] components)
-    {
-        var (c1, c2, c3) = (components[0], components[1], components[2]);
-        switch (space)
-        {
-            case "srgb-linear":
-                return ToSrgb((c1, c2, c3));
-            case "xyz":
-            case "xyz-d65":
-                return ToSrgb(XyzD65ToLinearSrgb((c1, c2, c3)));
-            case "xyz-d50":
-                return ToSrgb(XyzD65ToLinearSrgb(XyzD50ToD65((c1, c2, c3))));
-            case "lab":
-                return ToSrgb(XyzD65ToLinearSrgb(XyzD50ToD65(LabToXyzD50(c1, c2, c3))));
-            case "lch":
-            {
-                var (l, a, b) = FromPolar(c1, c2, c3);
-                return ToSrgb(XyzD65ToLinearSrgb(XyzD50ToD65(LabToXyzD50(l, a, b))));
-            }
-
-            case "oklab":
-                return ToSrgb(OkLabToLinearSrgb(c1, c2, c3));
-            case "oklch":
-            {
-                var (l, a, b) = FromPolar(c1, c2, c3);
-                return ToSrgb(OkLabToLinearSrgb(l, a, b));
-            }
-
-            case "hsl":
-            {
-                var (r, g, b) = HslToRgb(c1, c2, c3);
-                return (r * 255.0, g * 255.0, b * 255.0);
-            }
-
-            case "hwb":
-            {
-                var (r, g, b) = HwbToRgb(c1, c2, c3);
-                return (r * 255.0, g * 255.0, b * 255.0);
-            }
-
-            default:
-                return (c1, c2, c3);
-        }
+        hue = parts[index];
+        return true;
     }
 
     /// <summary>CSS Color 4 §12.4's four hue-interpolation arcs.</summary>
     private static double InterpolateHue(double from, double to, double progress, string method)
     {
-        from = NormalizeDegrees(from);
-        to = NormalizeDegrees(to);
+        from = CssColorSpace.NormalizeDegrees(from);
+        to = CssColorSpace.NormalizeDegrees(to);
         var delta = to - from;
 
         switch (method)
@@ -1349,12 +880,6 @@ public static class CssColor4
         }
 
         return from + (delta * progress);
-    }
-
-    private static double NormalizeDegrees(double degrees)
-    {
-        degrees %= 360;
-        return degrees < 0 ? degrees + 360 : degrees;
     }
 
     private static List<string> SplitTopLevel(string value, char separator)
@@ -1389,423 +914,6 @@ public static class CssColor4
         return parts;
     }
 
-    // ---------------------------------------------------------------- rgb / hsl slash-alpha
-
-    /// <summary>
-    /// <c>rgb(R G B / A)</c>. The base parser rewrites the slash to a comma and then splits on
-    /// commas, which turns the three space-separated channels into a single token and fails the
-    /// arity check — so <c>rgb(0 128 128 / 50%)</c> parsed as nothing and painted black. Declines
-    /// the comma-separated spelling, which that parser handles correctly.
-    /// </summary>
-    private static bool TryParseModernRgb(string body, out (double R, double G, double B, double A) rgba)
-    {
-        rgba = default;
-        if (body.IndexOf('/') < 0 || body.IndexOf(',') >= 0)
-            return false;
-        if (!TrySplitComponents(body, out var parts, out var alphaToken) || parts.Count != 3)
-            return false;
-
-        // A percentage channel is relative to 255; a bare number already is a channel.
-        if (!TryComponent(parts[0], 255, out var r) ||
-            !TryComponent(parts[1], 255, out var g) ||
-            !TryComponent(parts[2], 255, out var b) ||
-            !TryAlpha(alphaToken, out var alpha))
-        {
-            return false;
-        }
-
-        rgba = (r, g, b, alpha);
-        return true;
-    }
-
-    /// <summary><c>hsl(H S% L% / A)</c>, the same slash-alpha gap as <see cref="TryParseModernRgb"/>.</summary>
-    private static bool TryParseModernHsl(string body, out (double R, double G, double B, double A) rgba)
-    {
-        rgba = default;
-        if (body.IndexOf('/') < 0 || body.IndexOf(',') >= 0)
-            return false;
-        if (!TrySplitComponents(body, out var parts, out var alphaToken) || parts.Count != 3)
-            return false;
-
-        if (!TryAngle(parts[0], out var hue) ||
-            !TryComponent(parts[1], 100, out var saturation) ||
-            !TryComponent(parts[2], 100, out var lightness) ||
-            !TryAlpha(alphaToken, out var alpha))
-        {
-            return false;
-        }
-
-        var (r, g, b) = HslToRgb(hue, Clamp(saturation / 100.0, 0, 1), Clamp(lightness / 100.0, 0, 1));
-        rgba = (r * 255.0, g * 255.0, b * 255.0, alpha);
-        return true;
-    }
-
-    // ---------------------------------------------------------------- colour space maths
-
-    private static (double R, double G, double B, double A) ToSrgbBytes(
-        (double R, double G, double B) linear, double alpha)
-    {
-        var (r, g, b) = ToSrgb(linear);
-        return (r, g, b, alpha);
-    }
-
-    /// <summary>Gamma-encodes linear sRGB and scales to 0–255, gamut-mapping anything sRGB cannot
-    /// show.</summary>
-    private static (double R, double G, double B) ToSrgb((double R, double G, double B) linear)
-    {
-        if (!IsOutsideSrgb(linear))
-            return (LinearToSrgb(linear.R) * 255.0, LinearToSrgb(linear.G) * 255.0, LinearToSrgb(linear.B) * 255.0);
-
-        return GamutMapToSrgb(linear);
-    }
-
-    private static bool IsOutsideSrgb((double R, double G, double B) linear)
-    {
-        const double Tolerance = 1e-6;
-        return linear.R < -Tolerance || linear.R > 1 + Tolerance ||
-            linear.G < -Tolerance || linear.G > 1 + Tolerance ||
-            linear.B < -Tolerance || linear.B > 1 + Tolerance;
-    }
-
-    /// <summary>
-    /// CSS Color 4 §13.2's gamut mapping: reduce OKLCH chroma, binary-searching for the least
-    /// reduction whose naive clip is within one just-noticeable difference of the colour asked for.
-    /// </summary>
-    /// <remarks>
-    /// The alternative — clipping each channel independently, which is what the naive conversion
-    /// does — shifts hue as well as saturation, and does it most on exactly the colours authors
-    /// reach for a wide-gamut notation to express. <c>oklch(0.8 0.4 0)</c> clips to a flat
-    /// <c>rgb(255, 0, 179)</c>; mapped, it keeps its hue and lands where a browser puts it. Only
-    /// out-of-gamut colours take this path, so nothing sRGB can already show moves.
-    /// </remarks>
-    private static (double R, double G, double B) GamutMapToSrgb((double R, double G, double B) linear)
-    {
-        const double JustNoticeableDifference = 0.02;
-        const double Epsilon = 0.0001;
-
-        var (lightness, a, b) = LinearSrgbToOkLab(linear);
-        if (lightness >= 1.0)
-            return (255, 255, 255);
-        if (lightness <= 0.0)
-            return (0, 0, 0);
-
-        var (_, chroma, hue) = ToPolar((lightness, a, b));
-
-        static (double R, double G, double B) Clip((double R, double G, double B) value) => (
-            Clamp(LinearToSrgb(value.R) * 255.0, 0, 255),
-            Clamp(LinearToSrgb(value.G) * 255.0, 0, 255),
-            Clamp(LinearToSrgb(value.B) * 255.0, 0, 255));
-
-        // The distance the search minimises is measured in OKLab, where a Euclidean step is
-        // perceptually even — that is the whole reason the algorithm works in this space.
-        static double DeltaEOk((double L, double A, double B) x, (double L, double A, double B) y)
-        {
-            var dl = x.L - y.L;
-            var da = x.A - y.A;
-            var db = x.B - y.B;
-            return Math.Sqrt((dl * dl) + (da * da) + (db * db));
-        }
-
-        (double R, double G, double B) LinearFor(double c)
-        {
-            var (l, aa, bb) = FromPolar(lightness, c, hue);
-            return OkLabToLinearSrgb(l, aa, bb);
-        }
-
-        static (double L, double A, double B) OkLabOfSrgbBytes((double R, double G, double B) srgb) =>
-            LinearSrgbToOkLab((
-                SrgbToLinear(srgb.R / 255.0), SrgbToLinear(srgb.G / 255.0), SrgbToLinear(srgb.B / 255.0)));
-
-        var clipped = Clip(linear);
-        if (DeltaEOk(OkLabOfSrgbBytes(clipped), (lightness, a, b)) < JustNoticeableDifference)
-            return clipped;
-
-        double min = 0, max = chroma;
-        var minInGamut = true;
-        while (max - min > Epsilon)
-        {
-            var candidateChroma = (min + max) / 2;
-            var candidateLinear = LinearFor(candidateChroma);
-            var (candidateL, candidateA, candidateB) = FromPolar(lightness, candidateChroma, hue);
-
-            if (minInGamut && !IsOutsideSrgb(candidateLinear))
-            {
-                min = candidateChroma;
-                continue;
-            }
-
-            clipped = Clip(candidateLinear);
-            var difference = DeltaEOk(OkLabOfSrgbBytes(clipped), (candidateL, candidateA, candidateB));
-            if (difference < JustNoticeableDifference)
-            {
-                if (JustNoticeableDifference - difference < Epsilon)
-                    return clipped;
-
-                minInGamut = false;
-                min = candidateChroma;
-            }
-            else
-            {
-                max = candidateChroma;
-            }
-        }
-
-        return clipped;
-    }
-
-    private static double SrgbToLinear(double channel)
-    {
-        var magnitude = Math.Abs(channel);
-        var sign = channel < 0 ? -1.0 : 1.0;
-        return magnitude <= 0.04045
-            ? channel / 12.92
-            : sign * Math.Pow((magnitude + 0.055) / 1.055, 2.4);
-    }
-
-    private static double LinearToSrgb(double channel)
-    {
-        var magnitude = Math.Abs(channel);
-        var sign = channel < 0 ? -1.0 : 1.0;
-        return magnitude <= 0.0031308
-            ? channel * 12.92
-            : sign * ((1.055 * Math.Pow(magnitude, 1 / 2.4)) - 0.055);
-    }
-
-    private static double A98ToLinear(double channel)
-    {
-        var sign = channel < 0 ? -1.0 : 1.0;
-        return sign * Math.Pow(Math.Abs(channel), 563.0 / 256.0);
-    }
-
-    private static double ProPhotoToLinear(double channel)
-    {
-        var magnitude = Math.Abs(channel);
-        var sign = channel < 0 ? -1.0 : 1.0;
-        return magnitude <= 16.0 / 512.0 ? channel / 16.0 : sign * Math.Pow(magnitude, 1.8);
-    }
-
-    private static double Rec2020ToLinear(double channel)
-    {
-        const double Alpha = 1.09929682680944;
-        const double Beta = 0.018053968510807;
-        var magnitude = Math.Abs(channel);
-        var sign = channel < 0 ? -1.0 : 1.0;
-        return magnitude < Beta * 4.5
-            ? channel / 4.5
-            : sign * Math.Pow((magnitude + Alpha - 1) / Alpha, 1 / 0.45);
-    }
-
-    private static (double X, double Y, double Z) LabToXyzD50(double lightness, double a, double b)
-    {
-        const double Kappa = 24389.0 / 27.0;
-        const double Epsilon = 216.0 / 24389.0;
-
-        var fy = (lightness + 16.0) / 116.0;
-        var fx = fy + (a / 500.0);
-        var fz = fy - (b / 200.0);
-
-        var x = Math.Pow(fx, 3) > Epsilon ? Math.Pow(fx, 3) : ((116.0 * fx) - 16.0) / Kappa;
-        var y = lightness > Kappa * Epsilon ? Math.Pow((lightness + 16.0) / 116.0, 3) : lightness / Kappa;
-        var z = Math.Pow(fz, 3) > Epsilon ? Math.Pow(fz, 3) : ((116.0 * fz) - 16.0) / Kappa;
-
-        return (x * D50White.X, y * D50White.Y, z * D50White.Z);
-    }
-
-    private static (double L, double A, double B) XyzD50ToLab((double X, double Y, double Z) xyz)
-    {
-        const double Kappa = 24389.0 / 27.0;
-        const double Epsilon = 216.0 / 24389.0;
-
-        static double F(double t, double epsilon, double kappa) =>
-            t > epsilon ? Math.Cbrt(t) : ((kappa * t) + 16.0) / 116.0;
-
-        var fx = F(xyz.X / D50White.X, Epsilon, Kappa);
-        var fy = F(xyz.Y / D50White.Y, Epsilon, Kappa);
-        var fz = F(xyz.Z / D50White.Z, Epsilon, Kappa);
-
-        return ((116.0 * fy) - 16.0, 500.0 * (fx - fy), 200.0 * (fy - fz));
-    }
-
-    private static (double L, double A, double B) LinearSrgbToOkLab((double R, double G, double B) linear)
-    {
-        var l = (0.4122214708 * linear.R) + (0.5363325363 * linear.G) + (0.0514459929 * linear.B);
-        var m = (0.2119034982 * linear.R) + (0.6806995451 * linear.G) + (0.1073969566 * linear.B);
-        var s = (0.0883024619 * linear.R) + (0.2817188376 * linear.G) + (0.6299787005 * linear.B);
-
-        var l_ = Math.Cbrt(l);
-        var m_ = Math.Cbrt(m);
-        var s_ = Math.Cbrt(s);
-
-        return (
-            (0.2104542553 * l_) + (0.7936177850 * m_) - (0.0040720468 * s_),
-            (1.9779984951 * l_) - (2.4285922050 * m_) + (0.4505937099 * s_),
-            (0.0259040371 * l_) + (0.7827717662 * m_) - (0.8086757660 * s_));
-    }
-
-    private static (double R, double G, double B) OkLabToLinearSrgb(double lightness, double a, double b)
-    {
-        var l_ = lightness + (0.3963377774 * a) + (0.2158037573 * b);
-        var m_ = lightness - (0.1055613458 * a) - (0.0638541728 * b);
-        var s_ = lightness - (0.0894841775 * a) - (1.2914855480 * b);
-
-        var l = l_ * l_ * l_;
-        var m = m_ * m_ * m_;
-        var s = s_ * s_ * s_;
-
-        return (
-            (4.0767416621 * l) - (3.3077115913 * m) + (0.2309699292 * s),
-            (-1.2684380046 * l) + (2.6097574011 * m) - (0.3413193965 * s),
-            (-0.0041960863 * l) - (0.7034186147 * m) + (1.7076147010 * s));
-    }
-
-    /// <summary>Rectangular a/b to polar chroma/hue, keeping the lightness in place — the shared
-    /// tail of Lab→LCH and OKLab→OKLCH.</summary>
-    private static (double L, double C, double H) ToPolar((double L, double A, double B) lab)
-    {
-        var chroma = Math.Sqrt((lab.A * lab.A) + (lab.B * lab.B));
-        var hue = NormalizeDegrees(Math.Atan2(lab.B, lab.A) * 180.0 / Math.PI);
-        return (lab.L, chroma, hue);
-    }
-
-    private static (double L, double A, double B) FromPolar(double lightness, double chroma, double hue)
-    {
-        var radians = hue * Math.PI / 180.0;
-        return (lightness, chroma * Math.Cos(radians), chroma * Math.Sin(radians));
-    }
-
-    private static (double R, double G, double B) HslToRgb(double hue, double saturation, double lightness)
-    {
-        hue = NormalizeDegrees(hue) / 30.0;
-        var a = saturation * Math.Min(lightness, 1 - lightness);
-
-        double Channel(double n)
-        {
-            var k = (n + hue) % 12;
-            return lightness - (a * Math.Max(-1, Math.Min(Math.Min(k - 3, 9 - k), 1)));
-        }
-
-        return (Channel(0), Channel(8), Channel(4));
-    }
-
-    private static (double H, double S, double L) RgbToHsl(double r, double g, double b)
-    {
-        var max = Math.Max(r, Math.Max(g, b));
-        var min = Math.Min(r, Math.Min(g, b));
-        var lightness = (max + min) / 2.0;
-        var delta = max - min;
-
-        if (delta < GreyTolerance)
-            return (0, 0, lightness);
-
-        var saturation = delta / (1 - Math.Abs((2 * lightness) - 1));
-        double hue;
-        if (max == r)
-            hue = ((g - b) / delta % 6) * 60;
-        else if (max == g)
-            hue = (((b - r) / delta) + 2) * 60;
-        else
-            hue = (((r - g) / delta) + 4) * 60;
-
-        return (NormalizeDegrees(hue), saturation, lightness);
-    }
-
-    private static (double R, double G, double B) HwbToRgb(double hue, double whiteness, double blackness)
-    {
-        if (whiteness + blackness >= 1)
-        {
-            var grey = whiteness / (whiteness + blackness);
-            return (grey, grey, grey);
-        }
-
-        var (r, g, b) = HslToRgb(hue, 1, 0.5);
-        var scale = 1 - whiteness - blackness;
-        return ((r * scale) + whiteness, (g * scale) + whiteness, (b * scale) + whiteness);
-    }
-
-    private static (double H, double W, double B) RgbToHwb(double r, double g, double b)
-    {
-        var (hue, _, _) = RgbToHsl(r, g, b);
-        return (hue, Math.Min(r, Math.Min(g, b)), 1 - Math.Max(r, Math.Max(g, b)));
-    }
-
-    private static (double X, double Y, double Z) LinearSrgbToXyzD65((double R, double G, double B) linear)
-        => Transform(SrgbToXyzD65, linear);
-
-    private static (double R, double G, double B) XyzD65ToLinearSrgb((double X, double Y, double Z) xyz)
-        => Transform(XyzD65ToSrgb, xyz);
-
-    private static (double X, double Y, double Z) XyzD50ToD65((double X, double Y, double Z) xyz)
-        => Transform(BradfordD50ToD65, xyz);
-
-    private static (double X, double Y, double Z) XyzD65ToD50((double X, double Y, double Z) xyz)
-        => Transform(BradfordD65ToD50, xyz);
-
-    private static (double, double, double) Transform(double[,] matrix, (double A, double B, double C) v) => (
-        (matrix[0, 0] * v.A) + (matrix[0, 1] * v.B) + (matrix[0, 2] * v.C),
-        (matrix[1, 0] * v.A) + (matrix[1, 1] * v.B) + (matrix[1, 2] * v.C),
-        (matrix[2, 0] * v.A) + (matrix[2, 1] * v.B) + (matrix[2, 2] * v.C));
-
-    private static double[] AsArray((double A, double B, double C) v) => new[] { v.A, v.B, v.C };
-
     private static double Clamp(double value, double min, double max) =>
         double.IsNaN(value) ? min : Math.Min(Math.Max(value, min), max);
-
-    private static readonly (double X, double Y, double Z) D50White =
-        (0.3457 / 0.3585, 1.0, (1.0 - 0.3457 - 0.3585) / 0.3585);
-
-    private static readonly double[,] SrgbToXyzD65 =
-    {
-        { 0.41239079926595934, 0.357584339383878, 0.1804807884018343 },
-        { 0.21263900587151027, 0.715168678767756, 0.07219231536073371 },
-        { 0.01933081871559182, 0.11919477979462598, 0.9505321522496607 },
-    };
-
-    private static readonly double[,] XyzD65ToSrgb =
-    {
-        { 3.2409699419045226, -1.537383177570094, -0.4986107602930034 },
-        { -0.9692436362808796, 1.8759675015077202, 0.04155505740717559 },
-        { 0.05563007969699366, -0.20397695888897652, 1.0569715142428786 },
-    };
-
-    private static readonly double[,] BradfordD50ToD65 =
-    {
-        { 0.9554734527042182, -0.023098536874261423, 0.0632593086610217 },
-        { -0.028369706963208136, 1.0099954580058226, 0.021041398966943008 },
-        { 0.012314001688319899, -0.020507696433477912, 1.3303659366080753 },
-    };
-
-    private static readonly double[,] BradfordD65ToD50 =
-    {
-        { 1.0479298208405488, 0.022946793341019088, -0.05019222954313557 },
-        { 0.029627815688159344, 0.990434484573249, -0.01707382502938514 },
-        { -0.009243058152591178, 0.015055144896577895, 0.7518742899580008 },
-    };
-
-    private static readonly double[,] DisplayP3ToXyzD65 =
-    {
-        { 0.4865709486482162, 0.26566769316909306, 0.1982172852343625 },
-        { 0.2289745640697488, 0.6917385218365064, 0.079286914093745 },
-        { 0.0000000000000000, 0.04511338185890264, 1.043944368900976 },
-    };
-
-    private static readonly double[,] A98ToXyzD65 =
-    {
-        { 0.5766690429101305, 0.1855582379065463, 0.1882286462349947 },
-        { 0.2973449752505361, 0.6273635662554661, 0.0752914584939978 },
-        { 0.0270313613864123, 0.0706888525358272, 0.9913375368376388 },
-    };
-
-    private static readonly double[,] ProPhotoToXyzD50 =
-    {
-        { 0.7977604896723027, 0.13518583717574031, 0.0313493495815248 },
-        { 0.2880711282292934, 0.7118432178101014, 0.00008565396060525902 },
-        { 0.0000000000000000, 0.0000000000000000, 0.8251046025104601 },
-    };
-
-    private static readonly double[,] Rec2020ToXyzD65 =
-    {
-        { 0.6369580483012914, 0.14461690358620832, 0.1688809751641721 },
-        { 0.2627002120112671, 0.6779980715188708, 0.05930171646986196 },
-        { 0.0000000000000000, 0.028072693049087428, 1.060985057710791 },
-    };
 }
