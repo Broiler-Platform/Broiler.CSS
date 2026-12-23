@@ -99,9 +99,10 @@ public sealed partial class CssStyleEngine
     /// </summary>
     private static void NameForRenderer(Dictionary<string, string> computed, CascadedDeclarations cascade)
     {
-        // With the corners it does not need this, and would put it over them if it came later in the map.
+        // It takes this one apart itself, and puts it over the corners if it comes later in the map. So the two have to
+        // agree. It cannot go without it, as that is all it reads of a ::backdrop.
         if (computed.ContainsKey("border-radius") && HasCorner(cascade.Values))
-            computed.Remove("border-radius");
+            computed["border-radius"] = JoinRadius(Array.ConvertAll(Corners, corner => computed.GetValueOrDefault(corner, "0px")));
 
         if (cascade.Logical is not { } logical)
             return;

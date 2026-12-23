@@ -249,18 +249,28 @@ public sealed partial class CssStyleEngine
     /// A <c>var()</c> for the property <paramref name="Name"/>, and in <paramref name="Next"/> the index of the
     /// first one behind it that is not in its fallback.
     /// </summary>
-    private readonly record struct CustomPropertyReference(string Name, int Next);
+    internal readonly record struct CustomPropertyReference(string Name, int Next);
+
+    // The references in a value follow from its text alone, and a rule gives the same one to many elements. To look for
+    // them each time was a seventh of what it took to style a page with a sheet like Tailwind's, where a rule for `*`
+    // declares many custom properties. The limit leaves room for a chain of ten thousand.
+    private static readonly BoundedCache<string, CustomPropertyReference[]> ReferenceCache = new(limit: 16384);
 
     /// <summary>
     /// Every <c>var()</c> in <paramref name="value"/>, in the order in which
     /// <see cref="ResolveKnownCustomProperties"/> comes upon them. Those in a fallback follow the one that it
     /// belongs to, whether it is used or not.
     /// </summary>
-    private static List<CustomPropertyReference> ReferencesIn(string value)
+    internal static CustomPropertyReference[] ReferencesIn(string value)
     {
+        if (ReferenceCache.TryGetValue(value, out var cached))
+            return cached;
+
         var references = new List<CustomPropertyReference>();
         Collect(value, depth: 0);
-        return references;
+        cached = [.. references];
+        ReferenceCache.Add(value, cached);
+        return cached;
 
         void Collect(string value, int depth)
         {

@@ -23,22 +23,6 @@ public sealed partial class CssStyleEngine
     private static bool IsCorner(string property) => IsRadiusProperty(property) && !IsKeyword(property, "border-radius");
 
     /// <summary>
-    /// Whether <paramref name="value"/> is one for <paramref name="property"/>, the radius of a corner or of all four.
-    /// In quirks mode, too, it has no length without a unit.
-    /// </summary>
-    private static bool IsRadius(string property, string value)
-    {
-        if (IsCorner(property))
-            return AreRadii(SplitCssValues(SeparateParts(value)), most: 2);
-
-        var (horizontal, vertical) = SplitRadii(value);
-        return AreRadii(horizontal, most: 4) && AreRadii(vertical, most: 4);
-
-        static bool AreRadii(string[] radii, int most) => radii.Length >= 1 && radii.Length <= most &&
-            Array.TrueForAll(radii, static radius => CssLengthParser.IsLengthPercentage(radius) && !IsBelowZero(radius));
-    }
-
-    /// <summary>
     /// Files the corners of every <c>border-radius</c> in <paramref name="winners"/>, if one of them is declared by
     /// itself, too, by either name, or <c>all</c>, which is for each of them. They compete then.
     /// </summary>
@@ -75,7 +59,7 @@ public sealed partial class CssStyleEngine
     {
         if (HasCorner(declared))
         {
-            // One that is not declared, or that a keyword has reset, is not in there.
+            // One that is not declared is not in there yet.
             foreach (var corner in Corners)
                 computed.TryAdd(corner, "0px");
             computed["border-radius"] = JoinRadius(Array.ConvertAll(Corners, corner => computed[corner]));
@@ -93,7 +77,7 @@ public sealed partial class CssStyleEngine
     /// </summary>
     private static (string[] Horizontal, string[] Vertical) SplitRadii(string value)
     {
-        var parts = SplitCssValues(SeparateParts(value), slash: true);
+        var parts = SplitCssValues(value, slash: true);
         var slash = Array.IndexOf(parts, "/");
         return slash < 0 ? (parts, parts) : (parts[..slash], parts[(slash + 1)..]);
     }
@@ -118,7 +102,8 @@ public sealed partial class CssStyleEngine
     /// <summary>The <c>border-radius</c> with these <paramref name="corners"/>, as short as it can be.</summary>
     private static string JoinRadius(string[] corners)
     {
-        var radii = Array.ConvertAll(corners, static corner => SplitCssValues(corner));
+        // An attr() without its attribute leaves nothing.
+        var radii = Array.ConvertAll(corners, static corner => SplitCssValues(corner) is { Length: > 0 } radii ? radii : ["0px"]);
         var horizontal = Join(Array.ConvertAll(radii, static radius => radius[0]));
         var vertical = Join(Array.ConvertAll(radii, static radius => radius[^1]));
         return horizontal == vertical ? horizontal : $"{horizontal} / {vertical}";

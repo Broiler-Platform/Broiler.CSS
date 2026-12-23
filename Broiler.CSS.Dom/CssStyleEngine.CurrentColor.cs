@@ -62,9 +62,10 @@ public sealed partial class CssStyleEngine
         {
             (asked ??= []).Add(ancestor);
 
-            // The style of one that declares no color is not needed, and may not be known yet.
+            // The style of one that declares no color is not needed, and may not be known yet. Only the root can have
+            // one all the same (ResolveColorScheme).
             var declared = GetCascadedDeclarationMap(ancestor, null, includeInlineStyle: true).Values;
-            if ((declared.ContainsKey("color") || declared.ContainsKey(All)) &&
+            if ((declared.ContainsKey("color") || declared.ContainsKey(All) || ParentOf(ancestor) is null) &&
                 GetCascadedStyle(ancestor, includeInlineStyle: true).TryGetValue("color", out color))
                 break;
             if (Attr(ancestor, "color") is not null)

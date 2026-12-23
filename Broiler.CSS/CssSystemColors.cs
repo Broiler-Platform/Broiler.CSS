@@ -1,3 +1,8 @@
+using System;
+using System.Buffers;
+using System.Collections.Frozen;
+using System.Collections.Generic;
+
 namespace Broiler.CSS;
 
 /// <summary>
@@ -29,13 +34,19 @@ public enum CssColorScheme
 /// <para>
 /// The light values match what Chromium reports for a default document, because
 /// the WPT references are Chromium screenshots — a divergence here is a
-/// whole-canvas pixel mismatch. Forced-colors mode is a separate palette that
-/// nothing currently emulates, so <c>forced-colors</c> keeps computing to
-/// <c>none</c> and these values stand.
+/// whole-canvas pixel mismatch. The dark ones are those of Chromium 158.
+/// Forced-colors mode is a separate palette that nothing currently emulates, so
+/// <c>forced-colors</c> keeps computing to <c>none</c> and these values stand.
 /// </para>
 /// </summary>
 public static class CssSystemColors
 {
+    /// <summary>Each name with its color in a light scheme and in a dark one.</summary>
+    private static readonly FrozenDictionary<string, (CssColor Light, CssColor Dark)> Palette = CreatePalette();
+
+    private static readonly SearchValues<string> Names =
+        SearchValues.Create([.. Palette.Keys], StringComparison.OrdinalIgnoreCase);
+
     /// <summary>
     /// Resolves <paramref name="colorName"/> against the light palette. This is
     /// the default for a document that does not use a dark <c>color-scheme</c>.
@@ -51,116 +62,9 @@ public static class CssSystemColors
     /// </summary>
     public static bool TryResolve(string colorName, CssColorScheme scheme, out CssColor color)
     {
-        if (string.IsNullOrWhiteSpace(colorName))
-        {
-            color = default;
-            return false;
-        }
-
-        var name = colorName.Trim().ToLowerInvariant();
-        var dark = scheme == CssColorScheme.Dark;
-
-        switch (name)
-        {
-            // ── CSS Color 4 §6.1: the current system colors ──────────────────
-            case "canvas":
-                // rgb(18, 18, 18) is the same dark backdrop the canvas-background
-                // paint path uses, so a dark document stays self-consistent.
-                color = dark ? Rgb(18, 18, 18) : Rgb(255, 255, 255);
-                return true;
-            case "canvastext":
-                color = dark ? Rgb(255, 255, 255) : Rgb(0, 0, 0);
-                return true;
-            case "linktext":
-                color = dark ? Rgb(158, 158, 255) : Rgb(0, 0, 238);
-                return true;
-            case "visitedtext":
-                color = dark ? Rgb(208, 173, 240) : Rgb(85, 26, 139);
-                return true;
-            case "activetext":
-                color = dark ? Rgb(255, 158, 158) : Rgb(255, 0, 0);
-                return true;
-            case "buttonface":
-                color = dark ? Rgb(111, 111, 111) : Rgb(239, 239, 239);
-                return true;
-            case "buttontext":
-                color = dark ? Rgb(255, 255, 255) : Rgb(0, 0, 0);
-                return true;
-            case "buttonborder":
-                color = dark ? Rgb(133, 133, 133) : Rgb(118, 118, 118);
-                return true;
-            case "field":
-                color = dark ? Rgb(59, 59, 59) : Rgb(255, 255, 255);
-                return true;
-            case "fieldtext":
-                color = dark ? Rgb(255, 255, 255) : Rgb(0, 0, 0);
-                return true;
-            case "highlight":
-            case "selecteditem":
-                color = dark ? Rgb(63, 81, 181) : Rgb(0, 117, 255);
-                return true;
-            case "highlighttext":
-            case "selecteditemtext":
-                color = Rgb(255, 255, 255);
-                return true;
-            case "mark":
-                // The highlight-marker pair is scheme-independent in Chromium.
-                color = Rgb(255, 255, 0);
-                return true;
-            case "marktext":
-                color = Rgb(0, 0, 0);
-                return true;
-            case "graytext":
-                color = dark ? Rgb(170, 170, 170) : Rgb(128, 128, 128);
-                return true;
-            case "accentcolor":
-                color = dark ? Rgb(99, 154, 255) : Rgb(0, 117, 255);
-                return true;
-            case "accentcolortext":
-                color = Rgb(255, 255, 255);
-                return true;
-
-            // ── CSS Color 4 §6.2: deprecated system colors ───────────────────
-            // The spec keeps these for compatibility and defines each as an
-            // alias of a current system color, so they are mapped rather than
-            // given palette values of their own.
-            case "activeborder":        // → ButtonBorder
-            case "inactiveborder":      // → ButtonBorder
-            case "threeddarkshadow":    // → ButtonBorder
-            case "threedhighlight":     // → ButtonBorder
-            case "threedlightshadow":   // → ButtonBorder
-            case "threedshadow":        // → ButtonBorder
-            case "windowframe":         // → ButtonBorder
-                return TryResolve("buttonborder", scheme, out color);
-
-            case "activecaption":       // → Canvas
-            case "appworkspace":        // → Canvas
-            case "background":          // → Canvas
-            case "inactivecaption":     // → Canvas
-            case "infobackground":      // → Canvas
-            case "menu":                // → Canvas
-            case "scrollbar":           // → Canvas
-            case "window":              // → Canvas
-                return TryResolve("canvas", scheme, out color);
-
-            case "captiontext":         // → CanvasText
-            case "infotext":            // → CanvasText
-            case "menutext":            // → CanvasText
-            case "windowtext":          // → CanvasText
-                return TryResolve("canvastext", scheme, out color);
-
-            case "buttonhighlight":     // → ButtonFace
-            case "buttonshadow":        // → ButtonFace
-            case "threedface":          // → ButtonFace
-                return TryResolve("buttonface", scheme, out color);
-
-            case "inactivecaptiontext": // → GrayText
-                return TryResolve("graytext", scheme, out color);
-
-            default:
-                color = default;
-                return false;
-        }
+        var isKnown = Palette.TryGetValue(colorName?.Trim() ?? string.Empty, out var colors);
+        color = scheme == CssColorScheme.Dark ? colors.Dark : colors.Light;
+        return isKnown;
     }
 
     /// <summary>
@@ -170,5 +74,58 @@ public static class CssSystemColors
     public static bool IsSystemColor(string colorName) =>
         TryResolve(colorName, CssColorScheme.Light, out _);
 
-    private static CssColor Rgb(byte r, byte g, byte b) => new(r, g, b);
+    /// <summary>
+    /// Whether the name of a system color is in <paramref name="value"/>, if only as a part of another word: a cheap
+    /// question for a caller that has many values, of which hardly any has one.
+    /// </summary>
+    public static bool MayBeIn(string value) => value.AsSpan().ContainsAny(Names);
+
+    private static FrozenDictionary<string, (CssColor Light, CssColor Dark)> CreatePalette()
+    {
+        CssColor black = new(0, 0, 0), white = new(255, 255, 255);
+
+        // CSS Color 4 §6.1: the current system colors.
+        var palette = new Dictionary<string, (CssColor Light, CssColor Dark)>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["AccentColor"] = InBoth(new(0, 117, 255)),
+            ["AccentColorText"] = InBoth(white),
+            ["ActiveText"] = InBoth(new(255, 0, 0)),
+            ["ButtonBorder"] = (new(118, 118, 118), white),
+            ["ButtonFace"] = (new(239, 239, 239), new(107, 107, 107)),
+            ["ButtonText"] = (black, white),
+            // The dark backdrop that the canvas-background paint path uses, so a dark document stays self-consistent.
+            ["Canvas"] = (white, new(18, 18, 18)),
+            ["CanvasText"] = (black, white),
+            ["Field"] = (white, new(59, 59, 59)),
+            ["FieldText"] = (black, white),
+            ["GrayText"] = InBoth(new(128, 128, 128)),
+            ["Highlight"] = (new(0, 117, 255), new(0, 65, 198, 204)),
+            ["HighlightText"] = InBoth(white),
+            ["LinkText"] = (new(0, 0, 238), new(158, 158, 255)),
+            ["Mark"] = InBoth(new(255, 255, 0)),
+            ["MarkText"] = InBoth(black),
+            ["SelectedItem"] = (new(0, 117, 255), new(153, 200, 255)),
+            ["SelectedItemText"] = (white, new(59, 59, 59)),
+            ["VisitedText"] = (new(85, 26, 139), new(208, 173, 240)),
+        };
+
+        // §6.2: the deprecated ones. The spec keeps these for compatibility and defines each as an alias of a current
+        // system color, so they have no values of their own.
+        Alias("ButtonBorder", "ActiveBorder", "InactiveBorder", "ThreeDDarkShadow", "ThreeDHighlight",
+            "ThreeDLightShadow", "ThreeDShadow", "WindowFrame");
+        Alias("ButtonFace", "ButtonHighlight", "ButtonShadow", "ThreeDFace");
+        Alias("Canvas", "ActiveCaption", "AppWorkspace", "Background", "InactiveCaption", "InfoBackground", "Menu",
+            "Scrollbar", "Window");
+        Alias("CanvasText", "CaptionText", "InfoText", "MenuText", "WindowText");
+        Alias("GrayText", "InactiveCaptionText");
+        return palette.ToFrozenDictionary(StringComparer.OrdinalIgnoreCase);
+
+        static (CssColor Light, CssColor Dark) InBoth(CssColor color) => (color, color);
+
+        void Alias(string current, params ReadOnlySpan<string> deprecated)
+        {
+            foreach (var name in deprecated)
+                palette.Add(name, palette[current]);
+        }
+    }
 }

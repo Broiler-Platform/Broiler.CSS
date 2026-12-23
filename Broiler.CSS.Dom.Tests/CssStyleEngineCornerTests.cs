@@ -112,6 +112,8 @@ public sealed class CssStyleEngineCornerTests
     [InlineData("div { border-end-end-radius: 2px; -webkit-border-radius: 1px; }", "1px, 1px, 1px, 1px")]
     [InlineData("div { border-radius: 1px; -webkit-border-top-left-radius: 2px; }", "2px, 1px, 1px, 1px")]
     [InlineData("div { -webkit-border-radius: /; border-end-end-radius: 2px; }", "0px, 0px, 2px, 0px")]
+    [InlineData("div { border-radius: 1px; -webkit-border-radius: none; }", "1px, 1px, 1px, 1px")]
+    [InlineData("div { border-start-start-radius: 1px; -webkit-border-radius: 2px 2px 2px 2px 2px; }", "1px, 0px, 0px, 0px")]
     // The other criteria of the cascade come before that.
     [InlineData("section div { border-start-start-radius: 2px; } div { border-radius: 1px; }", "2px, 1px, 1px, 1px")]
     [InlineData("section div { border-radius: 1px; } div { border-start-start-radius: 2px; }", "1px, 1px, 1px, 1px")]
@@ -212,6 +214,52 @@ public sealed class CssStyleEngineCornerTests
         AssertRadii("1px, 2px, 1px, 1px", engine, div, "::before");
     }
 
+    // Each element of a page has a style, and few have a radius or an overscroll behavior.
+    [Fact]
+    public void A_Style_Does_Not_Keep_The_Radii_That_Nobody_Declares()
+    {
+        var (engine, div) = Build("section { border-radius: 1px; overscroll-behavior: contain; }");
+        var style = engine.GetComputedStyle(div);
+
+        Assert.DoesNotContain(style.AsMap().Keys,
+            static name => name.EndsWith("-radius", StringComparison.Ordinal) || name.StartsWith("overscroll-", StringComparison.Ordinal));
+        Assert.Equal(("0px", "0px", "auto", "auto"),
+            (style.GetPropertyValue("border-radius"), style.GetPropertyValue("Border-End-End-Radius"),
+                style.GetPropertyValue("overscroll-behavior-x"), style.GetPropertyValue("overscroll-behavior-inline")));
+        var listed = ScriptStyle(engine, div);
+        Assert.Equal(("0px", "0px", "auto", "auto"),
+            (listed["border-radius"], listed["border-end-end-radius"], listed["overscroll-behavior-x"], listed["overscroll-behavior-inline"]));
+    }
+
+    // The renderer sets all corners by a border-radius and each one by its own name, in the order of the map. Of the
+    // ::backdrop of a dialog it reads the border-radius alone, which has to say what has won.
+    [Theory]
+    [InlineData("border-radius: 1px;", "1px")]
+    [InlineData("border-radius: 1px; border-start-start-radius: 2px;", "2px 1px 1px")]
+    [InlineData("border-start-start-radius: 2px !important; border-radius: 1px;", "2px 1px 1px")]
+    [InlineData("border-end-end-radius: 2px 3px !important; border-radius: 1px;", "1px 1px 2px / 1px 1px 3px")]
+    [InlineData("border-radius: 1px 2px / 3px; border-end-start-radius: unset;", "1px 2px 1px 0px / 3px 3px 3px 0px")]
+    [InlineData("border-radius: 1px; border-top-left-radius: inherit;", "9px 1px 1px")]
+    [InlineData("border-start-start-radius: 2px;", null)]
+    public void The_Renderer_Gets_A_Border_Radius_That_Agrees_With_The_Corners(string declarations, string? expected)
+    {
+        var (engine, div) = Build($"div {{ border-radius: 9px; }} div::backdrop {{ {declarations} }}");
+
+        Assert.Equal(expected, engine.GetCascadedStyle(div, "::backdrop").GetValueOrDefault("border-radius"));
+    }
+
+    // REGRESSION GUARD: the style of such an element could not be computed.
+    [Theory]
+    [InlineData("border-top-left-radius: attr(data-none type(<length>));", "0px")]
+    [InlineData("border-radius: 1px; border-top-left-radius: attr(data-none type(<length>));", "0px 1px 1px")]
+    public void A_Corner_Without_The_Attribute_It_Asks_For_Is_Square(string declarations, string expected)
+    {
+        var (engine, div) = Build($"div {{ {declarations} }}");
+
+        Assert.Equal(expected, engine.GetComputedStyle(div).GetPropertyValue("border-radius"));
+        Assert.Equal(expected, engine.GetCascadedStyle(div).GetValueOrDefault("border-radius", "0px"));
+    }
+
     // The horizontal radius comes first, whichever way the text runs, and the vertical one behind the slash.
     [Theory]
     [InlineData("border-radius: 1px 2px / 3px;", "1px 3px, 2px 3px, 1px 3px, 2px 3px", "1px 2px / 3px")]
@@ -239,6 +287,7 @@ public sealed class CssStyleEngineCornerTests
     [InlineData("writing-mode: vertical-rl; border-radius: 1px 2px 3px 4px;", "2px, 3px, 1px, 4px")]
     [InlineData("direction: rtl; border-top-left-radius: 1px;", "0px, 1px, 0px, 0px")]
     [InlineData("direction: rtl; border-radius: 1px; border-start-start-radius: 2px;", "2px, 1px, 1px, 1px")]
+    [InlineData("", "0px, 0px, 0px, 0px")]
     public void A_Script_Finds_The_Flow_Relative_Names_Of_Whatever_Is_Declared(string declarations, string expected)
     {
         var (engine, div) = Build($"div {{ {declarations} }}");
@@ -255,6 +304,7 @@ public sealed class CssStyleEngineCornerTests
     [InlineData("border-end-start-radius: 1px;", "0px 0px 0px 1px")]
     [InlineData("border-radius: 1px; border-end-start-radius: 2px; border-start-end-radius: 2px;", "1px 2px")]
     [InlineData("border-radius: 1px; border-end-end-radius: 1px;", "1px")]
+    [InlineData("", "0px")]
     public void A_Script_Finds_All_Corners_In_One_As_Short_As_It_Can_Be(string declarations, string expected)
     {
         var (engine, div) = Build($"div {{ {declarations} }}");

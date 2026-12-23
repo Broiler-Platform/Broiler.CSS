@@ -15,6 +15,9 @@ namespace Broiler.CSS.Dom.Tests;
 /// REGRESSION GUARD: a script found one of these names only if that very name was declared, and else the empty
 /// string. Browsers always have the value of the property that it stands for.
 /// </para>
+/// <para>
+/// REGRESSION GUARD: those of the overflow and of the overscroll behavior had no effect.
+/// </para>
 /// </summary>
 /// <remarks>The expected values are the ones Chromium computes.</remarks>
 public sealed class CssStyleEngineLogicalPropertyTests
@@ -124,24 +127,55 @@ public sealed class CssStyleEngineLogicalPropertyTests
 
         foreach (var (logical, physical, values) in properties)
         {
-            var declarations = edges.Select((edge, index) => $"{logical.Replace("*", edge)}: {values[index]};");
-            var page = Build($"section {{ writing-mode: {writingMode}; direction: {direction}; }} div {{ {string.Concat(declarations)} }}");
-
-            foreach (var (_, style) in Styles(page))
-                Assert.Equal(values, sides.Select(side => style.GetValueOrDefault(physical.Replace("*", side))));
-
-            // A script finds them by both names, and the renderer needs no other name than the physical one.
-            var computed = page.Engine.GetComputedStyle(page.Div);
-            Assert.Equal(values, edges.Select(edge => computed.GetPropertyValue(logical.Replace("*", edge))));
-            var cascaded = page.Engine.GetCascadedStyle(page.Div);
-            Assert.DoesNotContain(edges, edge => cascaded.ContainsKey(logical.Replace("*", edge)));
-
-            // So does a script if it is the physical ones that are declared.
-            declarations = sides.Select((side, index) => $"{physical.Replace("*", side)}: {values[index]};");
-            page = Build($"section {{ writing-mode: {writingMode}; direction: {direction}; }} div {{ {string.Concat(declarations)} }}");
-            Assert.Equal(values, edges.Select(edge => ForScript(page, logical.Replace("*", edge))));
+            AssertNames(writingMode, direction,
+                [.. edges.Select(edge => logical.Replace("*", edge))], [.. sides.Select(side => physical.Replace("*", side))], values);
         }
     }
+
+    /// <summary>
+    /// Asserts that each of the flow-relative names in <paramref name="logical"/> is another one for the physical
+    /// name at the same place. Everyone finds its value there, and a script by both, whichever is declared.
+    /// </summary>
+    private static void AssertNames(string writingMode, string direction, string[] logical, string[] physical, string[] values)
+    {
+        var page = With(logical);
+        foreach (var (_, style) in Styles(page))
+            Assert.Equal(values, physical.Select(name => style.GetValueOrDefault(name)));
+
+        // A script finds them by both names, and the renderer needs no other name than the physical one.
+        var computed = page.Engine.GetComputedStyle(page.Div);
+        Assert.Equal(values, logical.Select(computed.GetPropertyValue));
+        var cascaded = page.Engine.GetCascadedStyle(page.Div);
+        Assert.DoesNotContain(logical, cascaded.ContainsKey);
+
+        // So does a script if it is the physical ones that are declared.
+        page = With(physical);
+        Assert.Equal(values, logical.Select(name => ForScript(page, name)));
+
+        Page With(string[] names)
+        {
+            var declarations = names.Select((name, index) => $"{name}: {values[index]};");
+            return Build($"section {{ writing-mode: {writingMode}; direction: {direction}; }} div {{ {string.Concat(declarations)} }}");
+        }
+    }
+
+    [Theory]
+    [InlineData("horizontal-tb", "ltr", "x", "y")]
+    [InlineData("horizontal-tb", "rtl", "x", "y")]
+    [InlineData("vertical-rl", "ltr", "y", "x")]
+    [InlineData("vertical-rl", "rtl", "y", "x")]
+    [InlineData("vertical-lr", "ltr", "y", "x")]
+    [InlineData("vertical-lr", "rtl", "y", "x")]
+    [InlineData("sideways-rl", "ltr", "y", "x")]
+    [InlineData("sideways-rl", "rtl", "y", "x")]
+    [InlineData("sideways-lr", "ltr", "y", "x")]
+    [InlineData("sideways-lr", "rtl", "y", "x")]
+    public void An_Overflow_Is_On_The_Axis_That_The_Writing_Mode_Has_It_On(
+        string writingMode, string direction, string inline, string block) =>
+        AssertNames(writingMode, direction,
+            ["overflow-inline", "overflow-block", "overscroll-behavior-inline", "overscroll-behavior-block"],
+            [$"overflow-{inline}", $"overflow-{block}", $"overscroll-behavior-{inline}", $"overscroll-behavior-{block}"],
+            ["hidden", "scroll", "none", "contain"]);
 
     [Theory]
     [InlineData("horizontal-tb", "width", "height")]
@@ -201,6 +235,13 @@ public sealed class CssStyleEngineLogicalPropertyTests
     [InlineData("all: inherit; direction: rtl", "margin-inline-start", "2px")]
     [InlineData("width: inherit; writing-mode: vertical-rl", "block-size", "5px")]
     [InlineData("MARGIN-LEFT: 10px", "Margin-Inline-Start", "10px")]
+    // The two axes have theirs by a shorthand, too.
+    [InlineData("overflow: hidden", "overflow-block", "hidden")]
+    [InlineData("overflow: hidden scroll", "overflow-block", "scroll")]
+    [InlineData("overflow: hidden scroll; writing-mode: vertical-rl", "overflow-block", "hidden")]
+    [InlineData("overflow-y: scroll; overflow-x: auto; writing-mode: vertical-lr", "overflow-inline", "scroll")]
+    [InlineData("overscroll-behavior: contain", "overscroll-behavior-inline", "contain")]
+    [InlineData("overscroll-behavior: contain none; writing-mode: vertical-rl", "overscroll-behavior-inline", "none")]
     // A border without a color has that of the text.
     [InlineData("color: rgb(3, 3, 3)", "border-inline-start-color", "rgb(3, 3, 3)")]
     [InlineData("color: rgb(3, 3, 3); border-left: 1px solid; direction: rtl", "border-inline-end-color", "rgb(3, 3, 3)")]
@@ -215,6 +256,8 @@ public sealed class CssStyleEngineLogicalPropertyTests
     [InlineData("", "inline-size", "auto")]
     [InlineData("", "min-block-size", "0px")]
     [InlineData("", "max-inline-size", "none")]
+    [InlineData("", "overflow-inline", "visible")]
+    [InlineData("", "overscroll-behavior-block", "auto")]
     public void A_Script_Finds_A_Name_That_Is_Not_Declared(string declarations, string property, string expected) =>
         Assert.Equal(expected, ForScript(Build(
             $"section {{ margin: 1px 2px 3px 4px; width: 5px; }} div {{ {declarations} }}"), property));
@@ -306,6 +349,43 @@ public sealed class CssStyleEngineLogicalPropertyTests
     [InlineData("div { --m: red; margin: 1px; margin-inline: var(--m); }", "top 1px, bottom 1px")]
     public void Both_Names_Compete_In_The_Cascade(string css, string expected) =>
         AssertMargins(expected, Build(css));
+
+    // What is expected is what the property has on the horizontal axis, and then on the vertical one.
+    [Theory]
+    [InlineData("overflow", "div { overflow-inline: hidden; overflow-block: scroll; writing-mode: vertical-rl; }", "scroll hidden")]
+    [InlineData("overflow", "div { overflow-inline: hidden; overflow: scroll; }", "scroll scroll")]
+    [InlineData("overflow", "div { overflow: scroll; overflow-inline: hidden; }", "hidden scroll")]
+    [InlineData("overflow", "div { overflow: scroll auto; overflow-inline: hidden; writing-mode: vertical-lr; }", "scroll hidden")]
+    [InlineData("overflow", "div { overflow-inline: hidden; overflow-x: scroll; overflow-y: auto; }", "scroll auto")]
+    [InlineData("overflow", "div { overflow-x: scroll; overflow-y: auto; Overflow-INLINE: hidden; }", "hidden auto")]
+    [InlineData("overflow", "div { overflow: clip visible; overflow-block: clip; }", "clip clip")]
+    // The other criteria of the cascade come before the order.
+    [InlineData("overflow", "section div { overflow-inline: hidden; } div { overflow: scroll; }", "hidden scroll")]
+    [InlineData("overflow", "div { overflow-block: hidden !important; overflow: scroll; }", "scroll hidden")]
+    [InlineData("overflow", "@layer { div { overflow: hidden scroll; } } div { overflow-x: auto; overflow-inline: revert-layer; }", "hidden scroll")]
+    // One keyword is for an axis, and up to two are for the shorthand.
+    [InlineData("overflow", "div { overflow: scroll; overflow-inline: hidden hidden; }", "scroll scroll")]
+    [InlineData("overflow", "div { overflow: scroll; overflow-inline: none; }", "scroll scroll")]
+    [InlineData("overflow", "div { overflow-inline: scroll; overflow-block: scroll; overflow-x: hidden hidden; }", "scroll scroll")]
+    [InlineData("overflow", "div { overflow-inline: scroll; overflow-block: scroll; overflow: hidden hidden hidden; }", "scroll scroll")]
+    [InlineData("overflow", "div { --o: hidden scroll; overflow-inline: auto; overflow: var(--o); }", "hidden scroll")]
+    [InlineData("overscroll-behavior", "div { overscroll-behavior-inline: none; writing-mode: vertical-rl; }", "auto none")]
+    [InlineData("overscroll-behavior", "div { overscroll-behavior-inline: none; overscroll-behavior: contain; }", "contain contain")]
+    [InlineData("overscroll-behavior", "div { overscroll-behavior: contain; overscroll-behavior-inline: none; }", "none contain")]
+    [InlineData("overscroll-behavior", "div { overscroll-behavior: contain none; overscroll-behavior-inline: chain; writing-mode: vertical-rl; }", "contain chain")]
+    [InlineData("overscroll-behavior", "div { overscroll-behavior-y: none; overscroll-behavior-block: contain; }", "auto contain")]
+    [InlineData("overscroll-behavior", "div { overscroll-behavior-inline: none; all: unset; overscroll-behavior-block: contain; }", "auto contain")]
+    [InlineData("overscroll-behavior", "div { overscroll-behavior: contain; overscroll-behavior-inline: hidden; }", "contain contain")]
+    [InlineData("overscroll-behavior", "div { overscroll-behavior-inline: contain; overscroll-behavior-x: none none; }", "contain auto")]
+    [InlineData("overscroll-behavior", "div { overscroll-behavior-inline: contain; overscroll-behavior: none none none; }", "contain auto")]
+    [InlineData("overscroll-behavior", "div { --o: none contain; overscroll-behavior: contain; overscroll-behavior-inline: var(--o); }", "auto contain")]
+    public void Both_Names_Of_An_Axis_Compete_In_The_Cascade(string property, string css, string expected)
+    {
+        var initial = CssComputedDefaults.InitialValues[property];
+
+        Assert.All(Styles(Build(css)), entry => Assert.Equal($"{entry.Reader}: {expected}",
+            $"{entry.Reader}: {entry.Style.GetValueOrDefault(property + "-x", initial)} {entry.Style.GetValueOrDefault(property + "-y", initial)}"));
+    }
 
     // In quirks mode a length can go without a unit, and has none here, where Chromium has pixels. By a flow-relative
     // name that is invalid, unless it comes out of a variable: a longhand is read as the physical one by then.

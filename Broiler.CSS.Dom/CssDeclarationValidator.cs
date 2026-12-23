@@ -8,21 +8,18 @@ namespace Broiler.CSS.Dom;
 /// for its property is dropped so a previously cascaded valid value wins.
 /// </summary>
 /// <remarks>
-/// This is the single canonical entry point for closed-keyword value validation.
-/// It projects the cascade engine's own <see cref="CssStyleEngine"/> logic so
-/// consumers such as the HtmlBridge inline-style ingestion path validate against
-/// exactly the same table the cascade uses, instead of maintaining a parallel,
-/// narrower copy that can drift.
+/// This is the single canonical entry point for value validation. It projects the
+/// cascade engine's own <see cref="CssStyleEngine"/> logic so consumers such as the
+/// HtmlBridge inline-style ingestion path validate against exactly the same table
+/// the cascade uses (<see cref="CssPropertyGrammar"/>), instead of maintaining a
+/// parallel, narrower copy that can drift.
 /// </remarks>
 public static class CssDeclarationValidator
 {
     /// <summary>
-    /// Returns <c>false</c> for values that are clearly invalid for the given
-    /// property. Properties with a closed set of keyword values are validated,
-    /// and so are <c>width</c>, <c>height</c>, their minimum and maximum, and the
-    /// flow-relative properties, such as <c>margin-inline-start</c>. Of other
-    /// lengths only some mistakes are found. Most other properties accept any
-    /// non-empty value, and a custom property an empty one too. CSS-wide keywords
+    /// Returns <c>false</c> for a value that is invalid for the given property.
+    /// A property that is not known accepts any non-empty value, and a custom
+    /// property an empty one too. CSS-wide keywords
     /// (<c>inherit</c>/<c>initial</c>/<c>unset</c>/<c>revert</c>) and deferred
     /// substitutions (<c>var()</c>/<c>env()</c>) are always accepted and resolved
     /// later, unless one of the functions is malformed, as in <c>var(x)</c>. No property
