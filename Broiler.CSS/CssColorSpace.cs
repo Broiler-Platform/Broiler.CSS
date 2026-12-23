@@ -11,7 +11,9 @@ namespace Broiler.CSS;
 /// </summary>
 /// <remarks>
 /// The components are the numbers that stand in the function, so that a lightness of 50% is 50 in <c>lab()</c> and 0.5 in
-/// <c>oklab()</c>. The channels of sRGB go from 0 to 255 here.
+/// <c>oklab()</c>. The channels of sRGB go from 0 to 255 here, and beyond for a colour that sRGB does not have, such as the
+/// green of <c>display-p3</c>, whose red is below 0. No conversion holds one to that range, so that nothing of it is lost
+/// to a calculation. Only <see cref="Fit"/> does, for one to be seen.
 /// </remarks>
 internal sealed class CssColorSpace
 {
@@ -41,14 +43,49 @@ internal sealed class CssColorSpace
     /// </summary>
     public double? PercentReference(int index) => _percentReferences[index];
 
-    public (double R, double G, double B) ToRgb(double[] components) =>
-        _toRgb((components[0], components[1], components[2]));
+    /// <summary>
+    /// Whether it has the colours of sRGB, as <c>rgb()</c>, <c>hsl()</c> and <c>hwb()</c> do. What is out of range there
+    /// has gone too far in one channel, and is held to the end of it.
+    /// </summary>
+    public bool IsSrgb { get; private init; }
+
+    /// <summary>The colour with these components.</summary>
+    /// <remarks>
+    /// CSS Color 4 §8.2/§9.2 clamp lightness to the reference range, and the tests say so directly: oklab-l-over-1-1
+    /// asserts <c>oklab(1.5 0.5 0.2)</c> renders as <c>oklab(1 0.5 0.2)</c>. A negative chroma is clamped rather than
+    /// reflected through the hue (§9.3). Chromium holds a mix to that as well.
+    /// </remarks>
+    public (double R, double G, double B) ToRgb(double[] components)
+    {
+        var (first, second, third) = (components[0], components[1], components[2]);
+        if (Channels[0] == 'l')
+            first = Math.Clamp(first, 0, _percentReferences[0]!.Value);
+        if (Channels[1] == 'c')
+            second = Math.Max(second, 0);
+        return _toRgb((first, second, third));
+    }
 
     public double[] FromRgb(double r, double g, double b)
     {
         var (first, second, third) = _fromRgb((r, g, b));
         return [first, second, third];
     }
+
+    /// <summary>
+    /// What there is to see of a colour from this space, with channels of 0 to 255. It is the last step, when nothing is
+    /// calculated with the colour any more.
+    /// </summary>
+    public (double R, double G, double B) Fit(double r, double g, double b)
+    {
+        var clipped = (Clip(r), Clip(g), Clip(b));
+        if (IsSrgb || clipped == (r, g, b))
+            return clipped;
+
+        var linear = RgbToLinear((r, g, b));
+        return IsOutsideSrgb(linear) ? GamutMapToSrgb(linear) : clipped;
+    }
+
+    private static double Clip(double channel) => double.IsNaN(channel) ? 0 : Math.Clamp(channel, 0, 255);
 
     // ---------------------------------------------------------------- matrices
 
@@ -114,9 +151,9 @@ internal sealed class CssColorSpace
 
     private static readonly FrozenDictionary<string, CssColorSpace> Functions = new Dictionary<string, CssColorSpace>
     {
-        ["rgb"] = new("rgb", [255, 255, 255], static rgb => rgb, static rgb => rgb),
-        ["hsl"] = new("hsl", [null, 100, 100], HslToRgb, RgbToHsl),
-        ["hwb"] = new("hwb", [null, 100, 100], HwbToRgb, RgbToHwb),
+        ["rgb"] = new("rgb", [255, 255, 255], static rgb => rgb, static rgb => rgb) { IsSrgb = true },
+        ["hsl"] = new("hsl", [null, 100, 100], HslToRgb, RgbToHsl) { IsSrgb = true },
+        ["hwb"] = new("hwb", [null, 100, 100], HwbToRgb, RgbToHwb) { IsSrgb = true },
         ["lab"] = new("lab", [100, 125, 125],
             static lab => XyzD50ToRgb(LabToXyzD50(lab)), static rgb => XyzD50ToLab(RgbToXyzD50(rgb))),
         ["lch"] = new("lch", [100, 150, null],
@@ -133,8 +170,7 @@ internal sealed class CssColorSpace
     private static readonly FrozenDictionary<string, CssColorSpace> Predefined = new Dictionary<string, CssColorSpace>
     {
         ["srgb"] = new("rgb", [1, 1, 1],
-            static c => LinearToRgb((SrgbToLinear(c.A), SrgbToLinear(c.B), SrgbToLinear(c.C))),
-            static rgb => (rgb.A / 255.0, rgb.B / 255.0, rgb.C / 255.0)),
+            static c => (c.A * 255.0, c.B * 255.0, c.C * 255.0), static rgb => (rgb.A / 255.0, rgb.B / 255.0, rgb.C / 255.0)),
         ["srgb-linear"] = new("rgb", [1, 1, 1], LinearToRgb, RgbToLinear),
         ["display-p3"] = OfPrimaries(DisplayP3ToXyzD65, SrgbToLinear, LinearToSrgb),
         ["display-p3-linear"] = OfPrimaries(DisplayP3ToXyzD65, static c => c, static c => c),
@@ -195,25 +231,18 @@ internal sealed class CssColorSpace
 
     private static Triple RgbToHsl(Triple rgb)
     {
-        var (r, g, b) = (rgb.A / 255.0, rgb.B / 255.0, rgb.C / 255.0);
-        var max = Math.Max(r, Math.Max(g, b));
-        var min = Math.Min(r, Math.Min(g, b));
+        var (hue, whiteness, blackness) = RgbToHwb(rgb);
+        var (max, min) = (1 - (blackness / 100.0), whiteness / 100.0);
         var lightness = (max + min) / 2.0;
-        var delta = max - min;
-
-        if (delta < GreyTolerance)
+        if (max - min < GreyTolerance || lightness is 0 or 1)
             return (0, 0, lightness * 100.0);
 
-        var saturation = delta / (1 - Math.Abs((2 * lightness) - 1));
-        double hue;
-        if (max == r)
-            hue = ((g - b) / delta % 6) * 60;
-        else if (max == g)
-            hue = (((b - r) / delta) + 2) * 60;
-        else
-            hue = (((r - g) / delta) + 4) * 60;
-
-        return (NormalizeDegrees(hue), saturation * 100.0, lightness * 100.0);
+        // It is below 0 for a colour that is brighter than white or darker than black. The opposite hue with as much above
+        // 0 is the same colour, and the one to mix with others.
+        var saturation = (max - lightness) / Math.Min(lightness, 1 - lightness);
+        return saturation < 0
+            ? (NormalizeDegrees(hue + 180), -saturation * 100.0, lightness * 100.0)
+            : (hue, saturation * 100.0, lightness * 100.0);
     }
 
     /// <summary>CSS Color 4 §8: whiteness and blackness that together reach or exceed 100% name a grey, and the hue drops
@@ -235,10 +264,22 @@ internal sealed class CssColorSpace
 
     private static Triple RgbToHwb(Triple rgb)
     {
-        var (hue, _, _) = RgbToHsl(rgb);
-        var max = Math.Max(rgb.A, Math.Max(rgb.B, rgb.C));
-        var min = Math.Min(rgb.A, Math.Min(rgb.B, rgb.C));
-        return (hue, min / 255.0 * 100.0, (1 - (max / 255.0)) * 100.0);
+        var (r, g, b) = (rgb.A / 255.0, rgb.B / 255.0, rgb.C / 255.0);
+        var max = Math.Max(r, Math.Max(g, b));
+        var min = Math.Min(r, Math.Min(g, b));
+        var delta = max - min;
+
+        double hue;
+        if (delta < GreyTolerance)
+            hue = 0;
+        else if (max == r)
+            hue = ((g - b) / delta % 6) * 60;
+        else if (max == g)
+            hue = (((b - r) / delta) + 2) * 60;
+        else
+            hue = (((r - g) / delta) + 4) * 60;
+
+        return (NormalizeDegrees(hue), min * 100.0, (1 - max) * 100.0);
     }
 
     // ---------------------------------------------------------------- lab() and oklab()
@@ -336,15 +377,10 @@ internal sealed class CssColorSpace
 
     private static Triple XyzD50ToRgb(Triple xyz) => XyzD65ToRgb(Transform(BradfordD50ToD65, xyz));
 
-    /// <summary>Gamma-encodes linear sRGB and scales to 0–255, gamut-mapping anything sRGB cannot
-    /// show.</summary>
-    private static Triple LinearToRgb(Triple linear)
-    {
-        if (!IsOutsideSrgb(linear))
-            return (LinearToSrgb(linear.A) * 255.0, LinearToSrgb(linear.B) * 255.0, LinearToSrgb(linear.C) * 255.0);
+    private static Triple LinearToRgb(Triple linear) =>
+        (LinearToSrgb(linear.A) * 255.0, LinearToSrgb(linear.B) * 255.0, LinearToSrgb(linear.C) * 255.0);
 
-        return GamutMapToSrgb(linear);
-    }
+    // ---------------------------------------------------------------- colours outside sRGB
 
     private static bool IsOutsideSrgb(Triple linear)
     {
@@ -362,7 +398,8 @@ internal sealed class CssColorSpace
     /// The alternative — clipping each channel independently, which is what the naive conversion
     /// does — shifts hue as well as saturation, and does it most on exactly the colours authors
     /// reach for a wide-gamut notation to express. <c>oklch(0.8 0.4 0)</c> clips to a flat
-    /// <c>rgb(255, 0, 179)</c>; mapped, it keeps its hue and lands where a browser puts it. Only
+    /// <c>rgb(255, 0, 179)</c>; mapped, it keeps its hue. Chromium 158 clips all the same, and so fails
+    /// lch-009, lch-010 and oklch-010 of WPT, where a lightness of 100% is white and one of 0% is black. Only
     /// out-of-gamut colours take this path, so nothing sRGB can already show moves.
     /// </remarks>
     private static Triple GamutMapToSrgb(Triple linear)
@@ -377,10 +414,11 @@ internal sealed class CssColorSpace
         if (lightness <= 0.0)
             return (0, 0, 0);
 
-        static double ClipChannel(double value) =>
-            double.IsNaN(value) ? 0 : Math.Clamp(LinearToSrgb(value) * 255.0, 0, 255);
-
-        static Triple Clip(Triple value) => (ClipChannel(value.A), ClipChannel(value.B), ClipChannel(value.C));
+        static Triple Clipped(Triple value)
+        {
+            var (r, g, b) = LinearToRgb(value);
+            return (Clip(r), Clip(g), Clip(b));
+        }
 
         // The distance the search minimises is measured in OKLab, where a Euclidean step is
         // perceptually even — that is the whole reason the algorithm works in this space.
@@ -392,7 +430,7 @@ internal sealed class CssColorSpace
             return Math.Sqrt((dl * dl) + (da * da) + (db * db));
         }
 
-        var clipped = Clip(linear);
+        var clipped = Clipped(linear);
         if (DeltaEOk(LinearToOkLab(RgbToLinear(clipped)), lab) < JustNoticeableDifference)
             return clipped;
 
@@ -410,7 +448,7 @@ internal sealed class CssColorSpace
                 continue;
             }
 
-            clipped = Clip(candidateLinear);
+            clipped = Clipped(candidateLinear);
             var difference = DeltaEOk(LinearToOkLab(RgbToLinear(clipped)), candidate);
             if (difference < JustNoticeableDifference)
             {

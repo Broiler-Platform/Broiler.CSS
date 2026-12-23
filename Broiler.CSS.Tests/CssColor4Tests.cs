@@ -566,16 +566,96 @@ public sealed class CssColor4Tests
         AssertClose(relative, expected.R, expected.G, expected.B);
     }
 
-    /// <summary>A colour outside sRGB is mapped into it before its channels are read, hue and all, so
-    /// naming them straight through is still an identity: its hue as written would not go with the
-    /// lightness and chroma it was mapped to.</summary>
+    /// <summary>Nor does a colour outside sRGB lose anything on the way: named straight through, its channels
+    /// give it back, even if it is <c>hsl()</c> that they go through.</summary>
     [Theory]
     [InlineData("lch(from lch(79.421 49.131 232.562) l c h)", "lch(79.421 49.131 232.562)")]
     [InlineData("oklch(from oklch(0.8 0.3 150) l c h)", "oklch(0.8 0.3 150)")]
-    public void AnOriginOutsideSrgbKeepsTheHueItIsMappedTo(string relative, string absolute)
+    [InlineData("color(from hsl(from oklch(0.8 0.3 150) h s l) rec2020 r g b)", "oklch(0.8 0.3 150)")]
+    [InlineData("color(from hwb(from color(display-p3 0 1 0) h w b) srgb r g b)", "color(display-p3 0 1 0)")]
+    [InlineData("oklch(from rgb(from color(display-p3 0 1 0) r g b) l c h)", "color(display-p3 0 1 0)")]
+    public void AnOriginOutsideSrgbKeepsItsChannels(string relative, string absolute)
     {
         var expected = Resolve(absolute);
         AssertClose(relative, expected.R, expected.G, expected.B);
+    }
+
+    // ---------------------------------------------------------------- calculating with colours outside sRGB
+
+    /// <summary>
+    /// Only what comes out is fitted into sRGB. A relative colour starts from the whole origin. The first is
+    /// a text of Tabler in its dark theme. When its origin was fitted before, there was less chroma to
+    /// calculate with, and it was <c>rgb(204, 144, 84)</c>. The colours are the ones Chromium draws.
+    /// </summary>
+    [Theory]
+    [InlineData("oklch(from oklch(56% 0.15 71.02deg) max(l, 0.7) calc(c * 0.84) h)", 207, 144, 58)]
+    [InlineData("oklab(from color(display-p3 0 1 0) l calc(a * 0.5) calc(b * 0.5))", 115, 236, 127)]
+    [InlineData("lch(from color(display-p3 0 1 0) l calc(c * 0.4) h)", 148, 238, 134)]
+    [InlineData("lab(from lch(60 120 40) l calc(a / 3) calc(b / 3))", 203, 122, 101)]
+    [InlineData("hsl(from color(display-p3 0 1 0) h 50% l)", 32, 97, 41)]
+    [InlineData("hsl(from oklch(70% 0.3 150) h calc(s / 4) 50%)", 12, 243, 80)]
+    [InlineData("hwb(from oklch(70% 0.3 150) h 20% b)", 51, 203, 96)]
+    [InlineData("rgb(from color(display-p3 0 1 0) calc(r + 200) g calc(b + 100))", 70, 255, 21)]
+    [InlineData("color(from color(display-p3 0 1 0) srgb calc(r + 0.6) calc(g - 0.4) calc(b + 0.5))", 23, 158, 48)]
+    [InlineData("color(from color(display-p3 0 1 0) display-p3 0.4 calc(g * 0.7) 0.4)", 70, 181, 92)]
+    public void ARelativeColorStartsFromTheWholeOrigin(string value, int r, int g, int b) =>
+        AssertClose(value, r, g, b);
+
+    /// <summary>So does a mix, in every space, and also one of mixes.</summary>
+    [Theory]
+    [InlineData("color-mix(in srgb, color(display-p3 0 1 0), white)", 62, 255, 88)]
+    [InlineData("color-mix(in srgb-linear, color(display-p3 0 1 0), white)", 167, 255, 181)]
+    [InlineData("color-mix(in xyz-d50, color(display-p3 0 1 0), red 70%)", 208, 152, 0)]
+    [InlineData("color-mix(in lab, color(display-p3 0 1 0), white)", 144, 255, 130)]
+    [InlineData("color-mix(in lch, color(display-p3 0 1 0) 30%, white)", 195, 255, 181)]
+    [InlineData("color-mix(in oklab, oklch(70% 0.3 150), white)", 127, 233, 152)]
+    [InlineData("color-mix(in oklch, oklch(70% 0.3 150), oklch(60% 0.02 150))", 46, 169, 87)]
+    [InlineData("color-mix(in hsl, color(display-p3 0 1 0), gray)", 0, 242, 0)]
+    [InlineData("color-mix(in hwb, oklch(70% 0.3 150), white)", 70, 229, 117)]
+    [InlineData("color-mix(in srgb, color-mix(in srgb, color(display-p3 0 1 0), white), red)", 159, 129, 44)]
+    [InlineData("color-mix(in oklab, oklch(from color(display-p3 0 1 0) l calc(c * 0.5) h), white)", 191, 247, 193)]
+    [InlineData("rgb(from color-mix(in oklab, color(display-p3 0 1 0), white 20%) calc(r + 60) g b)", 0, 255, 61)]
+    public void AMixStartsFromTheWholeColors(string value, int r, int g, int b) => AssertClose(value, r, g, b);
+
+    /// <summary>
+    /// A colour brighter than white, or darker than black, has a saturation below 0 in <c>hsl()</c>, which
+    /// is one above 0 of the opposite hue. In <c>hwb()</c> it keeps its hue. A grey has none in either.
+    /// </summary>
+    [Theory]
+    [InlineData("color-mix(in hsl, color(srgb 1.5 1.2 1.3), blue)", 222, 240, 250)]
+    [InlineData("color-mix(in hsl, color(srgb 1.5 1.2 1.3), rgb(60 20 20 / 1))", 202, 221, 163)]
+    [InlineData("color-mix(in hsl, color(srgb -0.5 -0.2 -0.3), blue)", 28, 5, 33)]
+    [InlineData("color-mix(in hwb, color(srgb 1.5 1.2 1.3) 40%, blue)", 245, 122, 255)]
+    [InlineData("color-mix(in hsl, color(srgb 1.2 1.2 1.2), blue)", 198, 198, 236)]
+    [InlineData("color-mix(in hwb, color(srgb 1.2 1.2 1.2) 40%, blue)", 122, 122, 255)]
+    [InlineData("color-mix(in hsl, color(srgb 1.5 0.5 0.5), blue)", 159, 159, 223)]
+    public void AColorBeyondWhiteOrBlackHasAHueToo(string value, int r, int g, int b) => AssertClose(value, r, g, b);
+
+    /// <summary>What is written in <c>rgb()</c>, <c>hsl()</c> and <c>hwb()</c> is held to its range, and what
+    /// is calculated there is not.</summary>
+    [Theory]
+    [InlineData("color-mix(in srgb, rgb(300 0 0 / 1), black)", 128, 0, 0)]
+    [InlineData("color-mix(in srgb, rgb(from red 300 0 0), black)", 150, 0, 0)]
+    [InlineData("color-mix(in srgb, hwb(120 -20% 10%), white)", 128, 242, 128)]
+    [InlineData("color-mix(in srgb, hwb(from lime h -20% 10%), white)", 102, 242, 102)]
+    [InlineData("hsl(120 150% 40% / 1)", 0, 204, 0)]
+    [InlineData("hsl(from lime h 150% 40%)", 0, 255, 0)]
+    [InlineData("hwb(120 130% 10%)", 237, 237, 237)]
+    public void OnlyAWrittenChannelIsHeldToItsRange(string value, int r, int g, int b) => AssertClose(value, r, g, b);
+
+    /// <summary>A mix has a lightness in the range that a written colour has.</summary>
+    [Theory]
+    [InlineData("oklab(from color-mix(in oklab, color(srgb 2 2 2), white) calc(l * 0.5) a b)")]
+    [InlineData("oklab(from color-mix(in oklab, color(srgb -2 -2 -2), black) calc(l + 0.5) a b)")]
+    public void TheLightnessOfAMixIsClamped(string value) => AssertClose(value, 99, 99, 99);
+
+    /// <summary>The text of an element can have such a colour, too.</summary>
+    [Fact]
+    public void CurrentColorCanBeOutsideSrgb()
+    {
+        Assert.Equal(
+            CssColor4.NormalizeColorFunctions("color-mix(in oklab, oklch(70% 0.3 150), white)"),
+            CssColor4.NormalizeColorFunctions("color-mix(in oklab, currentcolor, white)", "oklch(70% 0.3 150)"));
     }
 
     // ---------------------------------------------------------------- gamut mapping
@@ -584,7 +664,7 @@ public sealed class CssColor4Tests
     /// CSS Color 4 §13.2. Clipping each channel independently shifts hue as well as saturation, and
     /// does it most on exactly the colours a wide-gamut notation exists to express: the naive clip
     /// of <c>oklch(0.8 0.4 0)</c> is a flat <c>rgb(255, 0, 179)</c>, where reducing chroma keeps the
-    /// hue and lands where a browser puts it.
+    /// hue. Chromium 158 clips all the same.
     /// </summary>
     [Fact]
     public void OutOfGamutColorsAreMappedRatherThanClipped()
@@ -593,6 +673,22 @@ public sealed class CssColor4Tests
         Assert.NotEqual((255, 0, 179), (mapped.R, mapped.G, mapped.B));
         AssertClose("oklch(0.8 0.4 0)", 255, 146, 186, tolerance: 6);
     }
+
+    /// <summary>That is also why a lightness of 100% is white and one of 0% is black, whatever the chroma, as
+    /// WPT has it in lch-009, lch-010 and oklch-010.</summary>
+    [Theory]
+    [InlineData("lch(100% 110 60)", 255)]
+    [InlineData("lch(0% 110 60)", 0)]
+    [InlineData("oklch(0% 1.1 60)", 0)]
+    public void TheEndsOfLightnessAreWhiteAndBlack(string value, int grey) => AssertClose(value, grey, grey, grey);
+
+    /// <summary>In <c>rgb()</c>, <c>hsl()</c> and <c>hwb()</c> a colour does not leave sRGB, and a channel that is
+    /// calculated beyond its end stays there. So does Chromium.</summary>
+    [Theory]
+    [InlineData("rgb(from gold calc(r + 30) g b)", 255, 215, 0)]
+    [InlineData("hsl(from lime h calc(s * 1.1) l)", 0, 255, 0)]
+    [InlineData("hwb(from gold h calc(w - 20) b)", 255, 207, 0)]
+    public void AChannelOfSrgbIsClipped(string value, int r, int g, int b) => AssertClose(value, r, g, b);
 
     /// <summary>And nothing sRGB can already show may move, which is the property that makes the
     /// mapper safe to run on every conversion.</summary>

@@ -137,7 +137,23 @@ public static class CssColor4
     /// </summary>
     public static bool TryParse(string? text, out (double R, double G, double B, double A) rgba)
     {
+        if (!TryRead(text, out rgba, out var space))
+            return false;
+
+        var (r, g, b) = space.Fit(rgba.R, rgba.G, rgba.B);
+        rgba = (r, g, b, rgba.A);
+        return true;
+    }
+
+    /// <summary>
+    /// Reads what <see cref="TryParse"/> does, but leaves a colour outside sRGB as it is, with channels below 0 or above
+    /// 255. A mix of it or another colour relative to it starts from there, and only the result has to fit.
+    /// </summary>
+    /// <param name="space">The space that the colour comes from.</param>
+    private static bool TryRead(string? text, out Rgba rgba, [NotNullWhen(true)] out CssColorSpace? space)
+    {
         rgba = default;
+        space = null;
         if (string.IsNullOrWhiteSpace(text))
             return false;
 
@@ -162,7 +178,9 @@ public static class CssColor4
         _depth++;
         try
         {
-            return name == "color-mix" ? TryParseColorMix(body, out rgba) : TryParseComponents(name, body, out rgba);
+            return name == "color-mix"
+                ? TryParseColorMix(body, out rgba, out space)
+                : TryParseComponents(name, body, out rgba, out space);
         }
         finally
         {
@@ -193,9 +211,11 @@ public static class CssColor4
     /// g b)</c> binds red's display-p3 coordinates, not its sRGB ones, which is the whole point of
     /// the syntax and the part that cannot be faked by string substitution.
     /// </remarks>
-    private static bool TryParseComponents(string name, string body, out Rgba rgba)
+    private static bool TryParseComponents(
+        string name, string body, out Rgba rgba, [NotNullWhen(true)] out CssColorSpace? space)
     {
         rgba = default;
+        space = CssColorSpace.OfFunction(name);
 
         var (originToken, origin) = (string.Empty, default(Rgba));
         var isRelative = StartsWithKeyword(body, "from");
@@ -219,7 +239,6 @@ public static class CssColor4
         if (!TrySplitComponents(body, out var parts, out var alphaToken))
             return false;
 
-        var space = CssColorSpace.OfFunction(name);
         if (name == "color" && parts.Count > 0)
         {
             space = CssColorSpace.OfName(parts[0].ToLowerInvariant());
@@ -243,21 +262,16 @@ public static class CssColor4
         if (alphaToken is not null && !TryComponent(alphaToken, channels, percentReference: 1.0, out alpha))
             return false;
 
-        // CSS Color 4 §8.2/§9.2 clamp lightness to the reference range, and the tests say so
-        // directly: oklab-l-over-1-1 asserts `oklab(1.5 0.5 0.2)` renders as `oklab(1 0.5 0.2)`.
-        // Without the clamp an over-1 lightness reached the gamut mapper's "L >= 1 is white"
-        // short-circuit while the in-range twin did not, and the two painted different colours.
-        if (space.Channels[0] == 'l')
-            components[0] = Clamp(components[0], 0, space.PercentReference(0)!.Value);
-
-        // A negative chroma is clamped rather than reflected through the hue (§9.3).
-        if (space.Channels[1] == 'c')
-            components[1] = Math.Max(components[1], 0);
-
-        if (space.Channels == "hsl")
+        // What is written in rgb(), hsl() and hwb() is held to the range of sRGB, but whiteness and blackness above 100%
+        // name the grey of their relation. What comes from another colour is not: `hsl(from color(display-p3 0 1 0) h s l)`
+        // has a saturation of 302%, and is that green again.
+        if (!isRelative && space.IsSrgb)
         {
-            components[1] = Clamp(components[1], 0, 100);
-            components[2] = Clamp(components[2], 0, 100);
+            for (var index = 0; index < 3; index++)
+            {
+                if (space.PercentReference(index) is { } reference)
+                    components[index] = Clamp(components[index], 0, name == "hwb" ? double.MaxValue : reference);
+            }
         }
 
         var (r, g, b) = space.ToRgb(components);
@@ -415,13 +429,12 @@ public static class CssColor4
     /// reads it: integer channels, alpha to three decimals, invariant culture.</summary>
     private static string Format(Rgba rgba)
     {
-        var r = (int)Math.Round(Clamp(rgba.R, 0, 255), MidpointRounding.AwayFromZero);
-        var g = (int)Math.Round(Clamp(rgba.G, 0, 255), MidpointRounding.AwayFromZero);
-        var b = (int)Math.Round(Clamp(rgba.B, 0, 255), MidpointRounding.AwayFromZero);
-        var a = Clamp(rgba.A, 0, 1);
+        var r = (int)Math.Round(rgba.R, MidpointRounding.AwayFromZero);
+        var g = (int)Math.Round(rgba.G, MidpointRounding.AwayFromZero);
+        var b = (int)Math.Round(rgba.B, MidpointRounding.AwayFromZero);
         return string.Create(
             CultureInfo.InvariantCulture,
-            $"rgba({r}, {g}, {b}, {a.ToString("0.###", CultureInfo.InvariantCulture)})");
+            $"rgba({r}, {g}, {b}, {rgba.A.ToString("0.###", CultureInfo.InvariantCulture)})");
     }
 
     // ---------------------------------------------------------------- scanning
@@ -589,9 +602,11 @@ public static class CssColor4
     /// hue circle to travel; <c>shorter</c> is the default and the other three are supported because
     /// picking the wrong arc is a visible error, not a rounding one.
     /// </remarks>
-    private static bool TryParseColorMix(string body, out Rgba rgba)
+    private static bool TryParseColorMix(
+        string body, out Rgba rgba, [NotNullWhen(true)] out CssColorSpace? space)
     {
         rgba = default;
+        space = null;
 
         var arguments = SplitTopLevel(body, ',');
         if (arguments.Count != 3)
@@ -601,7 +616,10 @@ public static class CssColor4
         if (head.Length < 2 || !head[0].Equals("in", StringComparison.OrdinalIgnoreCase))
             return false;
 
-        var space = head[1].ToLowerInvariant();
+        space = SpaceToMixIn(head[1].ToLowerInvariant());
+        if (space is null)
+            return false;
+
         var hueMethod = "shorter";
         if (head.Length >= 4 && head[3].Equals("hue", StringComparison.OrdinalIgnoreCase))
             hueMethod = head[2].ToLowerInvariant();
@@ -644,10 +662,8 @@ public static class CssColor4
         p1 /= total;
         p2 /= total;
 
-        if (!TryMixInSpace(space, hueMethod, first, second, p1, p2, out var mixed))
-            return false;
-
-        rgba = (mixed.R, mixed.G, mixed.B, Clamp(mixed.A * alphaScale, 0, 1));
+        rgba = MixInSpace(space, hueMethod, first, second, p1, p2);
+        rgba.A = Clamp(rgba.A * alphaScale, 0, 1);
         return true;
     }
 
@@ -705,7 +721,7 @@ public static class CssColor4
             token = _currentColor;
         }
 
-        if (TryParse(token, out color))
+        if (TryRead(token, out color, out _))
             return true;
 
         if (CssValueParser.TryParseColor(token, out var parsed))
@@ -718,14 +734,19 @@ public static class CssColor4
         return false;
     }
 
-    private static bool TryMixInSpace(
-        string space, string hueMethod,
-        MixOperand first, MixOperand second,
-        double p1, double p2,
-        out Rgba mixed)
+    /// <summary>The space that a <c>color-mix()</c> knows by that name, in lower case, or null.</summary>
+    private static CssColorSpace? SpaceToMixIn(string name) => name switch
     {
-        mixed = default;
+        // On the scale of rgb(), where half of 72 and 255 is 163.5, and not a trifle less, which would be rounded down.
+        "srgb" => CssColorSpace.OfFunction("rgb"),
+        "srgb-linear" or "xyz" or "xyz-d65" or "xyz-d50" => CssColorSpace.OfName(name),
+        "lab" or "lch" or "oklab" or "oklch" or "hsl" or "hwb" => CssColorSpace.OfFunction(name),
+        _ => null,
+    };
 
+    private static Rgba MixInSpace(
+        CssColorSpace space, string hueMethod, MixOperand first, MixOperand second, double p1, double p2)
+    {
         // CSS Color 4 §12.3: a colour counts for its alpha as well as its percentage, so that mixing in
         // `transparent` fades the other colour and does not blacken it. Channels are premultiplied by
         // their alpha, mixed, and divided by the alpha of the result, which comes to these weights. If
@@ -734,39 +755,27 @@ public static class CssColor4
         var w1 = alpha > 0 ? first.Color.A * p1 / alpha : 0;
         var w2 = alpha > 0 ? second.Color.A * p2 / alpha : 0;
 
-        // The channels of rgb() are those of srgb, and half of 255 is just that.
-        var mixingSpace = space switch
-        {
-            "srgb" => CssColorSpace.OfFunction("rgb"),
-            "srgb-linear" or "xyz" or "xyz-d65" or "xyz-d50" => CssColorSpace.OfName(space),
-            "lab" or "lch" or "oklab" or "oklch" or "hsl" or "hwb" => CssColorSpace.OfFunction(space),
-            _ => null,
-        };
-        if (mixingSpace is null)
-            return false;
-
-        var a = mixingSpace.FromRgb(first.Color.R, first.Color.G, first.Color.B);
-        var b = mixingSpace.FromRgb(second.Color.R, second.Color.G, second.Color.B);
+        var a = space.FromRgb(first.Color.R, first.Color.G, first.Color.B);
+        var b = space.FromRgb(second.Color.R, second.Color.G, second.Color.B);
         var components = new double[3];
         for (var index = 0; index < 3; index++)
             components[index] = (a[index] * w1) + (b[index] * w2);
 
-        if (mixingSpace.HueIndex >= 0)
+        if (space.HueIndex >= 0)
         {
             // A hue is an angle and not an amount, so it goes by the percentages alone. A colour
             // without one takes the other's (§12.2), and only then is the arc between them chosen:
             // the longer one from a hue to itself is the whole circle. If neither has a hue, nor
             // does the mix, and a missing component is 0.
-            var hueA = HueOf(mixingSpace, first.Written, a);
-            var hueB = HueOf(mixingSpace, second.Written, b);
-            components[mixingSpace.HueIndex] = (hueA ?? hueB) is { } from && (hueB ?? hueA) is { } to
+            var hueA = HueOf(space, first.Written, a);
+            var hueB = HueOf(space, second.Written, b);
+            components[space.HueIndex] = (hueA ?? hueB) is { } from && (hueB ?? hueA) is { } to
                 ? InterpolateHue(from, to, p2, hueMethod)
                 : 0;
         }
 
-        var rgb = mixingSpace.ToRgb(components);
-        mixed = (rgb.R, rgb.G, rgb.B, alpha);
-        return true;
+        var (red, green, blue) = space.ToRgb(components);
+        return (red, green, blue, alpha);
     }
 
     /// <summary>The least chroma that has a hue, in <c>lch()</c> and <c>oklch()</c> alike. Chromium draws
@@ -792,9 +801,7 @@ public static class CssColor4
     /// towards pink, as it does in a browser. <c>none</c> is no hue in any space, whatever the chroma.
     /// </para>
     /// <para>
-    /// Any other colour has the hue it converts to, even if it is written with one. The two differ only
-    /// outside sRGB, where the conversion starts from the colour it was mapped to, and the written hue
-    /// would not go with that colour's lightness and chroma.
+    /// Any other colour has the hue it converts to, which is the one it is written with, if it is in the same space.
     /// </para>
     /// </remarks>
     private static double? HueOf(CssColorSpace space, string written, double[] converted)
