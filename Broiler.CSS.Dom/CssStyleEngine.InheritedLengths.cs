@@ -82,12 +82,12 @@ public sealed partial class CssStyleEngine
     /// <summary>The font size of an element in the renderer.</summary>
     /// <param name="Px">It in px, or null if only the renderer can know it.</param>
     /// <param name="Keyword">
-    /// The size of the keyword that it is, as it is <c>medium</c> initially. That is what is inherited then, and in a
-    /// monospace font it is smaller.
+    /// The keyword that it is, as it is <c>medium</c> initially, or null. That is what is inherited then, and in a
+    /// monospace font it has another size.
     /// </param>
-    private readonly record struct RendererFontSize(double? Px, double? Keyword, bool IsMonospace)
+    private readonly record struct RendererFontSize(double? Px, string? Keyword, bool IsMonospace)
     {
-        public static readonly RendererFontSize Initial = new(InitialFontSizePx, InitialFontSizePx, IsMonospace: false);
+        public static readonly RendererFontSize Initial = new(InitialFontSizePx, "medium", IsMonospace: false);
     }
 
     /// <summary>
@@ -149,7 +149,7 @@ public sealed partial class CssStyleEngine
         var (px, keyword, _) = inherited;
         if (style.TryGetValue("font-size", out var declared))
         {
-            keyword = AbsoluteSizeKeywordPx.TryGetValue(declared.Trim(), out var size) ? size : null;
+            keyword = KeywordFontSizes.ContainsKey(declared.Trim()) ? declared.Trim() : null;
             px = TryResolveFontSizePx(declared.Trim(), inherited.Px, () => RootFontSizePx(parent, []), out var resolved) ? resolved : null;
         }
         else if (IsKeyword(element?.LocalName, "font") && Attr(element!, "size") is not null)
@@ -160,9 +160,9 @@ public sealed partial class CssStyleEngine
         else if (CssDocumentMode.QuirksMode && IsKeyword(element?.LocalName, "table"))
         {
             // In quirks mode a table does not inherit the font size (HTML Rendering, Tables).
-            keyword = InitialFontSizePx;
+            keyword = RendererFontSize.Initial.Keyword;
         }
 
-        return new(keyword is { } ofKeyword ? ofKeyword * (isMonospace ? 13.0 / 16.0 : 1) : px, keyword, isMonospace);
+        return new(keyword is null ? px : KeywordFontSizePx(keyword, isMonospace), keyword, isMonospace);
     }
 }
