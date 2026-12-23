@@ -1151,7 +1151,8 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
                 computed.TryAdd(property, value);
         }
 
-        ApplyApproximateFormControlComputedSizes(computed, element);
+        if (pseudoElement is null)
+            ApplyApproximateFormControlComputedSizes(computed, element);
 
         // 9. The flow-relative names. A full style finds them by its flow when it is asked for them. That is the
         // flow of the parent's style and what the element declares, so no search up the tree is needed for it. The
@@ -2390,7 +2391,7 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
     internal static bool TryReadBehindSlotted(string text, out string? pseudoElement)
     {
         pseudoElement = NormalizePseudoElement(text);
-        return text.Length == 0 || pseudoElement is "::before" or "::after" or "::marker" or "::backdrop";
+        return text.Length == 0 || pseudoElement is "::before" or "::after" or "::marker" or "::placeholder" or "::backdrop";
     }
 
     /// <summary>
@@ -2444,6 +2445,8 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
         {
             null => true,
             "::first-line" or "::first-letter" => IsFirstLineOrLetterProperty(propertyName),
+            // The text of a placeholder runs like what is typed in its place, whatever the page says (CSS Pseudo 4).
+            "::placeholder" => propertyName is not ("direction" or "text-orientation" or "writing-mode"),
             _ => true,
         };
 
@@ -2494,6 +2497,10 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
             return "::backdrop";
         if (pseudoElement.Equals("::marker", StringComparison.OrdinalIgnoreCase))
             return "::marker";
+        // The second is its old name, which many style sheets still have next to the other.
+        if (pseudoElement.Equals("::placeholder", StringComparison.OrdinalIgnoreCase) ||
+            pseudoElement.Equals("::-webkit-input-placeholder", StringComparison.OrdinalIgnoreCase))
+            return "::placeholder";
 
         return null;
     }

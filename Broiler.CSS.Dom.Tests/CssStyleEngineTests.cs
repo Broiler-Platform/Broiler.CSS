@@ -2545,6 +2545,7 @@ public sealed class CssStyleEngineTests
     [InlineData("::selection")]
     [InlineData("::backdrop")]
     [InlineData("::marker")]
+    [InlineData("::placeholder")]
     public void GetCascadedStyle_Projects_Generic_Pseudo_Elements(string pseudoElement)
     {
         var (_, _, body) = NewDocument();
@@ -2562,6 +2563,7 @@ public sealed class CssStyleEngineTests
     [InlineData("::backdrop")]
     [InlineData("::before")]
     [InlineData("::marker")]
+    [InlineData("::placeholder")]
     public void GetCascadedStyle_Matches_Bare_Pseudo_Element_As_Universal(string pseudoElement)
     {
         // A bare pseudo-element selector (e.g. `::backdrop { … }`) is equivalent
@@ -3053,6 +3055,7 @@ public sealed class CssStyleEngineTests
     [Theory]
     [InlineData("a:marker", "::marker")]
     [InlineData("a:selection", "::selection")]
+    [InlineData("a:placeholder", "::placeholder")]
     public void Other_Pseudo_Elements_Have_No_One_Colon_Spelling(string selector, string pseudoElement) =>
         Assert.False(EngineWith(selector + " { color: red; }")
             .GetCascadedDeclaredValues(LinkTitledWithTwoColons(), pseudoElement).ContainsKey("color"));
