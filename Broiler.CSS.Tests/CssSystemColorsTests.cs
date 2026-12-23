@@ -54,10 +54,24 @@ public sealed class CssSystemColorsTests
     [InlineData("Field", 59, 59, 59)]
     [InlineData("FieldText", 255, 255, 255)]
     [InlineData("ButtonText", 255, 255, 255)]
-    public void Resolves_Dark_Palette_When_Scheme_Is_Dark(string name, byte r, byte g, byte b)
+    [InlineData("ButtonFace", 107, 107, 107)]
+    [InlineData("ButtonBorder", 255, 255, 255)]
+    [InlineData("LinkText", 158, 158, 255)]
+    [InlineData("VisitedText", 208, 173, 240)]
+    [InlineData("ActiveText", 255, 0, 0)]
+    [InlineData("GrayText", 128, 128, 128)]
+    [InlineData("Highlight", 0, 65, 198, 204)]
+    [InlineData("HighlightText", 255, 255, 255)]
+    [InlineData("SelectedItem", 153, 200, 255)]
+    [InlineData("SelectedItemText", 59, 59, 59)]
+    [InlineData("AccentColor", 0, 117, 255)]
+    [InlineData("AccentColorText", 255, 255, 255)]
+    [InlineData("Mark", 255, 255, 0)]
+    [InlineData("MarkText", 0, 0, 0)]
+    public void Resolves_Dark_Palette_When_Scheme_Is_Dark(string name, byte r, byte g, byte b, byte alpha = 255)
     {
         Assert.True(CssSystemColors.TryResolve(name, CssColorScheme.Dark, out var color));
-        Assert.Equal(new CssColor(r, g, b), color);
+        Assert.Equal(new CssColor(r, g, b, alpha), color);
     }
 
     [Fact]
@@ -78,10 +92,21 @@ public sealed class CssSystemColorsTests
     [InlineData("WindowText", "CanvasText")]
     [InlineData("MenuText", "CanvasText")]
     [InlineData("InfoText", "CanvasText")]
+    [InlineData("CaptionText", "CanvasText")]
+    [InlineData("ActiveCaption", "Canvas")]
+    [InlineData("InactiveCaption", "Canvas")]
+    [InlineData("AppWorkspace", "Canvas")]
+    [InlineData("InfoBackground", "Canvas")]
     [InlineData("ThreeDFace", "ButtonFace")]
     [InlineData("ButtonHighlight", "ButtonFace")]
+    [InlineData("ButtonShadow", "ButtonFace")]
     [InlineData("WindowFrame", "ButtonBorder")]
     [InlineData("ActiveBorder", "ButtonBorder")]
+    [InlineData("InactiveBorder", "ButtonBorder")]
+    [InlineData("ThreeDShadow", "ButtonBorder")]
+    [InlineData("ThreeDDarkShadow", "ButtonBorder")]
+    [InlineData("ThreeDLightShadow", "ButtonBorder")]
+    [InlineData("ThreeDHighlight", "ButtonBorder")]
     [InlineData("InactiveCaptionText", "GrayText")]
     public void Deprecated_Keywords_Alias_Current_System_Colors(string deprecated, string current)
     {
@@ -115,6 +140,16 @@ public sealed class CssSystemColorsTests
         Assert.False(CssSystemColors.TryResolve(name!, out _));
         Assert.False(CssSystemColors.IsSystemColor(name!));
     }
+
+    [Theory]
+    [InlineData("linear-gradient(canvas, red)", true)]
+    [InlineData("1px solid BUTTONTEXT", true)]
+    [InlineData("url(menu.png)", true)]
+    [InlineData("inherit", false)]
+    [InlineData("1px solid rgb(1, 2, 3)", false)]
+    [InlineData("", false)]
+    public void MayBeIn_Finds_A_Name_Anywhere(string value, bool expected) =>
+        Assert.Equal(expected, CssSystemColors.MayBeIn(value));
 
     [Fact]
     public void IsSystemColor_Recognises_Current_And_Deprecated_Keywords()

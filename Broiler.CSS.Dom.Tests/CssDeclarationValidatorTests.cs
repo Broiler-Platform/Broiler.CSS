@@ -171,6 +171,11 @@ public sealed class CssDeclarationValidatorTests
     [InlineData("overflow-inline", "auto", true)]
     [InlineData("overflow-block", "auto auto", false)]
     [InlineData("overflow-inline", "none", false)]
+    [InlineData("overflow", "Overlay", true)]
+    [InlineData("overflow", "hidden overlay", true)]
+    [InlineData("overflow-x", "overlay", true)]
+    [InlineData("overflow-block", "overlay", true)]
+    [InlineData("overflow-y", "overlay overlay", false)]
     [InlineData("overscroll-behavior", "contain none", true)]
     [InlineData("overscroll-behavior", "chain", true)]
     [InlineData("overscroll-behavior", "none none none", false)]
@@ -379,7 +384,7 @@ public sealed class CssDeclarationValidatorTests
     [InlineData("width", "{ a: var(--x)", true)]                          // the end closes it
     [InlineData("transition", "{ }", false)]
     [InlineData("--custom", "a { b } c", true)]
-    [InlineData("transform", "translate({ a: b })", true)]                // the block is the function's
+    [InlineData("transform", "translate({ a: b })", false)]
     [InlineData("content", "\"{}\" '{'", true)]
     [InlineData("font-family", "a\\{b\\}", true)]
     [InlineData("background-image", "url(a{b}.png)", true)]

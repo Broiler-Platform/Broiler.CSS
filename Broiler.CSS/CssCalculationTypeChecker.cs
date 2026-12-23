@@ -40,6 +40,10 @@ internal ref struct CssCalculationTypeChecker
     private int _nesting;
     private bool _hasSubstitution;
 
+    // A percentage is as good as a length in a calculation, but not every property that takes the one takes the other.
+    private bool _hasLength;
+    private bool _hasPercentage;
+
     private CssCalculationTypeChecker(string text) => _text = text;
 
     /// <summary>
@@ -61,6 +65,48 @@ internal ref struct CssCalculationTypeChecker
         return (!name.IsEmpty && checker.TryReadFunction(name, out var type) &&
             type == Length && checker._position == text.Length) || checker._hasSubstitution;
     }
+
+    /// <summary>
+    /// What the math function <paramref name="text"/>, which is in lower case, comes out as. Null if it has a function in
+    /// it that is only substituted later.
+    /// </summary>
+    public static CssValueTypes? TypesOfFunction(string text)
+    {
+        var checker = new CssCalculationTypeChecker(text);
+        var isValid = checker.TryReadFunction(checker.ReadName(), out var type) && checker._position == text.Length;
+        if (checker._hasSubstitution)
+            return null;
+        if (!isValid)
+            return CssValueTypes.None;
+
+        // A number is rounded where an integer is asked for.
+        return type switch
+        {
+            Number => CssValueTypes.Number | CssValueTypes.Integer,
+            Length when checker._hasPercentage =>
+                checker._hasLength ? CssValueTypes.LengthAndPercentage : CssValueTypes.Percentage,
+            _ => TypesOf(type),
+        };
+    }
+
+    /// <summary>What a dimension with <paramref name="unit"/> is, which can be <c>%</c>.</summary>
+    public static CssValueTypes TypesOfUnit(ReadOnlySpan<char> unit) => unit switch
+    {
+        "%" => CssValueTypes.Percentage,
+        "fr" => CssValueTypes.Flex,
+        _ => TypeOf(unit) is { } type ? TypesOf(type) : CssValueTypes.None,
+    };
+
+    private static CssValueTypes TypesOf(long type) => type switch
+    {
+        Length => CssValueTypes.Length,
+        Angle => CssValueTypes.Angle,
+        Time => CssValueTypes.Time,
+        Resolution => CssValueTypes.Resolution,
+        _ => CssValueTypes.None,
+    };
+
+    public static bool IsMathFunction(ReadOnlySpan<char> name) => !name.IsEmpty && ArgumentsOf(name) is not null;
 
     /// <summary>The type of <paramref name="unit"/>, which can be <c>%</c>, or null if there is no such unit.</summary>
     private static long? TypeOf(ReadOnlySpan<char> unit) => unit switch
@@ -166,6 +212,8 @@ internal ref struct CssCalculationTypeChecker
             return false;
 
         type = found;
+        _hasPercentage |= unit is "%";
+        _hasLength |= found == Length && unit is not "%";
         return true;
     }
 
@@ -176,10 +224,12 @@ internal ref struct CssCalculationTypeChecker
         if (Current != '(' || _nesting == MaxNesting)
             return false;
 
-        if (name is "anchor-size")
+        // The second counts only in a calculation, as the properties that take it by itself are few.
+        if (name is "anchor-size" || (name is "anchor" && _nesting > 0))
         {
             // A length, whatever its arguments are.
             type = Length;
+            _hasLength = true;
             _position = CssSyntax.FindMatching(_text, _position, '(', ')') + 1;
             return _position > 0;
         }

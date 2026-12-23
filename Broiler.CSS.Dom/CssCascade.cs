@@ -53,6 +53,12 @@ public sealed class CssComputedStyle(IReadOnlyDictionary<string, string> propert
     internal CssFlow? Flow { get; init; }
 
     /// <summary>
+    /// The font size of the element, by which its children have theirs. The text in the map does not say what it goes back
+    /// to. Not known for the sparse projection that leaves an <c>inherit</c> to who asks for it.
+    /// </summary>
+    internal CssFontSize FontSize { get; init; } = CssFontSize.Initial;
+
+    /// <summary>
     /// The initial values of properties that the map leaves out if nothing sets them. These are more than a hundred, and
     /// styling took 15 % longer with a copy of them in each style.
     /// </summary>
