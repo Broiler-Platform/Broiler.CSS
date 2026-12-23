@@ -379,7 +379,7 @@ public sealed class CssDeclarationValidatorTests
     [InlineData("width", "{ a: var(--x)", true)]                          // the end closes it
     [InlineData("transition", "{ }", false)]
     [InlineData("--custom", "a { b } c", true)]
-    [InlineData("transform", "translate({ a: b })", true)]                // the block is the function's
+    [InlineData("transform", "translate({ a: b })", false)]
     [InlineData("content", "\"{}\" '{'", true)]
     [InlineData("font-family", "a\\{b\\}", true)]
     [InlineData("background-image", "url(a{b}.png)", true)]

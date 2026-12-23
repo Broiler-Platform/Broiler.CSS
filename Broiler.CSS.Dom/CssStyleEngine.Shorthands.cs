@@ -630,7 +630,7 @@ public sealed partial class CssStyleEngine
                 position = part.ToLowerInvariant();
             else if (type is null && IsCounterStyle(part))
                 type = IsAcceptableDeclarationValue("list-style-type", part) ? part.ToLowerInvariant() : part;
-            else if (image is null && IsImagePart(part))
+            else if (image is null && part.Contains('('))
                 image = part;
             else
                 return null;
@@ -736,6 +736,58 @@ public sealed partial class CssStyleEngine
             parts.Add(last);
 
         return parts;
+    }
+
+    /// <summary>
+    /// <paramref name="value"/> with white space between any two of its parts, which is where the shorthands
+    /// are split. A style sheet can leave it out next to a function, a string or a hash, as in
+    /// <c>calc(1px + 1em)0</c>.
+    /// </summary>
+    private static string SeparateParts(string value)
+    {
+        StringBuilder? separated = null;
+        var copied = 0;
+        var depth = 0;
+        for (var index = 0; index < value.Length; index++)
+        {
+            var character = value[index];
+            var isString = character is '"' or '\'';
+
+            // A part starts with one of these,
+            if (depth == 0 && (isString || character == '#'))
+                SeparateAt(index);
+
+            if (isString)
+            {
+                while (++index < value.Length && value[index] != character)
+                    index += value[index] == '\\' ? 1 : 0;
+            }
+            else if (character == '\\')
+            {
+                index++;
+            }
+            else if (character is '(' or ')')
+            {
+                depth += character == '(' ? 1 : -1;
+            }
+
+            // and ends with one of these.
+            if (depth == 0 && (isString || character == ')'))
+                SeparateAt(index + 1);
+        }
+
+        return separated is null ? value : separated.Append(value, copied, value.Length - copied).ToString();
+
+        void SeparateAt(int position)
+        {
+            if (position <= copied || position >= value.Length || IsBetweenParts(value[position - 1]) || IsBetweenParts(value[position]))
+                return;
+
+            (separated ??= new StringBuilder(value.Length + 8)).Append(value, copied, position - copied).Append(' ');
+            copied = position;
+        }
+
+        static bool IsBetweenParts(char character) => char.IsWhiteSpace(character) || character is ',' or '/';
     }
 
     /// <summary>
