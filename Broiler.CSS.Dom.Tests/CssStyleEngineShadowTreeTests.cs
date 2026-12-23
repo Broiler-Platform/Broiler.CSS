@@ -175,6 +175,7 @@ public sealed class CssStyleEngineShadowTreeTests
     [InlineData("::slotted(.note):before", "::before", "note")]
     [InlineData(":host(.wide) .bar ::slotted(*)::after", "::after", "tab")]
     [InlineData("::slotted(p)::marker", "::marker", "note tab")]
+    [InlineData("::slotted(p)::placeholder", "::placeholder", "note tab")]
     [InlineData("::slotted(p)::first-line", "::first-line", "")]
     [InlineData("::slotted(p)::selection", "::selection", "")]
     [InlineData(":host::before", "::before", "host")]
