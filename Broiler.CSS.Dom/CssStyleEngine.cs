@@ -491,6 +491,11 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
     /// does not know that keyword in these two, so they have the color of the text here. Where no declaration has
     /// one the keyword stays: the color can come from an attribute, which is not in the cascade.
     /// </para>
+    /// <para>
+    /// A <c>border-spacing</c> that is inherited is left out, as the renderer inherits by itself and knows the
+    /// <c>cellspacing</c> of a table around. It is here on an element with such an attribute of its own, which the
+    /// renderer would let count over it.
+    /// </para>
     /// </remarks>
     public IReadOnlyDictionary<string, string> GetCascadedStyle(
         DomElement element,
@@ -649,6 +654,7 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
         // the others. It fills in every longhand that is missing, so it comes before step 4, which removes
         // those that a keyword resets to nothing. Then `all`, for the properties that nothing else sets.
         ExpandPhysicalShorthands(computed);
+        SettleInheritedSpacing(computed, element, pseudoElement, parentProps);
         ExpandAll(computed, pseudoElement, parentProps);
 
         // 4. CSS-wide keywords (initial/unset/revert resolved; inherit preserved here), and attr() length

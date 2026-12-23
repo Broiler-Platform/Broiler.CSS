@@ -165,4 +165,53 @@ public sealed partial class CssStyleEngine
 
         return new(keyword is null ? px : KeywordFontSizePx(keyword, isMonospace), keyword, isMonospace);
     }
+
+    // ---- The spacing of a table in the renderer -----------------------------
+
+    private const string BorderSpacing = "border-spacing";
+
+    /// <summary>
+    /// Settles what the renderer is told of the <c>border-spacing</c> in <paramref name="style"/>, the cascaded style of an
+    /// element or of its pseudo-element, if that is inherited. The renderer inherits by itself, and it alone knows a spacing
+    /// that comes from the <c>cellspacing</c> of a table. But it puts such an attribute of the element over what that
+    /// inherits, so there it is told of the inherited spacing.
+    /// </summary>
+    /// <remarks>
+    /// If that comes from an attribute as well, the renderer is not told, and the one of the element counts. Chromium has
+    /// the other one there.
+    /// </remarks>
+    private void SettleInheritedSpacing(
+        Dictionary<string, string> style,
+        DomElement element,
+        string? pseudoElement,
+        Lazy<IReadOnlyDictionary<string, string>?> parentProps)
+    {
+        var declared = style.GetValueOrDefault(BorderSpacing) ?? style.GetValueOrDefault(All);
+        if (!IsKeyword(declared, "inherit") && !IsKeyword(declared, "unset"))
+            return;
+
+        style.Remove(BorderSpacing);
+        if (pseudoElement is null && Attr(element, "cellspacing") is not null && !HasSpacingFromAttribute(ParentOf(element)))
+            style[BorderSpacing] = parentProps.Value?.GetValueOrDefault(BorderSpacing) ?? CssInitialValues[BorderSpacing];
+    }
+
+    /// <summary>
+    /// Whether the renderer has the spacing of <paramref name="element"/> from a <c>cellspacing</c>, its own or one further
+    /// up, and not from a declaration.
+    /// </summary>
+    private bool HasSpacingFromAttribute(DomElement? element)
+    {
+        for (; element is not null; element = ParentOf(element))
+        {
+            // The style of one that declares no spacing is not needed, and may not be known yet.
+            var declared = GetCascadedDeclarationMap(element, null, includeInlineStyle: true).Values;
+            if ((declared.ContainsKey(BorderSpacing) || declared.ContainsKey(All)) &&
+                GetCascadedStyle(element, includeInlineStyle: true).ContainsKey(BorderSpacing))
+                return false;
+            if (Attr(element, "cellspacing") is not null)
+                return true;
+        }
+
+        return false;
+    }
 }
