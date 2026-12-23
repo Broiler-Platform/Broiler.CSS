@@ -371,7 +371,7 @@ public static class CssSyntax
     /// ends at <paramref name="end"/>, and the white space behind it at <paramref name="close"/>. The url is
     /// invalid if anything but a <c>)</c> is there.
     /// </summary>
-    private static bool TryReadUrl(string text, int open, out int end, out int close)
+    internal static bool TryReadUrl(string text, int open, out int end, out int close)
     {
         end = close = open;
         if (open < 3 || string.Compare(text, open - 3, "url", 0, 3, StringComparison.OrdinalIgnoreCase) != 0)

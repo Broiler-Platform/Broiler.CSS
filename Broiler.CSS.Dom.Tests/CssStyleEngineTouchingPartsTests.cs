@@ -110,10 +110,10 @@ public sealed class CssStyleEngineTouchingPartsTests
     // What is in a function goes with it.
     [InlineData("background-image", "linear-gradient(red 25%50%,blue)")]
     [InlineData("background-image", "url(100%auto.png)")]
-    // No CSS.
-    [InlineData("margin-top", "2px(3px)")]
-    [InlineData("filter", "progid:DXImageTransform.Microsoft.Alpha(opacity=50)")]
-    [InlineData("filter", "$a+$b")]
+    // No CSS, for a property that takes any value, as the engine does not know it.
+    [InlineData("behavior", "2px(3px)")]
+    [InlineData("behavior", "progid:DXImageTransform.Microsoft.Alpha(opacity=50)")]
+    [InlineData("behavior", "$a+$b")]
     // The text of a custom property is its value.
     [InlineData("--c", "100%auto")]
     public void Nothing_Else_Does(string property, string value) =>

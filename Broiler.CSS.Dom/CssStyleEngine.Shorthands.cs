@@ -630,7 +630,7 @@ public sealed partial class CssStyleEngine
                 position = part.ToLowerInvariant();
             else if (type is null && IsCounterStyle(part))
                 type = IsAcceptableDeclarationValue("list-style-type", part) ? part.ToLowerInvariant() : part;
-            else if (image is null && IsImagePart(part))
+            else if (image is null && part.Contains('('))
                 image = part;
             else
                 return null;
@@ -736,6 +736,29 @@ public sealed partial class CssStyleEngine
             parts.Add(last);
 
         return parts;
+    }
+
+    /// <summary>
+    /// <paramref name="value"/> with white space between any two of its parts (<see cref="EndOfPart"/>). A style sheet
+    /// can leave it out in most places, as in <c>calc(1px + 1em)0</c>.
+    /// </summary>
+    private static string SeparateParts(string value)
+    {
+        StringBuilder? separated = null;
+        var copied = 0;
+        for (var start = 0; start < value.Length;)
+        {
+            var end = EndOfPart(value, start);
+            if (end < value.Length && !char.IsWhiteSpace(value[end]))
+            {
+                (separated ??= new StringBuilder(value.Length + 8)).Append(value, copied, end - copied).Append(' ');
+                copied = end;
+            }
+
+            start = Math.Max(end, start + 1);
+        }
+
+        return separated is null ? value : separated.Append(value, copied, value.Length - copied).ToString();
     }
 
     /// <summary>
