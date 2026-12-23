@@ -128,12 +128,6 @@ public sealed class CssStyleEngineCalculationTests
     [InlineData("background-position", "calc(var(--one) + 1px)3px", "2px 3px")]
     [InlineData("box-shadow", "0 calc(-1*var(--one))0 red", "0 -1px 0 red")]
     [InlineData("box-shadow", "0 0 calc(var(--one) + 1px)var(--one)red", "0 0 2px 1px red")]
-    // What is invalid stays so: this was 23, 0.5%, 2px, +2px and .5.
-    [InlineData("z-index", "calc(1 + 1)3", "2 3")]
-    [InlineData("opacity", "calc(1 / 2)%", "0.5 %")]
-    [InlineData("line-height", "calc(1 + 1)px", "2 px")]
-    [InlineData("margin-top", "+calc(1px + 1px)", "+ 2px")]
-    [InlineData("flex-grow", ".calc(1 + 4)", ". 5")]
     public void What_Touches_A_Calculation_Stays_Apart_From_Its_Value(string property, string value, string expected) =>
         Assert.Equal(expected, ValueOf(property, $"--one: 1px; {property}: {value}"));
 
@@ -174,12 +168,24 @@ public sealed class CssStyleEngineCalculationTests
         });
 
     [Theory]
-    // These take no number, so what is calculated here is invalid, and must not turn into a valid 0.
-    [InlineData("margin-top", "calc(-1 * 0)")]
-    [InlineData("text-indent", "calc(2 * 3)")]
-    [InlineData("transform", "translate(calc(0 * -1))")]
-    [InlineData("transform", "rotate(calc(1 + 1))")]
-    [InlineData("box-shadow", "rgb(0 0 0) calc(0 * 1) 1px 5px")]
+    // These take no number, and what is calculated must not turn into a valid 0.
+    [InlineData("margin-top", "1px", "calc(-1 * 0)")]
+    [InlineData("text-indent", "1px", "calc(2 * 3)")]
+    [InlineData("transform", "none", "translate(calc(0 * -1))")]
+    [InlineData("transform", "none", "rotate(calc(1 + 1))")]
+    [InlineData("box-shadow", "none", "rgb(0 0 0) calc(0 * 1) 1px 5px")]
+    // Nor must it turn into a valid value with what touches it. This was 23, 0.5%, 2px, +2px and .5.
+    [InlineData("z-index", "1", "calc(1 + 1)3")]
+    [InlineData("opacity", "0.1", "calc(1 / 2)%")]
+    [InlineData("line-height", "1", "calc(1 + 1)px")]
+    [InlineData("margin-top", "1px", "+calc(1px + 1px)")]
+    [InlineData("flex-grow", "1", ".calc(1 + 4)")]
+    // An address without quotes has no white space in it.
+    [InlineData("background-image", "none", "url(calc(1px + 1px)3px)")]
+    public void An_Invalid_Value_With_A_Calculation_Does_Not_Count(string property, string valid, string invalid) =>
+        Assert.Equal(valid, ValueOf(property, $"{property}: {valid}; {property}: {invalid}"));
+
+    [Theory]
     // These depend on the element, on what they are a percentage of, or on another colour.
     [InlineData("width", "calc(100% - 20px)")]
     [InlineData("border-radius", "calc(2rem - 8px)")]
@@ -192,7 +198,6 @@ public sealed class CssStyleEngineCalculationTests
     [InlineData("background-image", "url(\"rgb(calc(1 + 1)\")")]
     [InlineData("content", "\"calc(1px + 1px)3px\"")]
     [InlineData("background-image", "url(\"calc(1px + 1px)3px\")")]
-    [InlineData("background-image", "url(calc(1px + 1px)3px)")]
     [InlineData("opacity", "calc(1 / 0)")]
     public void Everything_Else_Stays_As_It_Is_Written(string property, string value) =>
         Assert.Equal(value, ValueOf(property, $"{property}: {value}"));

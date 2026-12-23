@@ -630,7 +630,7 @@ public sealed partial class CssStyleEngine
                 position = part.ToLowerInvariant();
             else if (type is null && IsCounterStyle(part))
                 type = IsAcceptableDeclarationValue("list-style-type", part) ? part.ToLowerInvariant() : part;
-            else if (image is null && IsImagePart(part))
+            else if (image is null && part.Contains('('))
                 image = part;
             else
                 return null;
@@ -736,6 +736,97 @@ public sealed partial class CssStyleEngine
             parts.Add(last);
 
         return parts;
+    }
+
+    /// <summary>
+    /// <paramref name="value"/> with white space between any two of its parts. CSS needs none where two cannot be read
+    /// as one, and minifiers leave it out there: <c>100%auto</c>, <c>calc(1px + 1em)0</c>, <c>solid#f00</c>,
+    /// <c>12px"A B"</c>, <c>0-1px</c>.
+    /// </summary>
+    private static string SeparateParts(string value)
+    {
+        StringBuilder? separated = null;
+        var copied = 0;
+        for (var index = 0; index < value.Length;)
+        {
+            // A part starts with one of these or with a number,
+            if (value[index] is '"' or '\'' or '#' || EndOfNumber(value, index) > index)
+                SeparateAt(index);
+
+            index = EndOfToken(value, index);
+
+            // and ends with one of these.
+            if (value[index - 1] is '"' or '\'' or ')' or '%')
+                SeparateAt(index);
+        }
+
+        return separated is null ? value : separated.Append(value, copied, value.Length - copied).ToString();
+
+        void SeparateAt(int position)
+        {
+            if (position <= copied || position >= value.Length || IsBetweenParts(value[position - 1]) || IsBetweenParts(value[position]))
+                return;
+
+            (separated ??= new StringBuilder(value.Length + 8)).Append(value, copied, position - copied).Append(' ');
+            copied = position;
+        }
+
+        static bool IsBetweenParts(char character) => char.IsWhiteSpace(character) || character is ',' or '/';
+    }
+
+    /// <summary>
+    /// The index past what is read as one from <paramref name="start"/> on (CSS Syntax 3 §4.3): a string, a number with
+    /// its unit, a name, a hash, a function with all that is in it, or else a single character, as the <c>%</c> behind a
+    /// number is here.
+    /// </summary>
+    private static int EndOfToken(string value, int start)
+    {
+        if (value[start] is '"' or '\'')
+            return SubstitutionSyntax.ConsumeString(value, start, out _);
+
+        // No unit starts with a hyphen, so one behind a number is the sign of the next, as in `0-1px`.
+        var end = EndOfNumber(value, start);
+        if (end > start && end < value.Length && value[end] == '-')
+            return end;
+
+        end = SubstitutionSyntax.ConsumeName(value, value[start] == '#' ? start + 1 : end);
+        if (end < value.Length && value[end] == '(')
+        {
+            var close = CssSyntax.FindMatching(value, end, '(', ')');
+            return close < 0 ? value.Length : close + 1;
+        }
+
+        return Math.Max(end, start + 1);
+    }
+
+    /// <summary>
+    /// The index past the number at <paramref name="start"/>, but for its unit, or <paramref name="start"/> itself if
+    /// none is there (CSS Syntax 3 §4.3.12).
+    /// </summary>
+    private static int EndOfNumber(string value, int start)
+    {
+        var digits = value[start] is '+' or '-' ? start + 1 : start;
+        var end = EndOfDigits(digits);
+        if (end < value.Length && value[end] == '.' && EndOfDigits(end + 1) is var fraction && fraction > end + 1)
+            end = fraction;
+        if (end == digits)
+            return start;
+
+        if (end < value.Length && value[end] is 'e' or 'E')
+        {
+            digits = end + 1 < value.Length && value[end + 1] is '+' or '-' ? end + 2 : end + 1;
+            if (EndOfDigits(digits) is var exponent && exponent > digits)
+                end = exponent;
+        }
+
+        return end;
+
+        int EndOfDigits(int index)
+        {
+            while (index < value.Length && char.IsAsciiDigit(value[index]))
+                index++;
+            return index;
+        }
     }
 
     /// <summary>

@@ -284,7 +284,6 @@ public sealed class CssStyleEngineCornerTests
     }
 
     // CSS needs no white space after a percentage or a function. The renderer does, as it takes a border-radius apart itself.
-    // One with a percentage like that was dropped, and an earlier one counted.
     [Theory]
     [InlineData("border-radius: 10%calc(3px*1.5);", "10%, 4.5px, 10%, 4.5px", "10% 4.5px")]
     [InlineData("border-radius: 10%5px;", "10%, 5px, 10%, 5px", "10% 5px")]

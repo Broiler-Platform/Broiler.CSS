@@ -314,7 +314,7 @@ public sealed class CssStyleEngineShorthandVariableTests
     public void Parts_That_Touch_In_A_Variable_Are_Split(string declarations, string expected) =>
         AssertStyle($"div {{ {declarations} }}", expected);
 
-    // Without a variable, a shorthand was split at white space alone, and one of its checks could drop it for that.
+    // Without a variable, a shorthand was split at white space alone.
     [Theory]
     [InlineData("inset: 0 100%auto auto", "top: 0; right: 100%; bottom: auto; left: auto")]
     [InlineData("inset: -100vh 0 0-100vw", "top: -100vh; right: 0; bottom: 0; left: -100vw")]

@@ -23,22 +23,6 @@ public sealed partial class CssStyleEngine
     private static bool IsCorner(string property) => IsRadiusProperty(property) && !IsKeyword(property, "border-radius");
 
     /// <summary>
-    /// Whether <paramref name="value"/> is one for <paramref name="property"/>, the radius of a corner or of all four.
-    /// In quirks mode, too, it has no length without a unit.
-    /// </summary>
-    private static bool IsRadius(string property, string value)
-    {
-        if (IsCorner(property))
-            return AreRadii(SplitCssValues(value), most: 2);
-
-        var (horizontal, vertical) = SplitRadii(value);
-        return AreRadii(horizontal, most: 4) && AreRadii(vertical, most: 4);
-
-        static bool AreRadii(string[] radii, int most) => radii.Length >= 1 && radii.Length <= most &&
-            Array.TrueForAll(radii, static radius => CssLengthParser.IsLengthPercentage(radius) && !IsBelowZero(radius));
-    }
-
-    /// <summary>
     /// Files the corners of every <c>border-radius</c> in <paramref name="winners"/>, if one of them is declared by
     /// itself, too, by either name, or <c>all</c>, which is for each of them. They compete then.
     /// </summary>

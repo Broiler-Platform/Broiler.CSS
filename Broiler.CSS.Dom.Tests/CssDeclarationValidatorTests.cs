@@ -379,7 +379,7 @@ public sealed class CssDeclarationValidatorTests
     [InlineData("width", "{ a: var(--x)", true)]                          // the end closes it
     [InlineData("transition", "{ }", false)]
     [InlineData("--custom", "a { b } c", true)]
-    [InlineData("transform", "translate({ a: b })", true)]                // the block is the function's
+    [InlineData("transform", "translate({ a: b })", false)]
     [InlineData("content", "\"{}\" '{'", true)]
     [InlineData("font-family", "a\\{b\\}", true)]
     [InlineData("background-image", "url(a{b}.png)", true)]
@@ -595,8 +595,7 @@ public sealed class CssDeclarationValidatorTests
     }
 
     // CSS needs no white space after a function, a percentage and a string, nor before a string, a hash, and the sign or
-    // the dot of a number. What touches there was checked as one part. So a valid value was dropped, and an invalid one could
-    // pass. The answers are those of CSS.supports() in Chromium 159.
+    // the dot of a number. What touches there are two parts. The answers are those of CSS.supports() in Chromium 159.
     [Theory]
     [InlineData("background", "3%center navy", true)]
     [InlineData("background", "url(a.png)no-repeat 5%/cover#fff", true)]
