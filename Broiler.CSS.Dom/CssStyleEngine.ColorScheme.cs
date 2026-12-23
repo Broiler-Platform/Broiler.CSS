@@ -94,18 +94,6 @@ public sealed partial class CssStyleEngine
         bool Has(string scheme) => Array.Exists(schemes, name => IsKeyword(name, scheme));
     }
 
-    // normal | [ light | dark | <custom-ident> ]+ && only?
-    private static bool IsColorSchemeValue(string value)
-    {
-        var words = SplitCssValues(value);
-        if (words is ["normal"])
-            return true;
-
-        var schemes = words is ["only", .. var behind] ? behind : words is [.. var before, "only"] ? before : words;
-        return schemes.Length > 0 && Array.TrueForAll(schemes, static name =>
-            name == "none" || (IsCustomIdentifier(name) && name is not ("normal" or "only")));
-    }
-
     // ---- System colors -----------------------------------------------------
 
     /// <summary>The system color called <paramref name="name"/> in a dark scheme, or null if there is none.</summary>
@@ -139,27 +127,6 @@ public sealed partial class CssStyleEngine
     private static partial Regex ColorNames();
 
     // ---- light-dark() ------------------------------------------------------
-
-    /// <summary>
-    /// Whether every <c>light-dark()</c> in <paramref name="value"/> has two arguments, of which each is a color, or
-    /// each is an image or <c>none</c>. The value is invalid otherwise.
-    /// </summary>
-    private static bool IsLightDarkValid(string value, int depth = 0)
-    {
-        for (var position = 0; FindLightDark(value, position) is { } function;)
-        {
-            if (depth == MaxFallbackNesting || ArgumentsOf(function, value, out position) is not var (light, dark) ||
-                !IsLightDarkValid(light, depth + 1) || !IsLightDarkValid(dark, depth + 1) ||
-                !((IsColorPart(light) && IsColorPart(dark)) || (IsImage(light) && IsImage(dark))))
-            {
-                return false;
-            }
-        }
-
-        return true;
-
-        static bool IsImage(string part) => part == "none" || IsImagePart(part);
-    }
 
     /// <summary>
     /// <paramref name="value"/>, which is valid, with one of the two arguments in the place of each <c>light-dark()</c>.
