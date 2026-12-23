@@ -506,6 +506,10 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
     /// one the keyword stays: the color can come from an attribute, which is not in the cascade.
     /// </para>
     /// <para>
+    /// In the color of the text itself, such as <c>color-mix(in oklab, currentcolor 50%, transparent)</c>, the keyword is
+    /// the inherited color, which is here in its place.
+    /// </para>
+    /// <para>
     /// A <c>border-spacing</c> that is inherited is left out, as the renderer inherits by itself and knows the
     /// <c>cellspacing</c> of a table around. It is here on an element with such an attribute of its own, which the
     /// renderer would let count over it.
@@ -687,6 +691,7 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
         // 6. Fold any remaining `inherit` to the parent's computed (used) value so the
         // renderer projects a concrete value. Drop it if the parent has none.
         FoldInheritKeyword(computed, parentProps, forRenderer: true);
+        ResolveInheritedColor(computed, element, parentProps);
         // The renderer takes a keyword that is left (see InheritedValue) for what is written at the element of a
         // pseudo-element. The box of that has the right font size already.
         if (pseudoElement is not null && IsKeyword(computed.GetValueOrDefault("font-size"), "inherit"))
@@ -1115,6 +1120,8 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
             fontSize = ResolveComputedFontSize(
                 computed, declaredFontSize, fontSize, InheritanceParent(element, pseudoElement), ancestorsInProgress);
         }
+
+        ResolveInheritedColor(computed, element, parentStyle);
 
         // 7. Inheritance backfill for the other inherited properties not otherwise set.
         if (parentProps != null)
