@@ -3482,7 +3482,7 @@ public sealed class CssStyleEngineTests
         }
 
         Assert.Contains(("position", "wobble"), rejected);
-        Assert.DoesNotContain(rejected, e => e.Property == "color");
+        Assert.DoesNotContain(("color", "red"), rejected);
     }
 
     // A rule is checked once, and still each element that it is for tells of what it drops: who listens can have

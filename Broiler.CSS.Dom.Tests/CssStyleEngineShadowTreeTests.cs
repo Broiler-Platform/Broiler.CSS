@@ -363,14 +363,14 @@ public sealed class CssStyleEngineShadowTreeTests
     /// outer component wins, or with <c>!important</c> the inner one.
     /// </summary>
     [Theory]
-    [InlineData("", "::slotted(p) { outline-color: inner }", "inner")]
-    [InlineData("", ".in::slotted(p) { outline-color: inner }", "inner")]
-    [InlineData("", "::slotted(*), ::slotted(slot) { outline-color: inner }", "inner")]
-    [InlineData("", ".out::slotted(p) { outline-color: inner }", null)]
-    [InlineData("::slotted(p) { outline-color: outer }", "::slotted(#p) { outline-color: inner }", "outer")]
-    [InlineData("::slotted(#p) { outline-color: outer !important }", "::slotted(p) { outline-color: inner !important }", "inner")]
-    [InlineData("::slotted(p) { outline-color: outer !important }", "::slotted(p) { outline-color: revert-layer !important }", null)]
-    [InlineData("::slotted(p) { outline-color: revert-layer !important }", "::slotted(p) { outline-color: inner }", "inner")]
+    [InlineData("", "::slotted(p) { animation-name: inner }", "inner")]
+    [InlineData("", ".in::slotted(p) { animation-name: inner }", "inner")]
+    [InlineData("", "::slotted(*), ::slotted(slot) { animation-name: inner }", "inner")]
+    [InlineData("", ".out::slotted(p) { animation-name: inner }", null)]
+    [InlineData("::slotted(p) { animation-name: outer }", "::slotted(#p) { animation-name: inner }", "outer")]
+    [InlineData("::slotted(#p) { animation-name: outer !important }", "::slotted(p) { animation-name: inner !important }", "inner")]
+    [InlineData("::slotted(p) { animation-name: outer !important }", "::slotted(p) { animation-name: revert-layer !important }", null)]
+    [InlineData("::slotted(p) { animation-name: revert-layer !important }", "::slotted(p) { animation-name: inner }", "inner")]
     public void What_Is_In_A_Slot_Is_In_The_Slots_Around_It_Too(string outerCss, string innerCss, string? expected)
     {
         var page = new Page();
@@ -385,7 +385,7 @@ public sealed class CssStyleEngineShadowTreeTests
         engine.AddStyleSheet(Parse(innerCss), innerTree);
         engine.AddStyleSheet(Parse(outerCss), outerTree);
 
-        Assert.Equal(expected, engine.GetCascadedStyle(p).GetValueOrDefault("outline-color"));
+        Assert.Equal(expected, engine.GetCascadedStyle(p).GetValueOrDefault("animation-name"));
         Assert.Empty(engine.GetCascadedStyle(forwarded));
     }
 
@@ -394,16 +394,16 @@ public sealed class CssStyleEngineShadowTreeTests
     /// component has it with <c>!important</c>.
     /// </summary>
     [Theory]
-    [InlineData("p { outline-color: page }", "::slotted(#p) { outline-color: component }", "page")]
-    [InlineData("* { outline-color: page }", ":host ::slotted(#p) { outline-color: component }", "page")]
-    [InlineData("p { outline-color: page }", "::slotted(p) { outline-color: component !important }", "component")]
-    [InlineData("#p { outline-color: page !important }", "::slotted(p) { outline-color: component !important }", "component")]
-    [InlineData("#p { outline-color: page !important }", "::slotted(p) { outline-color: component }", "page")]
-    [InlineData("@layer a { p { outline-color: page } }", "::slotted(p) { outline-color: component }", "page")]
-    [InlineData("@layer a { p { outline-color: page !important } }", "::slotted(p) { outline-color: component !important }", "component")]
-    [InlineData("", "::slotted(p) { outline-color: component }", "attribute", "outline-color: attribute")]
-    [InlineData("", "::slotted(p) { outline-color: component !important }", "component", "outline-color: attribute")]
-    [InlineData("p { outline-color: page }", "::slotted(p) { outline-color: component }", "page", null, true)]
+    [InlineData("p { animation-name: page }", "::slotted(#p) { animation-name: component }", "page")]
+    [InlineData("* { animation-name: page }", ":host ::slotted(#p) { animation-name: component }", "page")]
+    [InlineData("p { animation-name: page }", "::slotted(p) { animation-name: component !important }", "component")]
+    [InlineData("#p { animation-name: page !important }", "::slotted(p) { animation-name: component !important }", "component")]
+    [InlineData("#p { animation-name: page !important }", "::slotted(p) { animation-name: component }", "page")]
+    [InlineData("@layer a { p { animation-name: page } }", "::slotted(p) { animation-name: component }", "page")]
+    [InlineData("@layer a { p { animation-name: page !important } }", "::slotted(p) { animation-name: component !important }", "component")]
+    [InlineData("", "::slotted(p) { animation-name: component }", "attribute", "animation-name: attribute")]
+    [InlineData("", "::slotted(p) { animation-name: component !important }", "component", "animation-name: attribute")]
+    [InlineData("p { animation-name: page }", "::slotted(p) { animation-name: component }", "page", null, true)]
     public void The_Page_Wins_And_The_Component_With_Important(
         string pageCss, string componentCss, string expected, string? style = null, bool pageFirst = false)
     {
@@ -423,7 +423,7 @@ public sealed class CssStyleEngineShadowTreeTests
             if (!pageFirst)
                 engine.AddStyleSheet(Parse(pageCss));
 
-            Assert.Equal(expected, engine.GetComputedStyle(p).GetPropertyValue("outline-color"));
+            Assert.Equal(expected, engine.GetComputedStyle(p).GetPropertyValue("animation-name"));
         }
     }
 
@@ -504,10 +504,10 @@ public sealed class CssStyleEngineShadowTreeTests
         page.Add(aroundTree, "slot");
         var ownTree = host.AttachShadow(DomShadowRootMode.Open);
         var engine = new CssStyleEngine();
-        engine.AddStyleSheet(Parse($"::slotted(*) {{ outline-color: around{important} }}"), aroundTree);
-        engine.AddStyleSheet(Parse($":host(#h) {{ outline-color: own{important} }}"), ownTree);
+        engine.AddStyleSheet(Parse($"::slotted(*) {{ animation-name: around{important} }}"), aroundTree);
+        engine.AddStyleSheet(Parse($":host(#h) {{ animation-name: own{important} }}"), ownTree);
 
-        Assert.Equal(expected, engine.GetCascadedStyle(host)["outline-color"]);
+        Assert.Equal(expected, engine.GetCascadedStyle(host)["animation-name"]);
     }
 
     /// <summary><c>:host-context()</c> looks outward from the host, and through the slot the host is in.</summary>
