@@ -210,6 +210,16 @@ public sealed partial class CssSelectorMatcherFormStateTests
         Assert.Equal(expected is "in" or "-" ? "a" : "", Matched(":valid", markup));
     }
 
+    /// <summary>A type that HTML does not know is <c>text</c>, and any other but <c>number</c> has no placeholder.</summary>
+    [Theory]
+    [InlineData("a", "", "bogus", "datetime", "Text", "search", "url", "tel", "email", "password", "number")]
+    [InlineData("", "hidden", "date", "month", "week", "time", "DateTime-Local", "range", "color", "checkbox", "radio", "file", "submit", "image", "reset", "button")]
+    public void A_Text_Field_Shows_A_Placeholder(string expected, params string[] types)
+    {
+        foreach (var type in types)
+            Assert.Equal(expected, Matched(":placeholder-shown", $"<input id=a type=\"{type}\" placeholder=x>"));
+    }
+
     /// <summary>A number or a date that cannot be read as one is no value, so the field is empty.</summary>
     [Theory]
     [InlineData(":invalid", "a", "<input id=a type=number value=abc required>")]

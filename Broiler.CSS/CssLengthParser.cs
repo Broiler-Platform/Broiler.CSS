@@ -266,8 +266,29 @@ public static class CssLengthParser
     public static double ParseLength(string length, double hundredPercent, double emFactor, string? defaultUnit) =>
         ParseLength(length, hundredPercent, emFactor, defaultUnit, false, false);
 
+    /// <summary>
+    /// <see cref="ParseLength(string, double, double, string?, bool, bool, double?, double?, double?)"/> with the
+    /// default font size for that of the root. Assemblies that were compiled when there was no other one call this,
+    /// and would stop with a <see cref="MissingMethodException"/> without it.
+    /// </summary>
     public static double ParseLength(string length, double hundredPercent, double emFactor, string? defaultUnit,
-        bool fontAdjust, bool returnPoints, double? lineHeightFactor = null, double? rootLineHeightFactor = null)
+        bool fontAdjust, bool returnPoints, double? lineHeightFactor, double? rootLineHeightFactor) =>
+        ParseLength(length, hundredPercent, emFactor, defaultUnit, fontAdjust, returnPoints, lineHeightFactor,
+            rootLineHeightFactor, rootEmFactor: null);
+
+    /// <summary>
+    /// Resolves a length of an element: a dimension, a percentage, a number, or a math function over them. It is
+    /// 0 for anything else (see <see cref="IsValidLength"/>).
+    /// </summary>
+    /// <param name="emFactor">The font size of the element, which <c>em</c> goes by.</param>
+    /// <param name="rootEmFactor">
+    /// The font size of the root element, which <c>rem</c> goes by, also in a function. It is the default font
+    /// size if there is none, as for the <c>sizes</c> of an image, which belong to no element. For a length of an
+    /// element the caller has to know it, since nothing here does.
+    /// </param>
+    public static double ParseLength(string length, double hundredPercent, double emFactor, string? defaultUnit,
+        bool fontAdjust, bool returnPoints, double? lineHeightFactor = null, double? rootLineHeightFactor = null,
+        double? rootEmFactor = null)
     {
         //Return zero if no length specified, zero specified
         if (string.IsNullOrEmpty(length) || length == "0")
@@ -275,7 +296,8 @@ public static class CssLengthParser
 
         var bases = new ElementBases(hundredPercent, emFactor,
             lineHeightFactor ?? (emFactor * CssMetrics.NormalLineHeightFactor),
-            rootLineHeightFactor ?? DefaultLineHeightPx, fontAdjust, returnPoints);
+            rootLineHeightFactor ?? DefaultLineHeightPx, rootEmFactor ?? CssMetrics.DefaultFontSizePx,
+            fontAdjust, returnPoints);
         if (!CssCalculation<ElementBases>.TryEvaluate(length, bases, out var result) || !IsLength(length, result))
             return 0;
 
@@ -310,7 +332,7 @@ public static class CssLengthParser
     /// <see cref="SetElementZoom"/>.
     /// </summary>
     private readonly struct ElementBases(double hundredPercent, double emFactor, double lineHeightFactor,
-        double rootLineHeightFactor, bool fontAdjust = false, bool returnPoints = false) : ICssUnits
+        double rootLineHeightFactor, double rootEmFactor, bool fontAdjust, bool returnPoints) : ICssUnits
     {
         public bool TryResolve(double number, ReadOnlySpan<char> written, out double pixels)
         {
@@ -327,7 +349,7 @@ public static class CssLengthParser
             // pt with returnPoints yields the raw point count (no px conversion).
             var factor = unit == CssConstants.Pt && returnPoints
                 ? 1
-                : UnitToPixelFactor(unit, emFactor, fontAdjust, lineHeightFactor, rootLineHeightFactor);
+                : UnitToPixelFactor(unit, emFactor, fontAdjust, lineHeightFactor, rootLineHeightFactor, rootEmFactor);
 
             pixels = factor * number;
             if (IsElementZoomAbsoluteUnit(unit))
@@ -345,11 +367,10 @@ public static class CssLengthParser
     /// at the call site.
     /// </summary>
     private static double UnitToPixelFactor(string unit, double emFactor, bool fontAdjust,
-        double lineHeightFactor, double rootLineHeightFactor) => unit switch
+        double lineHeightFactor, double rootLineHeightFactor, double rootEmFactor) => unit switch
     {
         CssConstants.Em => emFactor,
-        // rem is relative to the root element font size (default medium).
-        CssConstants.Rem => CssMetrics.DefaultFontSizePx,
+        CssConstants.Rem => rootEmFactor,
         CssConstants.Ex => emFactor / 2,
         // Approximate 1ch as half an em (8px advance for 16px monospace text).
         CssConstants.Ch => emFactor / 2,
@@ -628,7 +649,7 @@ public static class CssLengthParser
             pixels = axis is { } size
                 ? number / 100 * size
                 : number * UnitToPixelFactor(unit, CssMetrics.DefaultFontSizePx, fontAdjust: false,
-                    DefaultLineHeightPx, DefaultLineHeightPx);
+                    DefaultLineHeightPx, DefaultLineHeightPx, CssMetrics.DefaultFontSizePx);
             return axis is null or > 0;
         }
     }
@@ -873,10 +894,22 @@ public static class CssLengthParser
         }
         return unit;
     }
-    public static double GetActualBorderWidth(string borderValue, double emHeight)
+
+    /// <summary>
+    /// <see cref="GetActualBorderWidth(string, double, double?)"/> with the default font size for that of the root.
+    /// </summary>
+    public static double GetActualBorderWidth(string borderValue, double emHeight) =>
+        GetActualBorderWidth(borderValue, emHeight, rootEmHeight: null);
+
+    /// <summary>
+    /// The width that a border or an outline has: that of a keyword, or a length, which goes by the font sizes of
+    /// the element and of the root as in
+    /// <see cref="ParseLength(string, double, double, string?, bool, bool, double?, double?, double?)"/>.
+    /// </summary>
+    public static double GetActualBorderWidth(string borderValue, double emHeight, double? rootEmHeight)
     {
         if (string.IsNullOrEmpty(borderValue))
-            return GetActualBorderWidth(CssConstants.Medium, emHeight);
+            return GetActualBorderWidth(CssConstants.Medium, emHeight, rootEmHeight);
 
         // CSS spec / browser used values for the border-width keywords: thin=1px,
         // medium=3px, thick=5px. This is the single source of truth for the keyword
@@ -887,7 +920,8 @@ public static class CssLengthParser
             CssConstants.Thin => (double)1f,
             CssConstants.Medium => (double)3f,
             CssConstants.Thick => (double)5f,
-            _ => Math.Abs(ParseLength(borderValue, 1, emHeight)),
+            _ => Math.Abs(ParseLength(borderValue, 1, emHeight, defaultUnit: null, fontAdjust: false,
+                returnPoints: false, rootEmFactor: rootEmHeight)),
         };
     }
 }

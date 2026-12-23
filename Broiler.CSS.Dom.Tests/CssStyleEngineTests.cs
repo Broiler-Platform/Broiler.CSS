@@ -2545,6 +2545,7 @@ public sealed class CssStyleEngineTests
     [InlineData("::selection")]
     [InlineData("::backdrop")]
     [InlineData("::marker")]
+    [InlineData("::placeholder")]
     public void GetCascadedStyle_Projects_Generic_Pseudo_Elements(string pseudoElement)
     {
         var (_, _, body) = NewDocument();
@@ -2562,6 +2563,7 @@ public sealed class CssStyleEngineTests
     [InlineData("::backdrop")]
     [InlineData("::before")]
     [InlineData("::marker")]
+    [InlineData("::placeholder")]
     public void GetCascadedStyle_Matches_Bare_Pseudo_Element_As_Universal(string pseudoElement)
     {
         // A bare pseudo-element selector (e.g. `::backdrop { … }`) is equivalent
@@ -2631,6 +2633,9 @@ public sealed class CssStyleEngineTests
     [InlineData("font-weight: bold", "font-weight", "700", 0)]
     [InlineData("font-weight: bolder", "font-weight", "900", 3)]
     [InlineData("font-weight: lighter", "font-weight", "400", 3)]
+    [InlineData("line-height: 1.5em", "line-height", "30px", 0)]
+    [InlineData("font-size: 2em; line-height: 1.5em", "line-height", "60px", 0)]
+    [InlineData("font-size: 2rem; line-height: 1.5em", "line-height", "48px", 1)]
     public void GetCascadedStyle_Computes_Ancestors_Only_Where_A_Declaration_Refers_To_Them(
         string declaration, string property, string expected, int computedStyles)
     {
@@ -2645,7 +2650,7 @@ public sealed class CssStyleEngineTests
         var engine = EngineWith($"#p {{ color: green; font-weight: 700; font-size: 20px; }} #c {{ {declaration}; }}");
 
         Assert.Equal(expected, engine.GetCascadedStyle(child)[property]);
-        // html, body and the parent, or none of them.
+        // html, body and the parent, or none of them. A rem is of html alone.
         Assert.Equal(computedStyles, engine.MemoizedComputedStyleCount);
     }
 
@@ -2732,6 +2737,83 @@ public sealed class CssStyleEngineTests
         Assert.Equal("30px", engine.GetComputedStyle(parent).GetPropertyValue("font-size"));
         Assert.Equal("30px", engine.GetComputedStyle(child).GetPropertyValue("font-size"));
         Assert.Equal("30px", engine.GetCascadedStyle(child)["font-size"]);
+    }
+
+    /// <summary>The ways to say that a font size is inherited, over another declaration that says something else.</summary>
+    private static readonly string[] InheritedFontSizes =
+    [
+        "font-size: inherit", "font-size: INHERIT", "font-size: unset", "font-size: revert", "font-size: revert-layer",
+        "font: inherit", "font: unset", "all: inherit", "all: unset", "--i: inherit; font-size: var(--i)",
+    ];
+
+    /// <summary>
+    /// The engine does not compute <c>calc(1em + 4px)</c>, nor <c>2em</c> inside of that, and has them as they are written.
+    /// What is written at the parent went to the child, too, and the renderer computed it again there: text with
+    /// <c>font: inherit</c> was 4px larger than the text around it, or twice as large. The renderer gets the keyword now,
+    /// and takes the size of the parent's box. That of a pseudo-element has this size without a declaration. A script gets
+    /// what is written at the parent, as before.
+    /// </summary>
+    [Theory]
+    [InlineData("#p { font-size: calc(1em + 4px) }")]
+    [InlineData("#p { font-size: calc(100% + 4px) }")]
+    [InlineData("#p { font: max(1.2em, 14px) serif }")]
+    [InlineData("html { font-size: clamp(1rem, 0.9rem + 0.5vw, 1.25rem) }")]
+    [InlineData("html { font-size: calc(1em + 4px) } #p { font-size: 2em }")]
+    [InlineData("html { font-size: calc(1em + 4px) } #p { font-size: 1.5rem }")]
+    [InlineData("body { font-size: calc(1em + 4px) } #p { font-size: inherit }")]
+    [InlineData("#p { font-size: 3ex }")]
+    public void The_Renderer_Inherits_A_Font_Size_That_Only_It_Can_Know(string sheet)
+    {
+        foreach (var declaration in InheritedFontSizes)
+        {
+            var (engine, parent, child) = InheritFontSize(sheet, declaration);
+            var written = engine.GetComputedStyle(parent).GetPropertyValue("font-size");
+
+            Assert.Equal("inherit", engine.GetCascadedStyle(child).GetValueOrDefault("font-size"));
+            Assert.DoesNotContain("font-size", engine.GetCascadedStyle(parent, "::before").Keys);
+            Assert.Equal(written, engine.GetComputedStyle(child).GetPropertyValue("font-size"));
+            Assert.Equal(written, engine.GetComputedStyle(parent, pseudoElement: "::before").GetPropertyValue("font-size"));
+            Assert.False(written is null or "inherit");
+        }
+    }
+
+    /// <summary>Where the engine knows the size, it is that of the parent, as before.</summary>
+    [Theory]
+    [InlineData("", "16px")]
+    [InlineData("#p { font-size: 20px }", "20px")]
+    [InlineData("body { font-size: 10px } #p { font-size: 2em }", "20px")]
+    [InlineData("html { font-size: 62.5% } #p { font-size: 1.6rem }", "16px")]
+    [InlineData("#p { font-size: large }", "large")]
+    [InlineData("#p { font-size: calc(10px * 2) }", "20px")]
+    [InlineData("html { font-size: calc(1em + 4px) } #p { font-size: 20px }", "20px")]
+    public void The_Renderer_Gets_An_Inherited_Font_Size_That_The_Engine_Knows(string sheet, string expected)
+    {
+        foreach (var declaration in InheritedFontSizes)
+        {
+            var (engine, parent, child) = InheritFontSize(sheet, declaration);
+
+            Assert.Equal(expected, engine.GetCascadedStyle(child).GetValueOrDefault("font-size"));
+            Assert.Equal(expected, engine.GetCascadedStyle(parent, "::before").GetValueOrDefault("font-size"));
+        }
+    }
+
+    /// <summary>
+    /// A <c>#p</c> with a pseudo-element and a child, <c>#c</c>, that would both have 30px, but inherit the font size by
+    /// <paramref name="declaration"/>.
+    /// </summary>
+    private static (CssStyleEngine Engine, DomElement Parent, DomElement Child) InheritFontSize(string sheet, string declaration)
+    {
+        var (document, _, body) = NewDocument();
+        var parent = document.CreateElement("div");
+        parent.Id = "p";
+        var child = document.CreateElement("span");
+        child.Id = "c";
+        body.AppendChild(parent);
+        parent.AppendChild(child);
+
+        var engine = EngineWith(
+            $"span, div::before {{ font-size: 30px }} {sheet} #c, #p::before {{ {declaration} }} #p::before {{ content: 'x' }}");
+        return (engine, parent, child);
     }
 
     [Fact]
@@ -2973,6 +3055,7 @@ public sealed class CssStyleEngineTests
     [Theory]
     [InlineData("a:marker", "::marker")]
     [InlineData("a:selection", "::selection")]
+    [InlineData("a:placeholder", "::placeholder")]
     public void Other_Pseudo_Elements_Have_No_One_Colon_Spelling(string selector, string pseudoElement) =>
         Assert.False(EngineWith(selector + " { color: red; }")
             .GetCascadedDeclaredValues(LinkTitledWithTwoColons(), pseudoElement).ContainsKey("color"));
@@ -3479,7 +3562,7 @@ public sealed class CssStyleEngineTests
         }
 
         Assert.Contains(("position", "wobble"), rejected);
-        Assert.DoesNotContain(rejected, e => e.Property == "color");
+        Assert.DoesNotContain(("color", "red"), rejected);
     }
 
     // A rule is checked once, and still each element that it is for tells of what it drops: who listens can have
@@ -3729,6 +3812,36 @@ public sealed class CssStyleEngineTests
 
         var engine = EngineWith("div { text-align-last: justify; }");
         Assert.Equal("justify", engine.GetComputedStyle(child).GetPropertyValue("text-align-last"));
+    }
+
+    // A style inherits from that of the parent, which inherits from that of its own, up to the root. If the innermost
+    // element is asked for first, every level takes some of the stack, and an overflow would end the process.
+    [Fact]
+    public void A_Deeply_Nested_Element_Is_Styled_On_A_Small_Stack()
+    {
+        const int Depth = 1_500;
+        var (_, _, body) = NewDocument();
+        var innermost = body;
+        for (var level = 0; level < Depth; level++)
+        {
+            var child = body.OwnerDocument.CreateElement("div");
+            innermost.AppendChild(child);
+            innermost = child;
+        }
+
+        var engine = EngineWith("body { color: red; }");
+        string[] colors = [];
+        var thread = new Thread(
+            () => colors =
+            [
+                engine.GetComputedStyle(innermost).GetPropertyValue("color"),
+                engine.GetSparseComputedStyle(innermost, sparseInheritance: true)["color"],
+            ],
+            maxStackSize: 1024 * 1024);
+        thread.Start();
+        thread.Join();
+
+        Assert.Equal(["red", "red"], colors);
     }
 
     // ---- GetSparseComputedStyle: computed pipeline without initial-value backfill ----

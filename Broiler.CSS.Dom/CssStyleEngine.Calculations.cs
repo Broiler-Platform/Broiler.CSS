@@ -69,6 +69,10 @@ public sealed partial class CssStyleEngine
     /// as in its place, if that is the same wherever it is used. A plain number needs a place where one
     /// can stand, as it would be a length or an angle elsewhere if it is 0.
     /// </summary>
+    /// <remarks>
+    /// What a function comes out as is a whole token. A function needs no white space next to it, and minifiers
+    /// leave it out, so it goes in here: <c>calc(1px + 1px)3px</c> is <c>2px 3px</c>.
+    /// </remarks>
     private static string Calculate(string property, string value)
     {
         // Few values have one, and this is asked of every declaration of every element.
@@ -108,14 +112,15 @@ public sealed partial class CssStyleEngine
                     start--;
 
                 var name = value[start..index];
-                if (name.ToLowerInvariant() is not ("calc" or "min" or "max" or "clamp"))
+                if (name.ToLowerInvariant() is not ("calc" or "min" or "max" or "clamp" or "url"))
                 {
                     outer.Push(range);
                     range = NumbersOfFunction(name);
                     continue;
                 }
 
-                // Whatever is in a math function is part of its calculation, and none of its own.
+                // Whatever is in a math function is part of its calculation, and none of its own. In a url it is
+                // part of the address.
                 var end = CssSyntax.FindMatching(value, index, '(', ')');
                 if (end < 0)
                     break;
@@ -126,10 +131,21 @@ public sealed partial class CssStyleEngine
                     if (calculated.Unit == CssUnit.None)
                         calculated = calculated with { Number = range!.Value.Fit(calculated.Number) };
 
-                    (result ??= new StringBuilder(value.Length))
-                        .Append(value, copied, start - copied)
-                        .Append(calculated.ToCssString());
+                    result ??= new StringBuilder(value.Length);
+                    result.Append(value, copied, start - copied);
                     copied = end + 1;
+
+                    // The function needed no white space around it, and the value does where it would be read as one
+                    // with what it touches. CSS takes `2` and `.5` for 2.5, and `+` and `2px` for a valid length. Layout
+                    // splits what it gets at white space alone, where `25%3px`, `2px#f00` and `url(a)2px` are one part.
+                    if (result.Length > 0 && result[^1] is '+' or '.' or '%' or ')')
+                        result.Append(' ');
+                    result.Append(calculated.ToCssString());
+                    if (copied < value.Length && (CssSyntax.IsNameCharacter(value[copied]) ||
+                        value[copied] is '\\' or '.' or '+' or '%' or '#' or '"' or '\''))
+                    {
+                        result.Append(' ');
+                    }
                 }
 
                 index = end;

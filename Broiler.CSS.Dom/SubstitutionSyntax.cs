@@ -18,7 +18,7 @@ internal enum Substitutions
 
 /// <summary>
 /// Finds the functions in a value that are substituted, <c>var()</c> and <c>env()</c>, and checks how they are
-/// written.
+/// written. It also finds others by their names.
 /// </summary>
 /// <remarks>
 /// <para>
@@ -54,19 +54,29 @@ internal static class SubstitutionSyntax
     /// </remarks>
     public static Function? Find(string value, int start)
     {
-        for (var index = start; index < value.Length;)
+        while (TryFindName(value, ref start, out var name))
         {
-            if (IsInName(value, index))
-            {
-                var name = index;
-                index = ConsumeName(value, index);
-                if (IsFunction(value, name, index, out var isEnv))
-                    return new Function(name, index, isEnv);
-            }
-            else
-            {
-                index = value[index] is '"' or '\'' ? ConsumeString(value, index, out _) : index + 1;
-            }
+            if (IsFunction(value, name, start, out var isEnv))
+                return new Function(name, start, isEnv);
+        }
+
+        return null;
+    }
+
+    /// <summary>
+    /// The first function from <paramref name="start"/> on that is called <paramref name="function"/>, which is neither
+    /// <c>var</c> nor <c>env</c>.
+    /// </summary>
+    public static Function? Find(string function, string value, int start)
+    {
+        // Every value is asked, and few have it. A name with an escape in it is not worth the search.
+        if (value.IndexOf(function, start, StringComparison.OrdinalIgnoreCase) < 0)
+            return null;
+
+        while (TryFindName(value, ref start, out var name))
+        {
+            if (IsFunctionNamed(function, value, name, start))
+                return new Function(name, start, IsEnv: false);
         }
 
         return null;
@@ -281,6 +291,26 @@ internal static class SubstitutionSyntax
     }
 
     // ---- The text around them ----------------------------------------------
+
+    /// <summary>
+    /// Finds the next name from <paramref name="index"/> on that is not in a string, and goes on to its end. False if
+    /// there is none.
+    /// </summary>
+    private static bool TryFindName(string text, ref int index, out int start)
+    {
+        for (start = index; start < text.Length; start = index)
+        {
+            if (IsInName(text, start))
+            {
+                index = ConsumeName(text, start);
+                return true;
+            }
+
+            index = text[start] is '"' or '\'' ? ConsumeString(text, start, out _) : start + 1;
+        }
+
+        return false;
+    }
 
     private static bool IsInName(string text, int index) =>
         CssSyntax.IsNameCharacter(text[index]) || IsEscape(text, index);

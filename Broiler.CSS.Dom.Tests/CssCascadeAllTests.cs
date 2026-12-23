@@ -219,8 +219,8 @@ public sealed class CssCascadeAllTests
         Assert.Equal(expected ? "3" : "0", Compute("order", "", "", $"@supports {condition} {{ #i {{ order: 3 }} }}"));
 
     /// <summary>
-    /// The renderer inherits some properties that the engine does not. It has to be told of their initial values, and
-    /// not of what the engine takes for the parent's.
+    /// The renderer inherits these properties by itself. It has to be told of the initial value where one does not
+    /// inherit.
     /// </summary>
     [Theory]
     [InlineData("border-collapse", "collapse", "separate", "separate")]
@@ -254,10 +254,7 @@ public sealed class CssCascadeAllTests
         Assert.Equal(own, Render(property, $"{parent} #i {{ all: initial; {property}: {own} }}"));
     }
 
-    /// <summary>
-    /// The engine does not inherit such a property, and takes the parent to have the initial value where it is the root
-    /// that declares another one.
-    /// </summary>
+    /// <summary>The parent has the value from the root, and declares none.</summary>
     [Theory]
     [InlineData("all: inherit")]
     [InlineData("all: unset")]
@@ -266,24 +263,28 @@ public sealed class CssCascadeAllTests
     public void The_Renderer_Inherits_From_Further_Up(string declarations) =>
         Assert.Equal("square", Render("list-style-type", $"html {{ list-style-type: square }} #i {{ {declarations} }}"));
 
-    /// <summary>What a shorthand says that only the renderer takes apart is not undone by what it is told.</summary>
+    /// <summary>
+    /// What a shorthand says that the renderer gets as it is written is not undone by what it is told about the longhands.
+    /// </summary>
     [Theory]
-    [InlineData("all: initial; list-style: square", "list-style-type", false)]
-    [InlineData("all: initial; list-style: inherit", "list-style-type", false)]
-    [InlineData("list-style: square; all: initial", "list-style-type", true)]
-    [InlineData("all: initial; word-wrap: break-word", "overflow-wrap", false)]
-    [InlineData("word-wrap: break-word; all: initial", "overflow-wrap", true)]
-    public void A_Shorthand_That_The_Renderer_Takes_Apart_Counts(string declarations, string property, bool expected)
+    [InlineData("all: initial; list-style: square", "list-style-type", null)]
+    [InlineData("all: initial; list-style: inherit", "list-style-type", null)]
+    [InlineData("list-style: square; all: initial", "list-style-type", "disc")]
+    [InlineData("all: initial; word-wrap: break-word", "overflow-wrap", "break-word")]
+    [InlineData("word-wrap: break-word; all: initial", "overflow-wrap", "normal")]
+    [InlineData("all: initial; text-wrap: balance", "text-wrap-style", null)]
+    [InlineData("all: initial; text-wrap: inherit", "text-wrap-style", null)]
+    [InlineData("text-wrap: balance; all: initial", "text-wrap-style", "auto")]
+    public void A_Shorthand_That_The_Renderer_Takes_Apart_Counts(string declarations, string property, string? expected)
     {
-        var (element, engines) = Build("", "", $"#p {{ {property}: inherit }} #i {{ {declarations} }}");
+        var (element, engines) = Build("", "", $"#i {{ {declarations} }}");
 
-        Assert.All(engines, engine => Assert.Equal(expected, engine.GetCascadedStyle(element).ContainsKey(property)));
+        Assert.All(engines, engine => Assert.Equal(expected, engine.GetCascadedStyle(element).GetValueOrDefault(property)));
     }
 
     /// <summary>
     /// An element inherits what its parent has, by the names of the sides that it is on. What <c>all</c> does not set
-    /// stays with the parent, and so does what that only has for want of a declaration: an <c>overflow-x</c> would undo
-    /// the <c>overflow</c>.
+    /// stays with the parent, and so does what that only has for want of a declaration.
     /// </summary>
     [Fact]
     public void It_Inherits_What_The_Parent_Declares()
@@ -298,9 +299,10 @@ public sealed class CssCascadeAllTests
                 Assert.Equal("9px", style["width"]);
                 Assert.Equal("9px", style["margin-left"]);
                 Assert.Equal("hidden", style["overflow"]);
+                Assert.Equal("hidden", style["overflow-x"]);
                 Assert.Equal("rtl", style["direction"]);
                 Assert.False(style.ContainsKey("margin-inline-start"));
-                Assert.False(style.ContainsKey("overflow-x"));
+                Assert.False(style.ContainsKey("overscroll-behavior-x"));
                 Assert.False(style.ContainsKey("unicode-bidi"));
             }
 

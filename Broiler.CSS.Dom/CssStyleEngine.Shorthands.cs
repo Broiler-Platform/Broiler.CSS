@@ -15,8 +15,8 @@ public sealed partial class CssStyleEngine
     /// <summary>
     /// Public entry point to the CSS shorthand-expansion pass. Given a property map, fills in
     /// longhand properties for any shorthands present (font, margin/padding/border families, inset,
-    /// background, outline, container, and the flow-relative ones of CSS Logical Properties, whose
-    /// longhands are flow-relative as well). Additive and idempotent:
+    /// background, outline, list-style, overflow, overscroll-behavior, container, and the flow-relative ones
+    /// of CSS Logical Properties, whose longhands are flow-relative as well). Additive and idempotent:
     /// it never removes the shorthand key and never overwrites a longhand that is already present.
     /// This is the single canonical implementation — <c>Broiler.HtmlBridge</c> routes its
     /// computed/declared style maps through it instead of a bridge-private copy that could drift
@@ -70,8 +70,17 @@ public sealed partial class CssStyleEngine
         if (computed.TryGetValue("inset", out var insetVal))
             ExpandBoxShorthand(computed, insetVal, "top", "right", "bottom", "left");
 
+        if (computed.TryGetValue("overflow", out var overflowVal))
+            ExpandPairShorthand(computed, overflowVal, "overflow-x", "overflow-y");
+
+        if (computed.TryGetValue("overscroll-behavior", out var overscrollVal))
+            ExpandPairShorthand(computed, overscrollVal, "overscroll-behavior-x", "overscroll-behavior-y");
+
         if (computed.TryGetValue("background", out var bgVal))
             ExpandBackgroundShorthand(computed, bgVal);
+
+        if (computed.TryGetValue(ListStyle, out var listStyleVal))
+            ExpandListStyleShorthand(computed, listStyleVal);
 
         if (computed.TryGetValue("container", out var containerVal))
             ExpandContainerShorthand(computed, containerVal);
@@ -90,13 +99,7 @@ public sealed partial class CssStyleEngine
         {
             if (longhands.Length == 2)
             {
-                // The two ends of an axis. A single value stands for both.
-                var parts = SplitCssValues(value);
-                if (parts.Length == 0)
-                    continue;
-
-                computed.TryAdd(longhands[0], parts[0]);
-                computed.TryAdd(longhands[1], parts.Length > 1 ? parts[1] : parts[0]);
+                ExpandPairShorthand(computed, value, longhands[0], longhands[1]);
                 continue;
             }
 
@@ -299,8 +302,7 @@ public sealed partial class CssStyleEngine
     }
 
     private static bool IsFontSizeToken(string token) =>
-        token is "xx-small" or "x-small" or "small" or "medium" or "large" or "x-large" or "xx-large" or "larger" or "smaller"
-        || CssLengthParser.IsValidLength(token);
+        KeywordFontSizes.ContainsKey(token) || token is "larger" or "smaller" || CssLengthParser.IsValidLength(token);
 
     private static bool IsFontLineHeightToken(string token) =>
         token.Equals("normal", StringComparison.OrdinalIgnoreCase)
@@ -320,6 +322,19 @@ public sealed partial class CssStyleEngine
         computed.TryAdd(rightProp, right);
         computed.TryAdd(bottomProp, bottom);
         computed.TryAdd(leftProp, left);
+    }
+
+    /// <summary>The two ends of an axis, or the two axes. A single value stands for both.</summary>
+    private static void ExpandPairShorthand(IDictionary<string, string> computed, string value, string first, string second)
+    {
+        // The cascade has usually set them already.
+        if (computed.ContainsKey(first) && computed.ContainsKey(second)) return;
+
+        var parts = SplitCssValues(value);
+        if (parts.Length == 0) return;
+
+        computed.TryAdd(first, parts[0]);
+        computed.TryAdd(second, parts.Length > 1 ? parts[1] : parts[0]);
     }
 
     /// <summary>
@@ -497,7 +512,7 @@ public sealed partial class CssStyleEngine
                     inSizeSection = false;
                 }
 
-                if (lower.StartsWith("url(") || IsGradientFunction(lower))
+                if (IsImageFunction(lower))
                 {
                     image ??= token;
                     continue;
@@ -578,6 +593,61 @@ public sealed partial class CssStyleEngine
         }
     }
 
+    private const string ListStyle = "list-style";
+
+    /// <summary>
+    /// CSS Lists 3 §list-style-property: sets the marker of a list item, its position and its image, and always all
+    /// three. What the <paramref name="value"/> leaves out is initial.
+    /// </summary>
+    private static void ExpandListStyleShorthand(IDictionary<string, string> computed, string value)
+    {
+        if (TryExpandCssWideKeyword(computed, value, "list-style-type", "list-style-position", "list-style-image") ||
+            SplitListStyle(value) is not var (type, position, image))
+        {
+            return;
+        }
+
+        computed.TryAdd("list-style-type", type);
+        computed.TryAdd("list-style-position", position);
+        computed.TryAdd("list-style-image", image);
+    }
+
+    /// <summary>
+    /// The parts of a <c>list-style</c>, which can come in any order, or null if it is invalid. A <c>none</c> stands
+    /// for the type or for the image, whichever has no other part, and by itself for both.
+    /// </summary>
+    private static (string Type, string Position, string Image)? SplitListStyle(string value)
+    {
+        string? type = null, position = null, image = null;
+        var parts = SplitCssValues(value);
+        var nones = 0;
+        foreach (var part in parts)
+        {
+            if (IsKeyword(part, "none"))
+                nones++;
+            else if (position is null && (IsKeyword(part, "inside") || IsKeyword(part, "outside")))
+                position = part.ToLowerInvariant();
+            else if (type is null && IsCounterStyle(part))
+                type = IsAcceptableDeclarationValue("list-style-type", part) ? part.ToLowerInvariant() : part;
+            else if (image is null && part.Contains('('))
+                image = part;
+            else
+                return null;
+        }
+
+        if (parts.Length == 0 || nones > (type is null ? 1 : 0) + (image is null ? 1 : 0))
+            return null;
+
+        return (type ?? (nones > 0 ? "none" : CssInitialValues["list-style-type"]),
+            position ?? CssInitialValues["list-style-position"],
+            image ?? CssInitialValues["list-style-image"]);
+
+        // A name can be that of an @counter-style, so any will do, even the `outside` in `inside outside`. It keeps its
+        // case.
+        static bool IsCounterStyle(string part) => part[0] is '"' or '\'' ||
+            part.StartsWith("symbols(", StringComparison.OrdinalIgnoreCase) || IsCustomIdentifier(part);
+    }
+
     /// <summary>
     /// CSS Conditional 5 §container-shorthand: sets <c>container-name</c> and <c>container-type</c>, and
     /// always both. Otherwise a type declared earlier would survive <c>container: main</c>.
@@ -608,7 +678,19 @@ public sealed partial class CssStyleEngine
         return (CssSyntax.TrimPreservingEscapes(name), type);
     }
 
-    private static bool IsGradientFunction(string lowerToken) =>
+    /// <summary>Whether <paramref name="lowerToken"/> is a url, a gradient, or a <c>light-dark()</c> of two images.</summary>
+    private static bool IsImageFunction(string lowerToken)
+    {
+        // The two arguments of light-dark() are of the same kind, and none is an image there.
+        var first = lowerToken.AsSpan();
+        while (first.StartsWith("light-dark("))
+            first = first["light-dark(".Length..].TrimStart();
+
+        return first.StartsWith("url(") || IsGradientFunction(first) ||
+            (first.Length < lowerToken.Length && first.StartsWith("none"));
+    }
+
+    private static bool IsGradientFunction(ReadOnlySpan<char> lowerToken) =>
         lowerToken.StartsWith("linear-gradient(") ||
         lowerToken.StartsWith("radial-gradient(") ||
         lowerToken.StartsWith("conic-gradient(") ||
@@ -656,36 +738,75 @@ public sealed partial class CssStyleEngine
     }
 
     /// <summary>
-    /// Splits <paramref name="value"/> at the white space outside parentheses. With <paramref name="slash"/>,
-    /// a slash there is a part too, with white space around it or not: <c>center/cover</c> is three.
+    /// <paramref name="value"/> with white space between any two of its parts (<see cref="EndOfPart"/>). A style sheet
+    /// can leave it out in most places, as in <c>calc(1px + 1em)0</c>.
+    /// </summary>
+    private static string SeparateParts(string value)
+    {
+        StringBuilder? separated = null;
+        var copied = 0;
+        for (var start = 0; start < value.Length;)
+        {
+            var end = EndOfPart(value, start);
+            if (end < value.Length && !char.IsWhiteSpace(value[end]))
+            {
+                (separated ??= new StringBuilder(value.Length + 8)).Append(value, copied, end - copied).Append(' ');
+                copied = end;
+            }
+
+            start = Math.Max(end, start + 1);
+        }
+
+        return separated is null ? value : separated.Append(value, copied, value.Length - copied).ToString();
+    }
+
+    /// <summary>
+    /// Splits <paramref name="value"/> into its parts (<see cref="EndOfPart"/>). With <paramref name="slash"/>, a slash
+    /// is a part too, with white space around it or not: <c>center/cover</c> is three.
     /// </summary>
     private static string[] SplitCssValues(string value, bool slash = false)
     {
         var parts = new List<string>();
-        var sb = new StringBuilder();
-        int depth = 0;
-        foreach (char c in value)
+        for (var start = 0; start < value.Length;)
         {
-            if (c == '(') depth++;
-            else if (c == ')' && depth > 0) depth--;
+            var end = slash && value[start] == '/' ? start + 1 : EndOfPart(value, start, slash);
+            if (end > start)
+                parts.Add(value[start..end]);
 
-            if (slash && c == '/' && depth == 0)
-            {
-                if (sb.Length > 0) parts.Add(sb.ToString());
-                sb.Clear();
-                parts.Add("/");
-            }
-            else if (char.IsWhiteSpace(c) && depth == 0 && sb.Length > 0)
-            {
-                parts.Add(sb.ToString());
-                sb.Clear();
-            }
-            else if (!char.IsWhiteSpace(c) || depth > 0)
-            {
-                sb.Append(c);
-            }
+            start = Math.Max(end, start + 1);
         }
-        if (sb.Length > 0) parts.Add(sb.ToString());
+
         return [.. parts];
+    }
+
+    /// <summary>
+    /// The index behind the part of <paramref name="value"/> that starts at <paramref name="start"/>, or that index
+    /// itself if there is white space.
+    /// </summary>
+    /// <remarks>
+    /// A part is a name, a number with its unit, a hash, a string or a function. White space ends it, and so does the
+    /// next one where the two cannot be read as one, as in <c>url(a.png)no-repeat</c> and <c>0-100vw</c>. Anything else
+    /// holds together what is around it, such as a comma, or a slash without <paramref name="slash"/>:
+    /// <c>16px/1.5</c> is one part.
+    /// </remarks>
+    private static int EndOfPart(string value, int start, bool slash = false)
+    {
+        var end = start;
+        var isComplete = false;
+        while (end < value.Length && !char.IsWhiteSpace(value[end]) && !(slash && value[end] == '/'))
+        {
+            var next = CssSyntax.ConsumeComponentValue(value, end);
+
+            // A plus, a dot and a backslash are none if nothing goes with them.
+            var isPart = CssSyntax.IsNameCharacter(value[end]) || value[end] is '#' or '"' or '\'' ||
+                (value[end] is '+' or '.' or '\\' && next > end + 1);
+            if (isPart && isComplete)
+                break;
+
+            isComplete = isPart;
+            end = next;
+        }
+
+        return end;
     }
 }

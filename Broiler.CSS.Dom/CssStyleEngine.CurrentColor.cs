@@ -1,13 +1,41 @@
+using System;
 using System.Collections.Generic;
 using Broiler.Dom;
 
 namespace Broiler.CSS.Dom;
 
-// currentcolor in the cascade of the renderer. A style has the keyword, also for a border without a color, so that an
-// element can inherit it (CssComputedStyle). The renderer knows it in an outline, in a text decoration, in a shadow and
-// in a color function, but a border or a background in it is black there.
+// currentcolor. In the color of a text it is the inherited one. Elsewhere it is the color of the text, and a style has
+// the keyword, also for a border without a color, so that an element can inherit it (CssComputedStyle). The renderer
+// knows it in an outline, in a text decoration, in a shadow and in a color function, but a border or a background in it
+// is black there.
 public sealed partial class CssStyleEngine
 {
+    // A mix of a mix gets longer with each element, and CssColor4 reads one color in another only so deep. A longer one
+    // is calculated before it goes into the next, which rounds it.
+    private const int LongestInheritedColor = 100;
+
+    /// <summary>
+    /// Puts the inherited color in the place of <c>currentcolor</c> in that of <paramref name="style"/>, such as
+    /// <c>color-mix(in oklab, currentcolor 50%, transparent)</c> for a faded text. The keyword stands for the inherited one
+    /// there, as it does by itself (<see cref="ResolveColorScheme"/>). Who reads the style does not know that, and an
+    /// element that inherits the color would mix it once more.
+    /// </summary>
+    /// <param name="parentProps">The style that the element inherits from, or null for the root.</param>
+    private void ResolveInheritedColor(
+        Dictionary<string, string> style, DomElement element, Lazy<IReadOnlyDictionary<string, string>?> parentProps)
+    {
+        if (!style.TryGetValue("color", out var color) || !color.Contains("currentcolor", StringComparison.OrdinalIgnoreCase))
+            return;
+
+        // The root inherits the initial color. A sparse style can have none, or an `inherit` that is left in it.
+        var inherited = parentProps.Value is { } parent ? parent.GetValueOrDefault("color")
+            : IsDark(element) ? DarkColor("canvastext") : CssComputedDefaults.InitialValues["color"];
+        if (inherited?.Length > LongestInheritedColor)
+            inherited = CssColor4.NormalizeColorFunctions(inherited);
+        if (inherited?.Length <= LongestInheritedColor && !IsKeyword(inherited, "inherit"))
+            style["color"] = color.Replace("currentcolor", inherited, StringComparison.OrdinalIgnoreCase);
+    }
+
     /// <summary>The colors that the renderer takes as they are. That of a border counts if the border has a style.</summary>
     private static readonly (string Property, string? BorderStyle)[] PlainColors =
     [
@@ -62,9 +90,10 @@ public sealed partial class CssStyleEngine
         {
             (asked ??= []).Add(ancestor);
 
-            // The style of one that declares no color is not needed, and may not be known yet.
+            // The style of one that declares no color is not needed, and may not be known yet. Only the root can have
+            // one all the same (ResolveColorScheme).
             var declared = GetCascadedDeclarationMap(ancestor, null, includeInlineStyle: true).Values;
-            if ((declared.ContainsKey("color") || declared.ContainsKey(All)) &&
+            if ((declared.ContainsKey("color") || declared.ContainsKey(All) || ParentOf(ancestor) is null) &&
                 GetCascadedStyle(ancestor, includeInlineStyle: true).TryGetValue("color", out color))
                 break;
             if (Attr(ancestor, "color") is not null)

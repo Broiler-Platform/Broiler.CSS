@@ -53,13 +53,14 @@ public sealed partial class CssSelectorMatcher
     }
 
     /// <summary>The <c>input</c> types with a placeholder: the text-like ones and <c>number</c>.</summary>
-    private static bool ShowsPlaceholder(DomElement input) =>
-        input.GetAttribute("type") is not { } type || IsTextLikeType(type) || AsciiEquals(type, "number");
+    private static bool ShowsPlaceholder(DomElement input) => IsTextLike(input) || IsInputOfType(input, "number");
 
-    /// <summary>The <c>input</c> types a user types free text into, which <c>minlength</c> and <c>maxlength</c> apply to.</summary>
-    private static bool IsTextLikeType(string type) =>
-        AsciiEquals(type, "text") || AsciiEquals(type, "search") || AsciiEquals(type, "url")
-            || AsciiEquals(type, "tel") || AsciiEquals(type, "email") || AsciiEquals(type, "password");
+    /// <summary>
+    /// Whether a user types free text into <paramref name="input"/>, which <c>minlength</c> and <c>maxlength</c> apply to. A
+    /// type that HTML does not know is <c>text</c> (HTML §4.10.5).
+    /// </summary>
+    private static bool IsTextLike(DomElement input) =>
+        !IgnoresReadOnlyAttribute(input) && !IsNumericType(input.GetAttribute("type") ?? string.Empty);
     private static bool IsCheckable(DomElement element) => IsNamed(element, "input") && element.GetAttribute("type") is { } type && (AsciiEquals(type, "checkbox") || AsciiEquals(type, "radio"));
 
     /// <summary>A checkbox's or a radio button's checkedness: the provider's live one, or its markup's.</summary>
@@ -196,7 +197,7 @@ public sealed partial class CssSelectorMatcher
         return false;
     }
 
-    private static bool IsHtmlElement(DomElement element) =>
+    internal static bool IsHtmlElement(DomElement element) =>
         element.NamespaceUri is null or "http://www.w3.org/1999/xhtml";
 
     // ───────────────── HTML §4.10.16: constraint validation ─────────────────
@@ -347,7 +348,7 @@ public sealed partial class CssSelectorMatcher
             return false;   // an empty value is only ever a `required` violation, handled above
 
         var type = element.GetAttribute("type") ?? "text";
-        if ((IsNamed(element, "textarea") || IsTextLikeType(type)) && IsWrongLengthUserEdit(element, value))
+        if ((IsNamed(element, "textarea") || IsTextLike(element)) && IsWrongLengthUserEdit(element, value))
             return true;
 
         if (!IsNamed(element, "input"))
