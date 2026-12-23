@@ -23,32 +23,6 @@ public sealed partial class CssStyleEngine
         !property.EndsWith("user-modify", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>
-    /// The inherited properties of lists, tables, line breaking and the like that the engine leaves to the renderer: they
-    /// are not in <see cref="CssInheritedProperties"/>. The renderer inherits what it is not told about, so it needs the
-    /// initial value where that counts.
-    /// </summary>
-    private static readonly Dictionary<string, string> InheritedByRenderer = new(StringComparer.OrdinalIgnoreCase)
-    {
-        ["border-collapse"] = "separate",
-        ["border-spacing"] = "0px",
-        ["caption-side"] = "top",
-        ["empty-cells"] = "show",
-        ["hyphens"] = "manual",
-        ["line-break"] = "auto",
-        ["list-style-image"] = "none",
-        ["list-style-position"] = "outside",
-        ["list-style-type"] = "disc",
-        ["orphans"] = "2",
-        ["overflow-wrap"] = "normal",
-        ["pointer-events"] = "auto",
-        ["quotes"] = "auto",
-        ["tab-size"] = "8",
-        ["text-orientation"] = "mixed",
-        ["widows"] = "2",
-        ["word-break"] = "normal",
-    };
-
-    /// <summary>
     /// Lets what <paramref name="winners"/> has for <c>all</c> compete for each other property in it that <c>all</c> sets.
     /// Every criterion of the cascade decides between the two then, and a revert keyword goes back to what is below for
     /// that property.
@@ -82,34 +56,25 @@ public sealed partial class CssStyleEngine
     /// or have their initial values without a declaration, too.
     /// </summary>
     /// <param name="parentProps">The style that the element inherits from.</param>
-    /// <param name="forRenderer">Whether the style is for the renderer, which inherits more than the engine does.</param>
     private static void ExpandAll(
         Dictionary<string, string> computed,
         string? pseudoElement,
-        Lazy<IReadOnlyDictionary<string, string>?> parentProps,
-        bool forRenderer)
+        Lazy<IReadOnlyDictionary<string, string>?> parentProps)
     {
         if (!computed.Remove(All, out var keyword))
             return;
 
         if (IsKeyword(keyword, "initial"))
         {
+            // These are inherited otherwise, by the renderer as well. What a shorthand says about one counts, unless
+            // `all` has set that too.
             foreach (var property in CssInheritedProperties)
-                Add(property);
-            if (!forRenderer)
-                return;
-
-            foreach (var property in InheritedByRenderer.Keys)
             {
-                // The renderer takes these two names apart. What they say counts, unless `all` has set them too.
-                var otherName = property switch
+                if (IsSetByAll(property) && Array.TrueForAll(ShorthandsOf(property),
+                    shorthand => IsKeyword(computed.GetValueOrDefault(shorthand, "initial"), "initial")))
                 {
-                    "list-style-image" or "list-style-position" or "list-style-type" => "list-style",
-                    "overflow-wrap" => "word-wrap",
-                    _ => property,
-                };
-                if (IsKeyword(computed.GetValueOrDefault(otherName, "initial"), "initial"))
                     Add(property);
+                }
             }
         }
         else if (IsKeyword(keyword, "inherit") && parentProps.Value is { } parent)

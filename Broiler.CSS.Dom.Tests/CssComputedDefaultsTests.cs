@@ -9,6 +9,12 @@ public sealed class CssComputedDefaultsTests
     [InlineData("margin-top", "0px")]
     [InlineData("color", "rgb(0, 0, 0)")]
     [InlineData("text-align-last", "auto")]
+    [InlineData("pointer-events", "auto")]
+    [InlineData("border-radius", "0px")]
+    [InlineData("border-bottom-left-radius", "0px")]
+    [InlineData("overscroll-behavior", "auto")]
+    [InlineData("overscroll-behavior-y", "auto")]
+    [InlineData("list-style-image", "none")]
     public void InitialValues_Exposes_Canonical_Defaults(string property, string expected)
     {
         Assert.True(CssComputedDefaults.InitialValues.TryGetValue(property, out var value));
@@ -27,6 +33,12 @@ public sealed class CssComputedDefaultsTests
     [InlineData("font-size", true)]
     [InlineData("text-align-last", true)]
     [InlineData("writing-mode", true)]
+    [InlineData("pointer-events", true)]
+    [InlineData("list-style-type", true)]
+    [InlineData("list-style-position", true)]
+    [InlineData("list-style-image", true)]
+    [InlineData("border-collapse", true)]
+    [InlineData("border-spacing", true)]
     [InlineData("width", false)]
     [InlineData("margin-top", false)]
     [InlineData("display", false)]
@@ -34,6 +46,12 @@ public sealed class CssComputedDefaultsTests
     {
         Assert.Equal(inherited, CssComputedDefaults.InheritedProperties.Contains(property));
     }
+
+    /// <summary>Without one, <c>initial</c> would come to the value of the parent.</summary>
+    [Fact]
+    public void Every_Inherited_Property_Has_An_Initial_Value() =>
+        Assert.All(CssComputedDefaults.InheritedProperties,
+            static property => Assert.False(string.IsNullOrWhiteSpace(CssComputedDefaults.InitialValues[property])));
 
     [Theory]
     [InlineData("div", "block")]

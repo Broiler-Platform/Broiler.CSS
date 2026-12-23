@@ -221,9 +221,12 @@ public sealed partial class CssStyleEngine
     /// also if one of them is written with an escape. The name of a layer can be any identifier, these
     /// included.
     /// </summary>
-    private static bool IsContainerName(string word)
+    private static bool IsContainerName(string word) => IsCustomIdentifier(word) && !IsCombinator(word);
+
+    /// <summary>Whether <paramref name="word"/> is an identifier that a page can choose, for which <c>none</c> is taken.</summary>
+    private static bool IsCustomIdentifier(string word)
     {
-        if (!CssLayerNameMetadata.IsValidSegment(word) || IsCombinator(word))
+        if (!CssLayerNameMetadata.IsValidSegment(word))
             return false;
 
         // The CSS-wide keywords are listed, as IsCssWideKeyword trims. Escaped white space is part of the name,

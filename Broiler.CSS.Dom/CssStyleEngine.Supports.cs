@@ -57,36 +57,16 @@ public sealed partial class CssStyleEngine
         if (value.Length == 0)
             return false;
 
-        // Custom properties (and the var() that references them) are always a
-        // supported declaration per CSS Properties & Values.
+        // A custom property takes any value, per CSS Properties & Values, unless a var() or an env() in it
+        // is malformed.
+        var substitutions = SubstitutionSyntax.Check(value);
         if (property.StartsWith("--", StringComparison.Ordinal))
-            return true;
-        // With a {} block beside something else it is no declaration, whatever functions it has.
-        if (CssParser.HasStrayBlock(value))
-            return false;
-        // var()/env() substitution functions are always valid declaration syntax;
-        // whether they resolve is a computed-value-time question @supports does not ask.
-        if (value.Contains("var(", StringComparison.OrdinalIgnoreCase)
-            || value.Contains("env(", StringComparison.OrdinalIgnoreCase))
-            return true;
+            return substitutions != Substitutions.Malformed;
 
         if (!IsKnownCssProperty(property))
             return false;
 
-        // Reuse the cascade's value validator for the properties it models with a
-        // closed value set (display, position, border-style, …). It intentionally
-        // default-accepts values for properties it does not model, so it is a
-        // necessary-but-not-sufficient gate.
-        if (!IsAcceptableDeclarationValue(property, value))
-            return false;
-
-        // The cascade validator only rejects vendor-prefixed junk for <color>
-        // properties, so "color: rainbow" slips through it. @supports needs a real
-        // <color> check.
-        if (IsColorProperty(property) && !IsColorValue(value))
-            return false;
-
-        return true;
+        return IsAcceptableDeclarationValue(property, value);
     }
 
     private static string StripImportantFlag(string value)
@@ -98,54 +78,6 @@ public sealed partial class CssStyleEngine
         if (trimmed.EndsWith(important, StringComparison.OrdinalIgnoreCase))
             return trimmed[..^important.Length];
         return value;
-    }
-
-    private static bool IsColorProperty(string property) => property switch
-    {
-        "color" or "background-color" or "border-color"
-            or "border-top-color" or "border-right-color"
-            or "border-bottom-color" or "border-left-color"
-            or "border-block-color" or "border-inline-color"
-            or "border-block-start-color" or "border-block-end-color"
-            or "border-inline-start-color" or "border-inline-end-color"
-            or "outline-color" or "text-decoration-color"
-            or "column-rule-color" or "caret-color"
-            or "text-emphasis-color" or "-webkit-text-fill-color"
-            or "-webkit-text-stroke-color" or "flood-color"
-            or "lighting-color" or "stop-color" or "fill" or "stroke" => true,
-        _ => false,
-    };
-
-    /// <summary>
-    /// True when <paramref name="value"/> is a valid CSS <c>&lt;color&gt;</c>: a
-    /// named color, a hex color, a color function (rgb/hsl/hwb/lab/lch/oklab/oklch/
-    /// color/color-mix/light-dark/…), <c>currentcolor</c>/<c>transparent</c>, a
-    /// system color, or a CSS-wide keyword. A bare identifier that is not one of
-    /// these (e.g. <c>rainbow</c>) is not a color.
-    /// </summary>
-    private static bool IsColorValue(string value)
-    {
-        var v = value.Trim().ToLowerInvariant();
-        if (v.Length == 0)
-            return false;
-
-        if (IsCssWideKeyword(v))
-            return true;
-        if (v is "currentcolor" or "transparent")
-            return true;
-        if (v[0] == '#')
-            return true;
-
-        int paren = v.IndexOf('(');
-        if (paren > 0)
-        {
-            var fn = v[..paren];
-            return ColorFunctions.Contains(fn);
-        }
-
-        // A bare identifier is a color when it is one of the named or the system colors, which the
-        // kernel lists with their values.
-        return CssValueParser.TryParseColor(v, out _);
     }
 
     private static bool IsKnownCssProperty(string property)
@@ -163,12 +95,6 @@ public sealed partial class CssStyleEngine
         }
         return KnownProperties.Contains(property);
     }
-
-    private static readonly HashSet<string> ColorFunctions = new(StringComparer.OrdinalIgnoreCase)
-    {
-        "rgb", "rgba", "hsl", "hsla", "hwb", "lab", "lch", "oklab", "oklch",
-        "color", "color-mix", "light-dark", "device-cmyk",
-    };
 
     // A recognised-CSS-property allow-list for @supports. It is deliberately broad —
     // it models the properties a reference browser recognises (so real feature

@@ -570,6 +570,36 @@ public sealed class CssStyleEngineTests
 
         Assert.Equal("yellow", engine.GetCascadedStyle(kept)["background-color"]);
         Assert.Equal("rgba(255, 255, 0, 0)", engine.GetCascadedStyle(hidden)["background-color"]);
+
+        // The colour of the text is one that it sets.
+        engine = EngineWith(
+            ".kept { background-color: white; } a:visited { color: green; background-color: currentcolor; }",
+            new VisitedLinks(kept, hidden));
+
+        Assert.Equal("green", engine.GetCascadedStyle(kept)["background-color"]);
+        Assert.Equal("rgba(0, 128, 0, 0)", engine.GetCascadedStyle(hidden)["background-color"]);
+    }
+
+    // The border of a visited link has the colour that its text is painted in, with the alpha that has, and
+    // so has that of what is inside the link. A script gets the one of a link that is not visited.
+    [Fact]
+    public void A_Visited_Links_Border_Has_The_Colour_Of_Its_Text()
+    {
+        var (document, _, body) = NewDocument();
+        var seen = Link(body, "/seen");
+        var inside = document.CreateElement("span");
+        seen.AppendChild(inside);
+        var fresh = Link(body, "/new");
+
+        var engine = EngineWith(
+            "a { color: rgba(0, 0, 255, 0.5); } a:visited { color: green; } a, span { border: 1px solid; }",
+            new VisitedLinks(seen));
+
+        Assert.Equal("rgba(0, 128, 0, 0.502)", engine.GetCascadedStyle(seen)["color"]);
+        Assert.Equal("rgba(0, 128, 0, 0.502)", engine.GetCascadedStyle(seen)["border-top-color"]);
+        Assert.Equal("rgba(0, 128, 0, 0.502)", engine.GetCascadedStyle(inside)["border-top-color"]);
+        Assert.Equal("rgba(0, 0, 255, 0.5)", engine.GetCascadedStyle(fresh)["border-top-color"]);
+        Assert.Equal("rgba(0, 0, 255, 0.5)", engine.GetComputedStyle(seen).GetPropertyValue("border-top-color"));
     }
 
     private static DomElement Link(DomElement parent, string href)
@@ -2594,11 +2624,16 @@ public sealed class CssStyleEngineTests
     [InlineData("color: unset", "color", "green", 3)]
     [InlineData("color: UnSet", "color", "green", 3)]
     [InlineData("color: revert", "color", "green", 3)]
+    [InlineData("color: currentcolor", "color", "green", 3)]
+    [InlineData("border: 1px solid", "border-top-color", "green", 0)]
     [InlineData("width: unset", "width", "auto", 0)]
     [InlineData("font: inherit", "font-size", "20px", 3)]
     [InlineData("font-weight: bold", "font-weight", "700", 0)]
     [InlineData("font-weight: bolder", "font-weight", "900", 3)]
     [InlineData("font-weight: lighter", "font-weight", "400", 3)]
+    [InlineData("line-height: 1.5em", "line-height", "30px", 0)]
+    [InlineData("font-size: 2em; line-height: 1.5em", "line-height", "60px", 0)]
+    [InlineData("font-size: 2rem; line-height: 1.5em", "line-height", "48px", 1)]
     public void GetCascadedStyle_Computes_Ancestors_Only_Where_A_Declaration_Refers_To_Them(
         string declaration, string property, string expected, int computedStyles)
     {
@@ -2613,7 +2648,7 @@ public sealed class CssStyleEngineTests
         var engine = EngineWith($"#p {{ color: green; font-weight: 700; font-size: 20px; }} #c {{ {declaration}; }}");
 
         Assert.Equal(expected, engine.GetCascadedStyle(child)[property]);
-        // html, body and the parent, or none of them.
+        // html, body and the parent, or none of them. A rem is of html alone.
         Assert.Equal(computedStyles, engine.MemoizedComputedStyleCount);
     }
 
@@ -3447,7 +3482,7 @@ public sealed class CssStyleEngineTests
         }
 
         Assert.Contains(("position", "wobble"), rejected);
-        Assert.DoesNotContain(rejected, e => e.Property == "color");
+        Assert.DoesNotContain(("color", "red"), rejected);
     }
 
     // A rule is checked once, and still each element that it is for tells of what it drops: who listens can have
@@ -3697,6 +3732,36 @@ public sealed class CssStyleEngineTests
 
         var engine = EngineWith("div { text-align-last: justify; }");
         Assert.Equal("justify", engine.GetComputedStyle(child).GetPropertyValue("text-align-last"));
+    }
+
+    // A style inherits from that of the parent, which inherits from that of its own, up to the root. If the innermost
+    // element is asked for first, every level takes some of the stack, and an overflow would end the process.
+    [Fact]
+    public void A_Deeply_Nested_Element_Is_Styled_On_A_Small_Stack()
+    {
+        const int Depth = 1_500;
+        var (_, _, body) = NewDocument();
+        var innermost = body;
+        for (var level = 0; level < Depth; level++)
+        {
+            var child = body.OwnerDocument.CreateElement("div");
+            innermost.AppendChild(child);
+            innermost = child;
+        }
+
+        var engine = EngineWith("body { color: red; }");
+        string[] colors = [];
+        var thread = new Thread(
+            () => colors =
+            [
+                engine.GetComputedStyle(innermost).GetPropertyValue("color"),
+                engine.GetSparseComputedStyle(innermost, sparseInheritance: true)["color"],
+            ],
+            maxStackSize: 1024 * 1024);
+        thread.Start();
+        thread.Join();
+
+        Assert.Equal(["red", "red"], colors);
     }
 
     // ---- GetSparseComputedStyle: computed pipeline without initial-value backfill ----

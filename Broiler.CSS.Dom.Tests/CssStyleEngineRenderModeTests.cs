@@ -51,6 +51,36 @@ public sealed class CssStyleEngineRenderModeTests
         Assert.Equal("red", Print());
     }
 
+    /// <summary>The renderer's border has the color of the text, which can come from an ancestor.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void A_Border_Has_The_Color_Of_The_Text_On_The_Same_Surface(bool printFirst)
+    {
+        var (engine, div) = Build("body { color: blue } @media print { body { color: red } } div { border: 1px solid }");
+
+        foreach (var print in new[] { printFirst, !printFirst, printFirst })
+        {
+            using (print ? CssPagedMedia.Pin(480, 288) : default(IDisposable))
+                Assert.Equal(print ? "red" : "blue", engine.GetCascadedStyle(div)["border-top-color"]);
+        }
+    }
+
+    /// <summary>The renderer's line height in em is of the font size, which can come from an ancestor as well.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void A_Line_Height_Is_Of_The_Font_Size_On_The_Same_Surface(bool printFirst)
+    {
+        var (engine, div) = Build("body { font-size: 20px } @media print { body { font-size: 10px } } div { line-height: 1.5em }");
+
+        foreach (var print in new[] { printFirst, !printFirst, printFirst })
+        {
+            using (print ? CssPagedMedia.Pin(480, 288) : default(IDisposable))
+                Assert.Equal(print ? "15px" : "30px", engine.GetCascadedStyle(div)["line-height"]);
+        }
+    }
+
     [Fact]
     public void Page_Areas_Of_Different_Sizes_Are_Cached_Separately()
     {

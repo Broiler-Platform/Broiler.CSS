@@ -12,7 +12,8 @@ namespace Broiler.CSS.Dom;
 // unit-testable in isolation.
 public sealed partial class CssStyleEngine
 {
-    // How deep the fallback of a var() or an env() may be nested in the fallback of another.
+    // How deep the fallback of a var() or an env() may be nested in the fallback of another, and a light-dark() in
+    // another one.
     private const int MaxFallbackNesting = 32;
 
     // CSS Custom Properties: a var() reference is substituted with the
@@ -48,10 +49,11 @@ public sealed partial class CssStyleEngine
         foreach (var (key, value) in SnapshotWhere(computed, static (key, value) =>
             !IsCustomProperty(key) && IsCssWideKeyword(value) && !IsKeyword(value, "inherit")))
         {
-            if (forRenderer && InheritedByRenderer.TryGetValue(key, out var initial))
+            if (forRenderer && RareInitialValues.TryGetValue(key, out var initial))
             {
-                // It inherits what is not there.
-                if (IsKeyword(value, "initial"))
+                // It inherits what is not there. It can take a `currentcolor` for black, so it gets an initial one only in
+                // place of another color.
+                if (IsKeyword(value, "initial") && (initial != "currentcolor" || parentProps.Value?.ContainsKey(key) == true))
                     computed[key] = initial;
                 else
                     computed.Remove(key);
@@ -126,8 +128,7 @@ public sealed partial class CssStyleEngine
     /// <see cref="CustomPropertyInvalidMarker"/> if that makes it invalid.
     /// </summary>
     /// <param name="valueOf">
-    /// The value of a custom property. The marker makes the reference invalid unless it has a fallback,
-    /// and null leaves it as it is written.
+    /// The value of a custom property. The marker makes the reference invalid unless it has a fallback.
     /// </param>
     /// <param name="isCustom">
     /// Whether <paramref name="value"/> is that of a custom property. What the end of a sheet left open in
@@ -135,7 +136,7 @@ public sealed partial class CssStyleEngine
     /// follows the <c>var()</c>. Only the end of another property's value closes it, as in Chromium.
     /// </param>
     private static string ResolveKnownCustomProperties(
-        string value, Func<string, string?> valueOf, int depth = 0, bool isCustom = false)
+        string value, Func<string, string> valueOf, int depth = 0, bool isCustom = false)
     {
         if (!ContainsSubstitutionFunction(value))
             return value;
@@ -143,7 +144,6 @@ public sealed partial class CssStyleEngine
             return CustomPropertyInvalidMarker;
 
         var sb = new StringBuilder(value.Length);
-        bool changed = false;
         bool invalid = false;
         // Whether a value that was put in leaves something open. Only the end of a sheet makes one that does.
         bool isOpen = false;
@@ -151,52 +151,21 @@ public sealed partial class CssStyleEngine
 
         while (position < value.Length)
         {
-            int fnIndex = FindNextSubstitutionFunction(value, position, out bool isEnv);
-            if (fnIndex < 0)
+            if (SubstitutionSyntax.Find(value, position) is not { } function)
             {
-                Append(value.AsSpan(position));
+                AppendTokens(sb, value.AsSpan(position));
                 break;
             }
 
-            Append(value.AsSpan(position, fnIndex - position));
+            AppendTokens(sb, value.AsSpan(position, function.Start - position));
 
-            // Both "var(" and "env(" carry a 3-character name before the '('.
-            int openParenIndex = fnIndex + 3;
-            int closeParenIndex = CssSyntax.FindMatching(value, openParenIndex, '(', ')');
-            if (closeParenIndex < 0)
-            {
-                string inner = value[(openParenIndex + 1)..];
-                string recovered = isEnv
-                    ? ResolveEnvFunction(inner, valueOf, depth + 1)
-                    : ResolveVarFunction(inner, valueOf, depth + 1);
-                if (recovered == $"{(isEnv ? "env" : "var")}({inner})")
-                {
-                    sb.Append(value, fnIndex, value.Length - fnIndex);
-                }
-                else if (recovered == CustomPropertyInvalidMarker)
-                {
-                    return CustomPropertyInvalidMarker;
-                }
-                else
-                {
-                    Append(recovered);
-                    changed = true;
-                }
-                break;
-            }
+            int end = EndOf(function, value);
+            string arguments = value[(function.Open + 1)..end];
+            string replacement = function.IsEnv
+                ? ResolveEnvFunction(arguments, valueOf, depth + 1)
+                : ResolveVarFunction(arguments, valueOf, depth + 1);
 
-            string function = value.Substring(fnIndex, closeParenIndex - fnIndex + 1);
-            string functionInner =
-                value.Substring(openParenIndex + 1, closeParenIndex - openParenIndex - 1);
-            string replacement = isEnv
-                ? ResolveEnvFunction(functionInner, valueOf, depth + 1)
-                : ResolveVarFunction(functionInner, valueOf, depth + 1);
-
-            if (replacement == function)
-            {
-                sb.Append(function);
-            }
-            else if (replacement == CustomPropertyInvalidMarker)
+            if (replacement == CustomPropertyInvalidMarker)
             {
                 // A nested substitution was guaranteed-invalid; the whole value
                 // is too. The rest is still read, for the properties it refers to:
@@ -205,8 +174,7 @@ public sealed partial class CssStyleEngine
             }
             else
             {
-                Append(replacement);
-                changed = true;
+                AppendTokens(sb, replacement);
                 isOpen = isOpen || (depth == 0 && !isCustom &&
                     !ReferenceEquals(CssSyntax.CloseOpenConstructs(replacement), replacement));
             }
@@ -218,43 +186,51 @@ public sealed partial class CssStyleEngine
             if (sb.Length > MaxResolvedCustomPropertyValueLength)
                 return CustomPropertyInvalidMarker;
 
-            position = closeParenIndex + 1;
+            position = end + 1;
         }
 
         if (invalid)
             return CustomPropertyInvalidMarker;
-        if (!changed)
-            return value;
         return isOpen ? CssSyntax.CloseOpenConstructs(sb.ToString()) : sb.ToString();
-
-        // A function stands for whole tokens. What touches it, as in `var(--a)0`, is another one, and white
-        // space keeps the two from being read as one. A calculation is no exception: it can become a number.
-        void Append(ReadOnlySpan<char> text)
-        {
-            if (sb.Length > 0 && text.Length > 0 &&
-                (CssSyntax.IsNameCharacter(sb[^1]) || sb[^1] is '%' or ')') &&
-                (CssSyntax.IsNameCharacter(text[0]) || text[0] is '.' or '+' or '%'))
-            {
-                sb.Append(' ');
-            }
-
-            sb.Append(text);
-        }
     }
 
-    private static string ResolveVarFunction(string inner, Func<string, string?> valueOf, int depth)
+    /// <summary>
+    /// Appends what is put in the place of a function, or what is next to one. A function stands for whole tokens. What
+    /// touches it, as in <c>var(--a)0</c>, is another one, and white space keeps the two from being read as one. A
+    /// calculation is no exception: it can become a number.
+    /// </summary>
+    private static void AppendTokens(StringBuilder sb, ReadOnlySpan<char> text)
     {
-        var (propertyName, fallback) = SplitFallback(inner);
-        if (!propertyName.StartsWith("--", StringComparison.Ordinal))
-            return $"var({inner})";
+        if (sb.Length > 0 && text.Length > 0 &&
+            (CssSyntax.IsNameCharacter(sb[^1]) || sb[^1] is '%' or ')') &&
+            (CssSyntax.IsNameCharacter(text[0]) || text[0] is '.' or '+' or '%'))
+        {
+            sb.Append(' ');
+        }
+
+        sb.Append(text);
+    }
+
+    /// <summary>
+    /// The index of the <c>)</c> that closes <paramref name="function"/>, or that of the end of
+    /// <paramref name="value"/>, which closes it otherwise.
+    /// </summary>
+    private static int EndOf(SubstitutionSyntax.Function function, string value)
+    {
+        var close = CssSyntax.FindMatching(value, function.Open, '(', ')');
+        return close < 0 ? value.Length : close;
+    }
+
+    private static string ResolveVarFunction(string inner, Func<string, string> valueOf, int depth)
+    {
+        var (name, fallback) = SplitFallback(inner);
 
         // The fallback stands in for a property that is missing or guaranteed-invalid, and not for
         // one that is merely empty.
-        var propertyValue = valueOf(propertyName);
-        if (fallback is not null && propertyValue is null or CustomPropertyInvalidMarker)
-            return ResolveKnownCustomProperties(fallback, valueOf, depth);
-
-        return propertyValue ?? $"var({inner})";
+        var propertyValue = valueOf(SubstitutionSyntax.CustomPropertyNameOf(name));
+        return propertyValue == CustomPropertyInvalidMarker && fallback is not null
+            ? ResolveKnownCustomProperties(fallback, valueOf, depth)
+            : propertyValue;
     }
 
     /// <summary>
@@ -273,18 +249,28 @@ public sealed partial class CssStyleEngine
     /// A <c>var()</c> for the property <paramref name="Name"/>, and in <paramref name="Next"/> the index of the
     /// first one behind it that is not in its fallback.
     /// </summary>
-    private readonly record struct CustomPropertyReference(string Name, int Next);
+    internal readonly record struct CustomPropertyReference(string Name, int Next);
+
+    // The references in a value follow from its text alone, and a rule gives the same one to many elements. To look for
+    // them each time was a seventh of what it took to style a page with a sheet like Tailwind's, where a rule for `*`
+    // declares many custom properties. The limit leaves room for a chain of ten thousand.
+    private static readonly BoundedCache<string, CustomPropertyReference[]> ReferenceCache = new(limit: 16384);
 
     /// <summary>
     /// Every <c>var()</c> in <paramref name="value"/>, in the order in which
     /// <see cref="ResolveKnownCustomProperties"/> comes upon them. Those in a fallback follow the one that it
     /// belongs to, whether it is used or not.
     /// </summary>
-    private static List<CustomPropertyReference> ReferencesIn(string value)
+    internal static CustomPropertyReference[] ReferencesIn(string value)
     {
+        if (ReferenceCache.TryGetValue(value, out var cached))
+            return cached;
+
         var references = new List<CustomPropertyReference>();
         Collect(value, depth: 0);
-        return references;
+        cached = [.. references];
+        ReferenceCache.Add(value, cached);
+        return cached;
 
         void Collect(string value, int depth)
         {
@@ -294,27 +280,22 @@ public sealed partial class CssStyleEngine
             int position = 0;
             while (position < value.Length)
             {
-                int fnIndex = FindNextSubstitutionFunction(value, position, out bool isEnv);
-                if (fnIndex < 0)
+                if (SubstitutionSyntax.Find(value, position) is not { } function)
                     return;
 
-                int openParenIndex = fnIndex + 3;
-                int closeParenIndex = CssSyntax.FindMatching(value, openParenIndex, '(', ')');
-                if (closeParenIndex < 0)
-                    closeParenIndex = value.Length;
-
-                position = closeParenIndex + 1;
-                var (name, fallback) = SplitFallback(value[(openParenIndex + 1)..closeParenIndex]);
-                if (isEnv ? TryGetUaEnvironmentValue(name, out _) : !name.StartsWith("--", StringComparison.Ordinal))
+                int end = EndOf(function, value);
+                position = end + 1;
+                var (name, fallback) = SplitFallback(value[(function.Open + 1)..end]);
+                if (function.IsEnv && TryGetUaEnvironmentValue(name, out _))
                     continue;
 
                 int index = references.Count;
-                if (!isEnv)
+                if (!function.IsEnv)
                     references.Add(default);
                 if (fallback is not null)
                     Collect(fallback, depth + 1);
-                if (!isEnv)
-                    references[index] = new CustomPropertyReference(name, references.Count);
+                if (!function.IsEnv)
+                    references[index] = new CustomPropertyReference(SubstitutionSyntax.CustomPropertyNameOf(name), references.Count);
             }
         }
     }
@@ -324,37 +305,7 @@ public sealed partial class CssStyleEngine
     // True when the value contains a var() or env() substitution function whose
     // resolution has been deferred to computed-value time.
     private static bool ContainsSubstitutionFunction(string? value) =>
-        value is not null
-        && (value.Contains("var(", StringComparison.OrdinalIgnoreCase)
-            || value.Contains("env(", StringComparison.OrdinalIgnoreCase));
-
-    // Index of the earliest var()/env() function at or after <paramref name="start"/>,
-    // or -1 if neither occurs. <paramref name="isEnv"/> reports which one won. The text
-    // of one in a string is no function, and nor is the end of a longer name.
-    private static int FindNextSubstitutionFunction(string value, int start, out bool isEnv)
-    {
-        char quote = '\0';
-        for (int i = start; i < value.Length; i++)
-        {
-            char c = value[i];
-            if (c == '\\')
-                i++;
-            else if (quote != '\0')
-                quote = c == quote ? '\0' : quote;
-            else if (c is '"' or '\'')
-                quote = c;
-            else if (c == '(' && i - 3 >= start && (i == 3 || !CssSyntax.IsNameCharacter(value[i - 4])))
-            {
-                var name = value.AsSpan(i - 3, 3);
-                isEnv = name.Equals("env", StringComparison.OrdinalIgnoreCase);
-                if (isEnv || name.Equals("var", StringComparison.OrdinalIgnoreCase))
-                    return i - 3;
-            }
-        }
-
-        isEnv = false;
-        return -1;
-    }
+        value is not null && SubstitutionSyntax.HasFunction(value);
 
     // Resolves an env() reference (CSS Environment Variables §env). Broiler models
     // the UA-defined variables that have a fixed value in a headless desktop
@@ -364,7 +315,7 @@ public sealed partial class CssStyleEngine
     // invalid at computed-value time — the guaranteed-invalid value, which resets
     // the referencing property to its initial value rather than reviving an
     // earlier cascaded declaration.
-    private static string ResolveEnvFunction(string inner, Func<string, string?> valueOf, int depth)
+    private static string ResolveEnvFunction(string inner, Func<string, string> valueOf, int depth)
     {
         var (name, fallback) = SplitFallback(inner);
         if (TryGetUaEnvironmentValue(name, out var uaValue))

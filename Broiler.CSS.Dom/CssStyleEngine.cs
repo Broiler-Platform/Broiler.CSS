@@ -73,7 +73,7 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
     // initial-value backfill) that the HtmlBridge's GetComputedProps consumes. Keyed by
     // element (principal box; pseudo-elements are not on this recursion). Cleared with
     // _cache in InvalidateAll, so it shares the exact same correctness lifecycle.
-    private readonly ConcurrentDictionary<(DomElement Element, string? Pseudo, RenderMode Mode), IReadOnlyDictionary<string, string>> _sparseCache = new();
+    private readonly ConcurrentDictionary<(DomElement Element, string? Pseudo, RenderMode Mode), CssComputedStyle> _sparseCache = new();
     // Memoizes the declared cascade winners (stylesheets + optional inline) per
     // (element, pseudo, includeInline). The declared cascade is the hot inner step
     // shared by every GetComputedStyle/GetCascadedStyle/GetCascadedDeclaredValues
@@ -95,6 +95,14 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
     // own cascade, finalized. Every descendant's map starts from it, so without the memo each element's
     // styles rebuilt the maps of all its ancestors. Same lifecycle and generation guard as the others.
     private readonly ConcurrentDictionary<(DomElement Element, RenderMode Mode), IReadOnlyDictionary<string, string>> _customPropertyCache = new();
+    // The color of the text of the elements that one inside them has asked for (DeclaredTextColor). Without
+    // the memo each would look for it up to the nearest ancestor that declares one. Same lifecycle and
+    // generation guard as the others.
+    private readonly ConcurrentDictionary<(DomElement Element, RenderMode Mode), string?> _textColorCache = new();
+    // Whether their color scheme is a dark one (IsDark), for the same reason.
+    private readonly ConcurrentDictionary<(DomElement Element, RenderMode Mode), bool> _darkSchemeCache = new();
+    // And their font size in the renderer (RendererFontSizeOf), for the same reason.
+    private readonly ConcurrentDictionary<(DomElement Element, RenderMode Mode), RendererFontSize> _fontSizeCache = new();
     // The flow that elements pass down to their children (FlowOf), by render mode. Most documents declare
     // none, and without the memo each element with a flow-relative property and each size container would
     // mean a walk up to the root. Same lifecycle and generation guard as the others, but not sharded, and
@@ -303,7 +311,9 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
     /// Computes the immutable computed style for <paramref name="element"/>,
     /// optionally for a <paramref name="pseudoElement"/> such as
     /// <c>"::before"</c>. Results are cached until a relevant DOM mutation or a
-    /// stylesheet/environment change invalidates them.
+    /// stylesheet/environment change invalidates them. As in browsers, a flow-relative
+    /// longhand such as <c>margin-inline-start</c> always has the value of the physical one
+    /// that it stands for on the element, which is up to its writing mode and direction.
     /// </summary>
     public CssComputedStyle GetComputedStyle(
         DomElement element,
@@ -329,7 +339,7 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
         // (last writer wins). A computation that raced an invalidation is returned but not stored:
         // stored, it would outlive the InvalidateAll that should have discarded it.
         var generation = CaptureCacheGeneration();
-        var snapshot = new CssComputedStyle(ComputeStyle(element, normalizedPseudo, []));
+        var snapshot = ComputeStyle(element, normalizedPseudo, []);
         StoreIfCurrent(_cache, key, snapshot, generation);
         return snapshot;
     }
@@ -353,12 +363,18 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
     /// inheritance backfill, form-control sizing, and logical-size aliasing that computed
     /// style needs; it differs from <see cref="GetComputedStyle"/> only by skipping the
     /// initial-value backfill. The result is a fresh, caller-owned map (not cached and not
-    /// shared) — callers that need memoization cache it on their side.
+    /// shared) — callers that need memoization cache it on their side. Of the inherited
+    /// properties, the common ones such as <c>color</c> and those of the font are always there,
+    /// and any other only if the element or an ancestor declares it.
     /// <param name="sparseInheritance">When <c>true</c>, inherited properties are backfilled
     /// from the parent's <em>sparse</em> projection (a nowhere-declared inherited property stays
     /// absent) rather than the parent's full computed style. This is the "specified + sparse
     /// inheritance" view the HtmlBridge's layout/anchor consumers depend on; the default
-    /// (<c>false</c>) keeps the full-inheritance behaviour.</param>
+    /// (<c>false</c>) keeps the full-inheritance behaviour. Where <c>pointer-events</c> is absent, the
+    /// hit test of HtmlBridge looks for the inherited value by itself, so it is there only where that is
+    /// certain, like most inherited properties: not for an <c>inherit</c> or an <c>unset</c> with nothing
+    /// declared further up, and not on an SVG element that does not declare it, where an attribute can
+    /// set it.</param>
     /// </remarks>
     public IReadOnlyDictionary<string, string> GetSparseComputedStyle(
         DomElement element,
@@ -378,7 +394,7 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
         // also every descendant's inheritance source, so the caller gets a copy: handing out the
         // cached instance let a caller that owns its result, as documented, edit later answers.
         if (sparseInheritance && pseudoElement is null)
-            return ResolveColors(new(GetSparseComputedStyleInternal(element, []), StringComparer.OrdinalIgnoreCase));
+            return ResolveColors(GetSparseComputedStyleInternal(element, []));
 
         return ResolveColors(ComputeStyle(
             element,
@@ -389,14 +405,15 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
     }
 
     /// <summary>
-    /// Gives each color in <paramref name="style"/> that is <c>currentcolor</c> the value that it reads as in a
-    /// <see cref="CssComputedStyle"/>.
+    /// A new map with what is in that of <paramref name="style"/>, but for each color that is <c>currentcolor</c> the
+    /// value that it reads as.
     /// </summary>
-    private static Dictionary<string, string> ResolveColors(Dictionary<string, string> style)
+    private static Dictionary<string, string> ResolveColors(CssComputedStyle style)
     {
-        foreach (var (property, value) in SnapshotWhere(style, static (_, value) => IsKeyword(value, "currentcolor")))
-            style[property] = CssComputedStyle.Resolve(style, property, value);
-        return style;
+        var map = new Dictionary<string, string>(style.AsMap(), StringComparer.OrdinalIgnoreCase);
+        foreach (var (property, value) in SnapshotWhere(map, static (_, value) => IsKeyword(value, "currentcolor")))
+            map[property] = CssComputedStyle.Resolve(map, property, value);
+        return map;
     }
 
     /// <summary>
@@ -412,7 +429,8 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
     /// physical one it stands for on this element, both with the value that wins. A shorthand with a
     /// <c>var()</c> is there by its own name only, and a longhand that it has won is absent: what it gets
     /// shows when that is substituted, and not before. Where <c>all</c> wins, a property has the value of
-    /// that, which is the same for each, but one that nothing else declares is absent.
+    /// that, which is the same for each, but one that nothing else declares is absent. A value has white
+    /// space between any two of its parts, also where the sheet leaves it out.
     /// </summary>
     public IReadOnlyDictionary<string, string> GetCascadedDeclaredValues(
         DomElement element,
@@ -459,8 +477,21 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
     /// its flow-relative name alone keeps that, by which the renderer knows the axis.
     /// </para>
     /// <para>
-    /// The color of a border that is declared without one is <c>currentcolor</c>, for the renderer to resolve: the
-    /// color of the text can come from an attribute, which is not in the cascade.
+    /// Next to the radius of a corner, a <c>border-radius</c> says what has won for each of them, and not what is
+    /// declared. So it does not matter which of the two comes first.
+    /// </para>
+    /// <para>
+    /// A line height in em is in px here, and so are the other lengths that are inherited, as the renderer lets an
+    /// element inherit what is written, and that would be of its own font size.
+    /// </para>
+    /// <para>
+    /// A <c>list-style</c> is here without its longhands, as the renderer takes it apart. Where another declaration
+    /// has won for one of these they are here instead of it, because the renderer would undo that one.
+    /// </para>
+    /// <para>
+    /// A border that is declared without a color is <c>currentcolor</c>, and so can a background be. The renderer
+    /// does not know that keyword in these two, so they have the color of the text here. Where no declaration has
+    /// one the keyword stays: the color can come from an attribute, which is not in the cascade.
     /// </para>
     /// </remarks>
     public IReadOnlyDictionary<string, string> GetCascadedStyle(
@@ -608,19 +639,19 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
         // font-weight, never to backfill inherited properties (the renderer's own InheritStyle
         // does that). Few elements declare either, so it is computed when first asked for.
         var parentProps = new Lazy<IReadOnlyDictionary<string, string>?>(
-            () => GetInheritedStyle(InheritanceParent(element, pseudoElement), ancestorsInProgress),
+            () => GetInheritedStyle(InheritanceParent(element, pseudoElement), ancestorsInProgress)?.AsMap(),
             LazyThreadSafetyMode.None);
 
         // 1. Cascade declarations from all registered stylesheets and, when requested,
         // the inline declaration block at author origin with inline specificity.
         // 2. Custom properties: inheritance, registered defaults, var().
-        var computed = CreateStyleMap(element, pseudoElement, includeInlineStyle);
+        var computed = CreateStyleMap(element, pseudoElement, includeInlineStyle, hasInitials: true);
 
         // 3. Shorthand expansion, for a shorthand with a vendor prefix. The cascade has set the longhands of
         // the others. It fills in every longhand that is missing, so it comes before step 4, which removes
         // those that a keyword resets to nothing. Then `all`, for the properties that nothing else sets.
         ExpandPhysicalShorthands(computed);
-        ExpandAll(computed, pseudoElement, parentProps, forRenderer: true);
+        ExpandAll(computed, pseudoElement, parentProps);
 
         // 4. CSS-wide keywords (initial/unset/revert resolved; inherit preserved here), and attr() length
         // substitution.
@@ -636,11 +667,38 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
         // 6. Fold any remaining `inherit` to the parent's computed (used) value so the
         // renderer projects a concrete value. Drop it if the parent has none.
         FoldInheritKeyword(computed, parentProps, forRenderer: true);
+        GiveListStyleOnce(computed);
 
         // 7. Last, as what a size inherits is that of the same physical name.
-        NameForRenderer(computed, GetCascadedDeclarationMap(element, pseudoElement, includeInlineStyle).Logical);
+        var cascade = GetCascadedDeclarationMap(element, pseudoElement, includeInlineStyle);
+        NameForRenderer(computed, cascade);
+        ResolveCurrentColorForRenderer(computed, element, pseudoElement);
+        if (MayHaveFontRelativeLengths(computed, cascade) && FontSizeInRenderer(computed, element, pseudoElement) is { } fontSize)
+            ResolveFontRelativeLengths(computed, fontSize);
 
         return computed;
+    }
+
+    /// <summary>
+    /// Leaves in <paramref name="computed"/>, a style for the renderer, either <c>list-style</c>, which that takes
+    /// apart by itself, or its longhands, if another declaration has won for one of them. The renderer would undo that
+    /// one if it came to <c>list-style</c> after it.
+    /// </summary>
+    private static void GiveListStyleOnce(Dictionary<string, string> computed)
+    {
+        if (!computed.TryGetValue(ListStyle, out var value))
+            return;
+
+        var longhands = ShorthandLonghands(ListStyle, value);
+        if (Array.TrueForAll(longhands, longhand => computed.GetValueOrDefault(longhand.Name) == longhand.Value))
+        {
+            foreach (var longhand in longhands)
+                computed.Remove(longhand.Name);
+        }
+        else
+        {
+            computed.Remove(ListStyle);
+        }
     }
 
     /// <summary>
@@ -655,7 +713,7 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
     /// it. Null without a parent, and for one whose own style is in progress: a cycle in a malformed
     /// tree.
     /// </summary>
-    private IReadOnlyDictionary<string, string>? GetInheritedStyle(
+    private CssComputedStyle? GetInheritedStyle(
         DomElement? parent,
         HashSet<DomElement> ancestorsInProgress,
         bool sparse = false)
@@ -667,7 +725,7 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
         {
             return sparse
                 ? GetSparseComputedStyleInternal(parent, ancestorsInProgress)
-                : GetComputedStyleInternal(parent, ancestorsInProgress).AsMap();
+                : GetComputedStyleInternal(parent, ancestorsInProgress);
         }
         finally
         {
@@ -683,10 +741,10 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
         foreach (var (key, _) in SnapshotWhere(computed, static (key, value) =>
             !IsCustomProperty(key) && IsKeyword(value, "inherit")))
         {
-            // The parent has not inherited what is left to the renderer. If it has the initial value, that may only be
-            // for want of another one.
+            // The parent may have the initial value here only because another one comes from an attribute, such as the
+            // type of a list. The renderer knows that, and inherits these properties by itself.
             if (parentProps.Value is { } parent && parent.TryGetValue(key, out var inherited) && !string.IsNullOrWhiteSpace(inherited) &&
-                !(forRenderer && InheritedByRenderer.GetValueOrDefault(key) == inherited))
+                !(forRenderer && RareInitialValues.GetValueOrDefault(key) == inherited))
                 computed[key] = inherited;
             else
                 computed.Remove(key);
@@ -867,7 +925,7 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
             return cached;
 
         var generation = CaptureCacheGeneration();
-        var snapshot = new CssComputedStyle(ComputeStyle(element, pseudoElement: null, ancestorsInProgress));
+        var snapshot = ComputeStyle(element, pseudoElement: null, ancestorsInProgress);
         StoreIfCurrent(_cache, key, snapshot, generation);
         return snapshot;
     }
@@ -875,7 +933,7 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
     // Cached sparse projection used as the inheritance source when sparseInheritance is on.
     // Mirrors GetComputedStyleInternal (element-keyed, cleared by InvalidateAll) so the
     // sparse recursion stays ~O(N) instead of recomputing every ancestor per query.
-    private IReadOnlyDictionary<string, string> GetSparseComputedStyleInternal(
+    private CssComputedStyle GetSparseComputedStyleInternal(
         DomElement element, HashSet<DomElement> ancestorsInProgress)
     {
         var key = (element, (string?)null, RenderMode.Current);
@@ -883,14 +941,14 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
             return cached;
 
         var generation = CaptureCacheGeneration();
-        IReadOnlyDictionary<string, string> computed = ComputeStyle(
+        var computed = ComputeStyle(
             element, pseudoElement: null, ancestorsInProgress,
             backfillInitials: false, sparseInheritance: true);
         StoreIfCurrent(_sparseCache, key, computed, generation);
         return computed;
     }
 
-    private Dictionary<string, string> ComputeStyle(
+    private CssComputedStyle ComputeStyle(
         DomElement element,
         string? pseudoElement,
         HashSet<DomElement> ancestorsInProgress,
@@ -899,19 +957,46 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
     {
         // Inheritance source: the parent element's computed style (full), or its sparse
         // projection when sparseInheritance is set; for a pseudo-element, the originating
-        // element's.
-        var parentElement = InheritanceParent(element, pseudoElement);
-        var parentProps = GetInheritedStyle(parentElement, ancestorsInProgress, sparseInheritance);
+        // element's. That takes a recursive call for every ancestor, so it comes before the
+        // method that computes the style, which would take much more room on the stack each time.
+        var parent = GetInheritedStyle(InheritanceParent(element, pseudoElement), ancestorsInProgress, sparseInheritance);
+        return ComputeStyleFrom(parent, element, pseudoElement, ancestorsInProgress, backfillInitials, sparseInheritance);
+    }
+
+    /// <summary>What <see cref="ComputeStyle"/> computes, with the style of the <paramref name="parent"/> at hand.</summary>
+    private CssComputedStyle ComputeStyleFrom(
+        CssComputedStyle? parent,
+        DomElement element,
+        string? pseudoElement,
+        HashSet<DomElement> ancestorsInProgress,
+        bool backfillInitials,
+        bool sparseInheritance)
+    {
+        var parentProps = parent?.AsMap();
         var parentStyle = new Lazy<IReadOnlyDictionary<string, string>?>(parentProps);
 
         // 1-2. Stylesheet and inline declarations share one origin-aware cascade.
         // 3. Custom properties: resolve inheritance, registered defaults, and var().
-        var computed = CreateStyleMap(element, pseudoElement, includeInlineStyle: true,
-            room: backfillInitials ? CssInitialValues.Count : CssInheritedProperties.Count);
+        var computed = CreateStyleMap(element, pseudoElement, includeInlineStyle: true, hasInitials: backfillInitials,
+            room: backfillInitials ? CommonInitialValues.Length : CommonInheritedProperties.Length);
+
+        // The `dir` attribute counts where nothing is declared: see DeclaredFlow.
+        if (pseudoElement is null && DirectionAttributeOf(element) is { } direction &&
+            (!computed.TryGetValue("direction", out var declaredDirection) || IsKeyword(declaredDirection, "revert-layer")))
+        {
+            computed["direction"] = direction;
+        }
 
         // 4. Shorthand expansion, before the CSS-wide keywords for the reason in ComputeCascadedStyle.
         ExpandPhysicalShorthands(computed);
-        ExpandAll(computed, pseudoElement, parentStyle, forRenderer: false);
+        var reset = pseudoElement is null ? ResetByBrowsers(element) : [];
+        ResolveResets(computed, reset);
+        ExpandAll(computed, pseudoElement, parentStyle);
+
+        // 4b. Inheritance of the properties that few elements declare.
+        var cascade = GetCascadedDeclarationMap(element, pseudoElement, includeInlineStyle: true);
+        var rareNames = InheritRareProperties(computed, cascade.RareNames, reset, parent,
+            leavesAttributes: sparseInheritance && element.NamespaceUri == DomNamespaces.Svg);
 
         // 5. CSS-wide keywords (initial / unset / revert; inherit preserved), and attr() length
         // substitution.
@@ -933,17 +1018,26 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
         if (!sparseInheritance)
         {
             FoldInheritKeyword(computed, parentStyle, forRenderer: false);
-            ResolveComputedFontSize(computed, parentElement, parentProps, ancestorsInProgress);
+            ResolveComputedFontSize(computed, InheritanceParent(element, pseudoElement), parentProps, ancestorsInProgress);
         }
 
-        // 7. Inheritance backfill for inherited properties not otherwise set.
+        // 7. Inheritance backfill for the other inherited properties not otherwise set.
         if (parentProps != null)
         {
-            foreach (var property in CssInheritedProperties)
+            foreach (var property in CommonInheritedProperties)
             {
                 if (parentProps.TryGetValue(property, out var inherited) && !string.IsNullOrWhiteSpace(inherited))
                     computed.TryAdd(property, inherited);
             }
+        }
+
+        // 7b. As in 6b, for the other lengths that are inherited. The font size can be inherited itself.
+        if (!sparseInheritance && MayHaveFontRelativeLengths(computed, cascade))
+        {
+            if (TryGetComputedFontSizePx(computed, out var fontSize))
+                ResolveFontRelativeLengths(computed, fontSize);
+            else if (!computed.ContainsKey("font-size"))
+                ResolveFontRelativeLengths(computed, InitialFontSizePx);
         }
 
         // 8. Initial values for everything still unset. Skipped for the sparse
@@ -952,31 +1046,47 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
         // initial value — the same non-clobbering contract GetCascadedStyle keeps.
         if (backfillInitials)
         {
-            foreach (var kv in CssInitialValues)
-                computed.TryAdd(kv.Key, kv.Value);
+            foreach (var (property, value) in CommonInitialValues)
+                computed.TryAdd(property, value);
         }
 
         ApplyApproximateFormControlComputedSizes(computed, element);
-        ApplyLogicalSizeAliases(computed);
-        AddLogicalNames(computed, GetCascadedDeclarationMap(element, pseudoElement, includeInlineStyle: true).Logical);
 
-        return computed;
+        // 9. The flow-relative names. A full style finds them by its flow when it is asked for them. That is the
+        // flow of the parent's style and what the element declares, so no search up the tree is needed for it. The
+        // sparse projection is a map, and has in it those of the sizes and the ones that are declared.
+        if (backfillInitials)
+        {
+            CompleteRadius(computed, cascade.Values);
+            return new CssComputedStyle(computed)
+            {
+                Flow = DeclaredFlow(element, pseudoElement, cascade, parent?.Flow ?? CssFlow.Initial),
+                InitialValues = InitialValuesOnDemand,
+                RareNames = rareNames,
+            };
+        }
+
+        ApplyLogicalSizeAliases(computed);
+        AddLogicalNames(computed, cascade.Logical);
+        return new CssComputedStyle(computed) { RareNames = rareNames };
     }
 
     // ---- Cascade -----------------------------------------------------------
 
     /// <summary>
     /// The map a style is computed in: the cascaded declarations of the element (or of its
-    /// pseudo-element), their <c>var()</c> and <c>env()</c> functions substituted and what can be
-    /// calculated calculated, with its resolved custom properties in place of the declared ones. A value
-    /// that is invalid then is <c>unset</c>, and that of a custom property empty. One that comes to a revert
-    /// keyword is that of a declaration below: see <see cref="ResolveSlot"/>.
+    /// pseudo-element), their <c>var()</c> and <c>env()</c> functions substituted, what can be calculated
+    /// calculated and the colors those of its color scheme, with its resolved custom properties in place of
+    /// the declared ones. A value that is invalid then is <c>unset</c>, and that of a custom property empty.
+    /// One that comes to a revert keyword is that of a declaration below: see <see cref="ResolveSlot"/>.
     /// </summary>
+    /// <param name="hasInitials">See <see cref="ResolveColorScheme"/>.</param>
     /// <param name="room">How many more properties the caller expects to add.</param>
     private Dictionary<string, string> CreateStyleMap(
         DomElement element,
         string? pseudoElement,
         bool includeInlineStyle,
+        bool hasInitials,
         int room = 0)
     {
         var cascade = GetCascadedDeclarationMap(element, pseudoElement, includeInlineStyle);
@@ -1014,14 +1124,12 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
             }
         }
 
+        ResolveColorScheme(map, element, pseudoElement, hasInitials);
+
         // A custom property is there also when it is invalid. The renderer would look for one that is
         // missing further up the tree.
         foreach (var kv in customProperties)
             Add(kv.Key, kv.Value);
-
-        // For the color itself, the keyword stands for the inherited one.
-        if (map.TryGetValue("color", out var color) && IsKeyword(color, "currentcolor"))
-            map["color"] = "inherit";
         return map;
 
         void Add(string name, string value) =>
@@ -1108,6 +1216,10 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
         return null;
     }
 
+    // What a longhand comes to follows from the text that is left when its functions are substituted. Many elements come
+    // to the same one, and to check it for each was a seventh of what it took to style a page with a sheet like Tailwind's.
+    private static readonly BoundedCache<(string Property, string Value, bool QuirksMode), string?> SubstitutedCache = new(limit: 8192);
+
     /// <summary>
     /// The <paramref name="value"/> of <paramref name="property"/>, which is no shorthand that is taken
     /// apart, with its functions substituted and calculated. Null if it is invalid then: with a
@@ -1123,6 +1235,22 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
         value = ResolveKnownCustomProperties(value,
             name => customProperties.GetValueOrDefault(name, CustomPropertyInvalidMarker)).Trim();
 
+        var key = (property, value, CssDocumentMode.QuirksMode);
+        if (!SubstitutedCache.TryGetValue(key, out var result))
+        {
+            result = CheckSubstituted(property, value);
+            SubstitutedCache.Add(key, result);
+        }
+
+        return result;
+    }
+
+    /// <summary>
+    /// The <paramref name="value"/> that a longhand has once its functions are substituted, calculated, or null if it is
+    /// invalid then.
+    /// </summary>
+    private static string? CheckSubstituted(string property, string value)
+    {
         // A flow-relative longhand is read as the physical one that it stands for by now. In quirks mode that can
         // go without a unit, on either side.
         var isUnitless = CssDocumentMode.QuirksMode &&
@@ -1132,7 +1260,7 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
         // A {} block had a var() in it to wait for, and is invalid now, also with the text of one: `{ a: "var(--x)" }`.
         return value != CustomPropertyInvalidMarker && !value.StartsWith('{') &&
             IsAcceptableDeclarationValue(readAs, value)
-            ? Calculate(property, value)
+            ? Calculate(property, SeparateParts(value))
             : null;
     }
 
@@ -1155,7 +1283,7 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
 
         // It is checked as it is written: what a calculation comes out as is brought into range.
         var parts = SeparateParts(value);
-        var result = IsAcceptableDeclarationValue(shorthand.Property, parts) && FitsShorthand(shorthand.Property, parts)
+        var result = IsAcceptableDeclarationValue(shorthand.Property, parts)
             ? Calculate(shorthand.Property, parts)
             : null;
         shorthand.Last = new CheckedValue(value, quirksMode, result);
@@ -1166,8 +1294,8 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
     /// The cascade-winning declared values of an element or a pseudo-element.
     /// </summary>
     /// <param name="Values">
-    /// The values as they are declared. That of a <paramref name="Pending"/> longhand is empty, as the
-    /// shorthand's text does not say yet what it gets.
+    /// The values as they are declared, with white space between their parts. That of a
+    /// <paramref name="Pending"/> longhand is empty, as the shorthand's text does not say yet what it gets.
     /// </param>
     /// <param name="Pending">
     /// The properties whose values wait for the <c>var()</c> of a shorthand, each with that shorthand. Null
@@ -1194,6 +1322,9 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
         IReadOnlyList<LogicalName>? Logical,
         bool DeclaresAll)
     {
+        /// <summary>Which of the <see cref="RareInitialValues"/> are declared. Most elements have none.</summary>
+        public IReadOnlyList<string> RareNames { get; init; } = [];
+
         /// <summary>
         /// The name by which <paramref name="property"/> has its value: its own, or <c>all</c> if nothing else sets it.
         /// </summary>
@@ -1369,6 +1500,7 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
             AddDeclarations(winners, declarations, pseudoElement, CssRuleSource.WithoutTree(CssOrigin.Author), CssCascadeLayerOrder.UnlayeredIndex, match, ref order);
         }
 
+        FileRadius(winners);
         SpreadAll(winners);
         var logical = FileLogicalDeclarations(element, pseudoElement, inline, winners);
         return DeclarationsOf(winners, logical);
@@ -1385,18 +1517,21 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
         var map = new Dictionary<string, string>(winners.Count, StringComparer.OrdinalIgnoreCase);
         Dictionary<string, PendingShorthand>? pending = null;
         Dictionary<string, CascadeSlot>? slots = null;
+        List<string>? rareNames = null;
         var declaresAll = winners.ContainsKey(All);
         foreach (var (prop, head) in winners)
         {
             var current = head.RollBack();
             map[prop] = current.Value;
+            if (RareInitialValues.ContainsKey(prop))
+                (rareNames ??= []).Add(prop);
             if (current.Shorthand is { } shorthand)
                 (pending ??= new(StringComparer.OrdinalIgnoreCase)).Add(prop, shorthand);
             if (current.MayRevert || ((logical is not null || declaresAll) && current.IsSubstitutedByAnotherNameThan(prop)))
                 (slots ??= new(StringComparer.OrdinalIgnoreCase)).Add(prop, current);
         }
 
-        return new CascadedDeclarations(map, pending, slots, logical, declaresAll);
+        return new CascadedDeclarations(map, pending, slots, logical, declaresAll) { RareNames = rareNames ?? (IReadOnlyList<string>)[] };
     }
 
     /// <summary>
@@ -1716,12 +1851,16 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
     }
 
     /// <summary>A declaration with what follows from it alone, whichever element it is for.</summary>
+    /// <param name="Value">
+    /// Its value with white space between any two parts, as layout splits it there. That of a custom property is as it
+    /// is written.
+    /// </param>
     /// <param name="IsValid">Whether its value is one for its property. If not, it does not count.</param>
     /// <param name="Others">
-    /// What it sets besides its own property: the longhands of a shorthand, and the property without its vendor
-    /// prefix.
+    /// What it sets besides its own property: the longhands of a shorthand, and the property by its other name, such
+    /// as that without a vendor prefix.
     /// </param>
-    internal readonly record struct CheckedDeclaration(CssDeclaration Declaration, bool IsValid, Longhand[] Others);
+    internal readonly record struct CheckedDeclaration(CssDeclaration Declaration, string Value, bool IsValid, Longhand[] Others);
 
     /// <summary>The declarations of <paramref name="block"/>, checked for the current document mode.</summary>
     internal static CheckedDeclaration[] CheckDeclarations(CssDeclarationBlock block) =>
@@ -1732,7 +1871,10 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
         // CSS error recovery: an invalid declaration is dropped, so that a valid one before it wins.
         var (property, value) = (declaration.Name, declaration.Value.Text);
         if (!IsAcceptableDeclarationValue(property, value))
-            return new CheckedDeclaration(declaration, IsValid: false, []);
+            return new CheckedDeclaration(declaration, value, IsValid: false, []);
+
+        if (!IsCustomProperty(property))
+            value = SeparateParts(value);
 
         // A shorthand must also compete for the longhands it sets within the
         // cascade, so a higher-precedence shorthand overrides a lower-precedence
@@ -1743,12 +1885,12 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
         // because it keeps any already-present longhand regardless of origin. Seeding
         // each longhand with the shorthand's rank/specificity/proximity/order lets the
         // ordinary cascade comparison resolve shorthand-vs-longhand precedence.
-        var others = ShorthandLonghands(property, value);
-        var unprefixed = CssPropertyNames.StripVendorPrefix(property);
-        if (!string.Equals(unprefixed, property, StringComparison.Ordinal))
-            others = [.. others, new Longhand(unprefixed, value, null)];
+        // `border-radius` does so only where a corner is declared: see FileRadius.
+        var others = IsKeyword(property, "border-radius") ? [] : ShorthandLonghands(property, value);
+        if (OtherNameOf(property) is { } otherName && IsAcceptableDeclarationValue(otherName, value))
+            others = [.. others, new Longhand(otherName, value, null)];
 
-        return new CheckedDeclaration(declaration, IsValid: true, others);
+        return new CheckedDeclaration(declaration, value, IsValid: true, others);
     }
 
     /// <summary>
@@ -1766,7 +1908,7 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
     {
         foreach (ref readonly var item in declarations.AsSpan())
         {
-            var (property, value) = (item.Declaration.Name, item.Declaration.Value.Text);
+            var (property, value) = (item.Declaration.Name, item.Value);
             if (!IsPropertyAllowedForPseudoElement(pseudoElement, property))
                 continue;
 
@@ -1854,8 +1996,7 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
     // What a declaration expands to depends on the declaration alone. The rule index keeps it for the rules of
     // the sheets (CssCascadeRuleIndex.DeclarationsAt). This is for inline styles, and for shorthands whose var()
     // is substituted, which many elements have alike. Bounded like the matcher's selector splits.
-    private static readonly ConcurrentDictionary<(string Property, string Value), Longhand[]> LonghandCache = new();
-    private const int LonghandCacheLimit = 8192;
+    private static readonly BoundedCache<(string Property, string Value), Longhand[]> LonghandCache = new(limit: 8192);
 
     /// <summary>What a declaration of a shorthand gives one of its longhands.</summary>
     /// <param name="Value">Its part of the shorthand's text, or empty while it is pending.</param>
@@ -1893,9 +2034,7 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
             longhands = [];
         }
 
-        if (LonghandCache.Count >= LonghandCacheLimit)
-            LonghandCache.Clear();
-        LonghandCache.TryAdd((property, value), longhands);
+        LonghandCache.Add((property, value), longhands);
         return longhands;
     }
 
@@ -1914,6 +2053,11 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
             [property] = Calculate(property, value),
         };
         ExpandCssShorthands(expanded);
+
+        // Not in that expansion, as HtmlBridge has it for its own maps: see CssStyleEngine.Corners.cs.
+        if (IsKeyword(property, "border-radius"))
+            SplitRadius(expanded, expanded[property]);
+
         expanded.Remove(property);
         return expanded;
     }
