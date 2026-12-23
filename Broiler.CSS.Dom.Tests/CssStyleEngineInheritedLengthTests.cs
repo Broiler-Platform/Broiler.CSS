@@ -53,6 +53,7 @@ public sealed class CssStyleEngineInheritedLengthTests
     [InlineData("#p { font-size: 9pt }", "18px")]
     [InlineData("#p { font: 12px serif }", "18px")]
     [InlineData("#p { --s: 12px } #t { font-size: var(--s) }", "18px")]
+    [InlineData("#p { font-size: attr(data-size type(<length>), 12px) }", "18px")]
     [InlineData("html { font-size: 10px } #t { font-size: 1.4rem }", "21px")]
     [InlineData("html { font-size: 62.5% } #p { font-size: 1.4rem }", "21px")]
     [InlineData("#p { font-size: 2vw }", "30px")]
@@ -117,6 +118,9 @@ public sealed class CssStyleEngineInheritedLengthTests
     [InlineData("body { font-size: 12px } #p { font-size: 50% }", "9px", "9px")]
     [InlineData("body { font-size: 12px } #p { font-size: inherit }", "18px", "18px")]
     [InlineData("body { font-size: 12px } #t { font-size: 10px }", "15px", "15px")]
+    [InlineData("body { font-size: 12px } #p { font-family: monospace }", "18px", "19.5px")]
+    [InlineData("body { font: 12px monospace }", "18px", "19.5px")]
+    [InlineData("body { font-size: 12px } #t { font-size: 2em; font-family: monospace }", "36px", "39px")]
     public void A_Table_In_Quirks_Mode_Starts_With_The_Initial_Font_Size(string sizes, string standards, string quirks)
     {
         var page = Page(sizes + " #t { line-height: 1.5em } #p.own { font-size: 10px } #p::before { line-height: 1.5em }", parentName: "table");
@@ -130,6 +134,26 @@ public sealed class CssStyleEngineInheritedLengthTests
             // What it generates inherits its font size.
             page.Declaring.ParentElement!.ClassName = "own";
             Assert.Equal("15px", page.Engine.GetCascadedStyle(page.Declaring.ParentElement, "::before")["line-height"]);
+        }
+        finally
+        {
+            CssDocumentMode.QuirksMode = false;
+        }
+    }
+
+    /// <summary>
+    /// The engine resolves an <c>inherit</c> for the renderer, by a style that does not know of the quirk. What is relative to
+    /// the size goes by the one that the renderer gets.
+    /// </summary>
+    [Fact]
+    public void A_Size_That_The_Renderer_Is_Told_To_Inherit_Counts()
+    {
+        var page = Page("body { font-size: 12px } #t { font-size: inherit } #c { line-height: 1.5em }", parentName: "table");
+        CssDocumentMode.QuirksMode = true;
+        try
+        {
+            Assert.Equal("12px", page.Engine.GetCascadedStyle(page.Declaring)["font-size"]);
+            Assert.Equal("18px", page.Engine.GetCascadedStyle(page.Inside)["line-height"]);
         }
         finally
         {

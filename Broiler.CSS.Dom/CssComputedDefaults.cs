@@ -154,7 +154,8 @@ public static class CssComputedDefaults
     /// <c>getComputedStyle()</c> returns these when no rule, inline style, or
     /// inheritance supplies a value. Some colors are an exception, as those of the
     /// borders and of the caret: they are that of the text, and the ones here are
-    /// right for a text with its initial color.
+    /// right for a text with its initial color. So is the font size, which is 13px
+    /// where the generic <c>monospace</c> is the only family.
     /// </summary>
     public static IReadOnlyDictionary<string, string> InitialValues { get; } =
         new ReadOnlyDictionary<string, string>(new Dictionary<string, string>(Inherited, StringComparer.OrdinalIgnoreCase)
