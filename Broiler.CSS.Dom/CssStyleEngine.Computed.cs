@@ -758,18 +758,81 @@ public sealed partial class CssStyleEngine
         }
     }
 
+    // ---- What browsers set ---------------------------------------------------
+
+    /// <summary>
+    /// What the style sheet of every browser gives <paramref name="element"/> instead of two of the initial values that are
+    /// found on demand (HTML, Rendering): it keeps the text of a block apart from that around it, and names the root for a
+    /// view transition. A declaration counts more, but for one that goes back to that style sheet.
+    /// </summary>
+    /// <remarks>
+    /// A host need not have that style sheet, and HtmlBridge has none. It takes a root with the name <c>none</c> for one
+    /// that the page leaves out of its view transitions.
+    /// </remarks>
+    /// <param name="computed">What the element declares. <c>all</c> has to be there still.</param>
+    private static KeyValuePair<string, string>[] SetByBrowsers(DomElement element, Dictionary<string, string> computed)
+    {
+        if (!CssSelectorMatcher.IsHtmlElement(element))
+            return [];
+
+        KeyValuePair<string, string>[] bidi = UnicodeBidiOf(element) is { } value && IsLeftToBrowsers("unicode-bidi")
+            ? value == "isolate" ? Isolated : [new("unicode-bidi", value)]
+            : [];
+        return CssSelectorMatcher.IsRoot(element) && IsLeftToBrowsers("view-transition-name")
+            ? [.. bidi, new("view-transition-name", "root")]
+            : bidi;
+
+        bool IsLeftToBrowsers(string property)
+        {
+            var declared = computed.GetValueOrDefault(property) ?? (IsSetByAll(property) ? computed.GetValueOrDefault(All) : null);
+            return declared is null || IsKeyword(declared, "revert") || IsKeyword(declared, "revert-layer");
+        }
+    }
+
+    /// <summary>For the many blocks of a page.</summary>
+    private static readonly KeyValuePair<string, string>[] Isolated = [new("unicode-bidi", "isolate")];
+
+    private static string? UnicodeBidiOf(DomElement element)
+    {
+        var tag = TagLower(element);
+        if (tag == "bdo")
+            return "isolate-override";
+
+        var direction = Attr(element, "dir")?.ToLowerInvariant();
+        if (direction == "auto" && (tag is "pre" or "textarea" ||
+            (tag == "input" && Attr(element, "type")?.ToLowerInvariant() is "email" or "search" or "tel" or "url")))
+        {
+            return "plaintext";
+        }
+
+        return direction is "auto" or "ltr" or "rtl" || IsolatedElements.Contains(tag) ? "isolate" : null;
+    }
+
+    private static readonly FrozenSet<string> IsolatedElements = FrozenSet.Create(
+        "address", "article", "aside", "bdi", "blockquote", "caption", "center", "col", "colgroup", "dd", "dir", "div", "dl",
+        "dt", "figcaption", "figure", "footer", "form", "h1", "h2", "h3", "h4", "h5", "h6", "header", "hgroup", "hr", "legend",
+        "li", "listing", "main", "menu", "nav", "ol", "output", "p", "plaintext", "pre", "search", "section", "summary",
+        "table", "tbody", "td", "tfoot", "th", "thead", "tr", "ul", "xmp");
+
     // ---- Property metadata -------------------------------------------------
 
     // Canonical initial-value and inherited-property tables live in the shared
     // CssComputedDefaults so the engine and bridge/layout consumers cannot drift.
-    // A color that is that of the text, as of a border, is the keyword for it here, as an element inherits that and no
-    // color. The shared table has what it comes to for a text with its initial color.
-    private static readonly Dictionary<string, string> CssInitialValues = CssComputedDefaults.InitialValues.ToDictionary(
-        static entry => entry.Key,
-        static entry => entry.Key.EndsWith("-color", StringComparison.Ordinal) && entry.Value == "rgb(0, 0, 0)"
+    // These are the ones that can be in the map of a style. The rest are only found on demand.
+    private static readonly Dictionary<string, string> CssInitialValues = CssComputedDefaults.InitialValues
+        .Where(static entry => !CssComputedDefaults.OnDemand.ContainsKey(entry.Key))
+        .ToDictionary(static entry => entry.Key, static entry => InitialKeyword(entry.Key, entry.Value), StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// The initial <paramref name="value"/> of <paramref name="property"/> as a style has it. A color that is that of the
+    /// text, as of a border, is the keyword for it, as an element inherits that and no color. The shared table has what it
+    /// comes to for a text with its initial color. Two colors of SVG are black whatever that is.
+    /// </summary>
+    private static string InitialKeyword(string property, string value) =>
+        value == "rgb(0, 0, 0)" && property.EndsWith("-color", StringComparison.Ordinal) &&
+        property is not ("flood-color" or "stop-color")
             ? "currentcolor"
-            : entry.Value,
-        StringComparer.OrdinalIgnoreCase);
+            : value;
 
     private static readonly IReadOnlySet<string> CssInheritedProperties = CssComputedDefaults.InheritedProperties;
 
@@ -794,12 +857,31 @@ public sealed partial class CssStyleEngine
 
     /// <summary>
     /// The initial values that a computed style only finds when it is asked for them. Besides the
-    /// <see cref="RareInitialValues"/> these are the ones of the radii and of the overscroll behavior, which are not
-    /// inherited, and which few elements declare either.
+    /// <see cref="RareInitialValues"/> and the <see cref="CssComputedDefaults.OnDemand"/> ones these are those of the radii
+    /// and of the overscroll behavior, which few elements declare either.
     /// </summary>
-    private static readonly FrozenDictionary<string, string> InitialValuesOnDemand = CssInitialValues
+    /// <remarks>
+    /// Next to a shorthand that is not taken apart, an inherited property has its initial value here all the same: mostly
+    /// the shorthand has reset it. The two names of <c>window-drag</c> are the exception.
+    /// </remarks>
+    private static readonly FrozenDictionary<string, CssInitialValue> InitialValuesOnDemand = CssInitialValues
         .Where(static entry => RareInitialValues.ContainsKey(entry.Key) || IsRadiusProperty(entry.Key) ||
             entry.Key.StartsWith("overscroll-behavior", StringComparison.Ordinal))
+        .Select(static entry => KeyValuePair.Create(entry.Key,
+            new CssInitialValue(entry.Value, entry.Key is "app-region" or "window-drag" ? ShorthandsOf(entry.Key) : [])))
+        .Concat(CssComputedDefaults.OnDemand.Select(static entry => KeyValuePair.Create(entry.Key,
+            new CssInitialValue(InitialKeyword(entry.Key, entry.Value), ShorthandsOf(entry.Key)))))
+        .ToFrozenDictionary(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// The same for an SVG element, without those that an attribute can set there, as in <c>&lt;circle r="5"&gt;</c>. The
+    /// engine does not read it, and cannot say that the element has the initial value.
+    /// </summary>
+    private static readonly FrozenDictionary<string, CssInitialValue> InitialValuesOnDemandInSvg = InitialValuesOnDemand
+        .Where(static entry => entry.Key is not ("alignment-baseline" or "baseline-shift" or "buffered-rendering" or "clip"
+            or "clip-path" or "cx" or "cy" or "d" or "flood-color" or "flood-opacity" or "lighting-color" or "mask-type" or "r"
+            or "rx" or "ry" or "stop-color" or "stop-opacity" or "text-overflow" or "unicode-bidi" or "vector-effect" or "x"
+            or "y"))
         .ToFrozenDictionary(StringComparer.OrdinalIgnoreCase);
 
     /// <summary>The initial values that every computed style has, unless it has others.</summary>

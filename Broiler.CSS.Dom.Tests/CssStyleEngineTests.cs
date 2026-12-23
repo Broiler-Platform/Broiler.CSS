@@ -860,8 +860,9 @@ public sealed class CssStyleEngineTests
         Assert.Equal("scroll, fixed", style.GetPropertyValue("background-attachment"));
     }
 
-    // A longhand that a CSS-wide keyword resets, and that has no initial value in CssComputedDefaults, is
-    // not there, like one that is not declared. It got the value of the shorthand before it back.
+    // A longhand that a CSS-wide keyword resets has its initial value in the computed style. In the others,
+    // which have no initial values, it is not there, like one that is not declared. It got the value of the
+    // shorthand before it back.
     [Theory]
     [InlineData("outline: 1px solid red", "outline-width")]
     [InlineData("outline: 1px solid red", "outline-style")]
@@ -876,12 +877,11 @@ public sealed class CssStyleEngineTests
     {
         foreach (var keyword in new[] { "initial", "UNSET", "revert", "revert-layer", "var(--none, initial)" })
         {
-            foreach (var (style, reset) in StylesWith(shorthand).Zip(StylesWith($"{shorthand}; {longhand}: {keyword}")))
-            {
-                // That is all the keyword changes.
-                Assert.True(style.Remove(longhand));
-                Assert.Equal(style, reset);
-            }
+            // That is all the keyword changes.
+            var styles = StylesWith(shorthand);
+            Assert.All(styles, style => Assert.True(style.Remove(longhand)));
+            styles[0][longhand] = CssComputedDefaults.InitialValues[longhand];
+            Assert.Equal(styles, StylesWith($"{shorthand}; {longhand}: {keyword}"));
         }
 
         static Dictionary<string, string>[] StylesWith(string inlineStyle)
@@ -902,19 +902,19 @@ public sealed class CssStyleEngineTests
     }
 
     // A keyword on a longhand and a shorthand with a var() compete by their weight, like any declarations.
-    // The values are Chromium's, but for "", an outline-width that is reset, which is 3px there.
+    // The values are Chromium's. An outline-width that is reset is 3px.
     [Theory]
     [InlineData("#t { outline-width: initial; outline: var(--o) }", "outline-width", "1px")]
     [InlineData("#t { font-size: initial; font: var(--f) }", "font-size", "20px")]
     [InlineData("#t { outline: var(--o) } .c { outline-width: unset }", "outline-width", "1px")]
     [InlineData("@layer { #t { outline-width: revert } } .c { outline: var(--o) }", "outline-width", "1px")]
     [InlineData("#t { font: var(--f); font-size: initial }", "font-size", "16px")]
-    [InlineData("#t { outline-width: unset } .c { outline: var(--o) }", "outline-width", "")]
-    [InlineData("@layer { #t { outline: var(--o) } } .c { outline-width: initial }", "outline-width", "")]
-    [InlineData("#t { outline: var(--o) } .c { outline-width: revert !important }", "outline-width", "")]
+    [InlineData("#t { outline-width: unset } .c { outline: var(--o) }", "outline-width", "3px")]
+    [InlineData("@layer { #t { outline: var(--o) } } .c { outline-width: initial }", "outline-width", "3px")]
+    [InlineData("#t { outline: var(--o) } .c { outline-width: revert !important }", "outline-width", "3px")]
     // `revert-layer` goes back to the shorthand in the layer below, which may leave the longhand out.
     [InlineData("@layer { #t { outline: var(--o) } } .c { outline: 5px solid; outline-width: revert-layer }", "outline-width", "1px")]
-    [InlineData("@layer { #t { outline: var(--s) } } .c { outline: 5px solid; outline-width: revert-layer }", "outline-width", "")]
+    [InlineData("@layer { #t { outline: var(--s) } } .c { outline: 5px solid; outline-width: revert-layer }", "outline-width", "3px")]
     public void A_Keyword_And_A_Shorthand_With_A_Var_Compete_For_A_Longhand(string css, string property, string expected)
     {
         var (_, _, body) = NewDocument();

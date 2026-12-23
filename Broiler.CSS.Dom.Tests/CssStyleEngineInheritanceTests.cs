@@ -12,15 +12,16 @@ namespace Broiler.CSS.Dom.Tests;
 /// </para>
 /// </summary>
 /// <remarks>
-/// Every expectation is Chromium 159's, but for the spelling of four initial values. It has <c>"Times New Roman"</c> for
-/// the family of the font, <c>0px</c> for <c>word-spacing</c>, and a color behind the <c>none</c> of <c>text-emphasis</c>
-/// and the <c>0px</c> of <c>-webkit-text-stroke</c>.
+/// Every expectation is Chromium 159's, but for the spelling of four values. It has <c>"Times New Roman"</c> for the
+/// initial family of the font, a color behind the <c>none</c> of <c>text-emphasis</c> and the <c>0px</c> of
+/// <c>-webkit-text-stroke</c>, and <c>no-drag</c> for an <c>app-region</c> that is declared as <c>none</c>.
 /// </remarks>
 public sealed class CssStyleEngineInheritanceTests
 {
     // The inherited properties, each with a value and with the initial one.
     private const string Table = """
         accent-color | rgb(1, 2, 3) | auto
+        app-region | drag | none
         border-collapse | collapse | separate
         border-spacing | 3px 5px | 0px
         caption-side | bottom | top
@@ -137,11 +138,13 @@ public sealed class CssStyleEngineInheritanceTests
         white-space | pre | normal
         white-space-collapse | preserve | collapse
         widows | 3 | 2
+        window-drag | move | none
         word-break | break-all | normal
-        word-spacing | 7px | normal
+        word-spacing | 7px | 0px
         word-wrap | anywhere | normal
         writing-mode | vertical-rl | horizontal-tb
         -webkit-font-smoothing | antialiased | auto
+        -webkit-rtl-ordering | visual | logical
         -webkit-tap-highlight-color | rgb(1, 2, 3) | rgba(0, 0, 0, 0.18)
         -webkit-text-fill-color | rgb(1, 2, 3) | rgb(0, 0, 0)
         -webkit-text-security | disc | none
@@ -290,6 +293,7 @@ public sealed class CssStyleEngineInheritanceTests
     [InlineData("-moz-user-select: none", "user-select", "auto")]
     [InlineData("user-select: text; -ms-user-select: none", "user-select", "text")]
     [InlineData("-webkit-line-break: strict", "line-break", "strict")]
+    [InlineData("-webkit-app-region: drag", "app-region", "drag")]
     [InlineData("-webkit-hyphens: none", "hyphens", "manual")]
     [InlineData("-moz-tab-size: 3", "tab-size", "8")]
     [InlineData("-webkit-writing-mode: vertical-rl", "writing-mode", "vertical-rl")]
@@ -644,17 +648,12 @@ public sealed class CssStyleEngineInheritanceTests
             .FirstOrDefault(static value => value is not null))).Distinct());
     }
 
-    /// <summary>
-    /// What a style has for a property, or its initial value. If that is the color of the text, it is that. The engine
-    /// writes the initial weight of a font as <c>normal</c> only if nobody declares one.
-    /// </summary>
+    /// <summary>What a style has for a property, or its initial value. If that is the color of the text, it is that.</summary>
     private static string Read(string property, Func<string, string?> style)
     {
         var initial = CssComputedDefaults.InitialValues[property];
         var value = style(property) ?? (property.EndsWith("-color") && initial == "rgb(0, 0, 0)" ? "currentcolor" : initial);
-        return value == "currentcolor" ? style("color") ?? "rgb(0, 0, 0)"
-            : value == "normal" && property == "font-weight" ? "400"
-            : value;
+        return value == "currentcolor" ? style("color") ?? "rgb(0, 0, 0)" : value;
     }
 
     private static IEnumerable<DomElement> Ancestry(DomElement? element)

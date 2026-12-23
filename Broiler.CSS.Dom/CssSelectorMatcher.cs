@@ -1301,7 +1301,7 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
     /// </summary>
     internal static bool IsContent(DomNode child) => child is not (DomComment or DomText { Data.Length: 0 });
 
-    private static bool IsRoot(DomElement element) =>
+    internal static bool IsRoot(DomElement element) =>
         element.ParentNode is DomDocument || element.ParentNode is DomElement parent && parent.LocalName.StartsWith('#');
 
     // The split of a selector is a function of its text alone, and the same few hundred are asked for once

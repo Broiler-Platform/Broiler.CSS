@@ -766,11 +766,16 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
         }
     }
 
-    private static void FoldInheritKeyword(
+    /// <summary>
+    /// Replaces each <c>inherit</c> in <paramref name="computed"/> by the value of the parent. Returns the properties that the
+    /// parent does not have, which are gone then, or null if there are none.
+    /// </summary>
+    private static List<string>? FoldInheritKeyword(
         Dictionary<string, string> computed,
         Lazy<IReadOnlyDictionary<string, string>?> parentProps,
         bool forRenderer)
     {
+        List<string>? missing = null;
         foreach (var (key, _) in SnapshotWhere(computed, static (key, value) =>
             !IsCustomProperty(key) && IsKeyword(value, "inherit")))
         {
@@ -778,10 +783,17 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
             // type of a list. The renderer knows that, and inherits these properties by itself.
             if (parentProps.Value is { } parent && parent.TryGetValue(key, out var inherited) && !string.IsNullOrWhiteSpace(inherited) &&
                 !(forRenderer && RareInitialValues.GetValueOrDefault(key) == inherited))
+            {
                 computed[key] = InheritedValue(key, inherited, forRenderer);
+            }
             else
+            {
                 computed.Remove(key);
+                (missing ??= []).Add(key);
+            }
         }
+
+        return missing;
     }
 
     /// <summary>
@@ -1087,6 +1099,7 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
         ExpandPhysicalShorthands(computed);
         var reset = pseudoElement is null ? ResetByBrowsers(element) : [];
         ResolveResets(computed, reset);
+        var exceptions = backfillInitials && pseudoElement is null ? SetByBrowsers(element, computed) : [];
         ExpandAll(computed, pseudoElement, parentStyle);
 
         // 4b. Inheritance of the properties that few elements declare.
@@ -1116,7 +1129,10 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
         var fontSize = parent?.FontSize ?? CssFontSize.Initial;
         if (!sparseInheritance)
         {
-            FoldInheritKeyword(computed, parentStyle, forRenderer: false);
+            var missing = FoldInheritKeyword(computed, parentStyle, forRenderer: false);
+            if (backfillInitials && missing is not null && parent is not null)
+                exceptions = [.. exceptions, .. InheritedOnDemand(missing, parent)];
+
             fontSize = ResolveComputedFontSize(
                 computed, declaredFontSize, fontSize, InheritanceParent(element, pseudoElement), ancestorsInProgress);
         }
@@ -1165,7 +1181,8 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
             {
                 FontSize = fontSize,
                 Flow = DeclaredFlow(element, pseudoElement, cascade, parent?.Flow ?? CssFlow.Initial),
-                InitialValues = InitialValuesOnDemand,
+                InitialValues = element.NamespaceUri == DomNamespaces.Svg ? InitialValuesOnDemandInSvg : InitialValuesOnDemand,
+                Exceptions = exceptions,
                 RareNames = rareNames,
             };
         }
