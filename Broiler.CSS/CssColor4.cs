@@ -608,7 +608,10 @@ public static class CssColor4
         rgba = default;
         space = null;
 
+        // A mix that names no space is one in oklab.
         var arguments = SplitTopLevel(body, ',');
+        if (arguments.Count == 2)
+            arguments.Insert(0, "in oklab");
         if (arguments.Count != 3)
             return false;
 
@@ -739,9 +742,8 @@ public static class CssColor4
     {
         // On the scale of rgb(), where half of 72 and 255 is 163.5, and not a trifle less, which would be rounded down.
         "srgb" => CssColorSpace.OfFunction("rgb"),
-        "srgb-linear" or "xyz" or "xyz-d65" or "xyz-d50" => CssColorSpace.OfName(name),
-        "lab" or "lch" or "oklab" or "oklch" or "hsl" or "hwb" => CssColorSpace.OfFunction(name),
-        _ => null,
+        "rgb" or "rgba" or "hsla" => null,
+        _ => CssColorSpace.OfName(name) ?? CssColorSpace.OfFunction(name),
     };
 
     private static Rgba MixInSpace(

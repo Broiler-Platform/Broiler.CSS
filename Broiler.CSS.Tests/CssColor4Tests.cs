@@ -341,6 +341,27 @@ public sealed class CssColor4Tests
         Assert.Equal(expected, CssColor4.NormalizeColorFunctions(mix));
     }
 
+    /// <summary>Every space that <c>color()</c> knows is one to mix in, too, and a mix that names none is
+    /// one in <c>oklab</c>. The values are Chromium's.</summary>
+    [Theory]
+    [InlineData("color-mix(in display-p3, red, blue)", 128, 10, 145)]
+    [InlineData("color-mix(in display-p3, color(display-p3 0 1 0), white)", 54, 255, 109)]
+    [InlineData("color-mix(in Display-P3-Linear, red, blue)", 188, 0, 188)]
+    [InlineData("color-mix(in a98-rgb, red, blue 30%)", 179, 0, 74)]
+    [InlineData("color-mix(in prophoto-rgb, red, blue)", 186, 3, 157)]
+    [InlineData("color-mix(in rec2020, red, blue)", 162, 19, 147)]
+    [InlineData("color-mix(red, blue)", 140, 83, 162)]
+    [InlineData("color-mix(red 20%, blue)", 68, 65, 219)]
+    public void AMixCanBeInAnySpace(string value, int r, int g, int b) => AssertClose(value, r, g, b);
+
+    [Theory]
+    [InlineData("color-mix(in rgb, red, blue)")]
+    [InlineData("color-mix(in hsla, red, blue)")]
+    [InlineData("color-mix(in color, red, blue)")]
+    [InlineData("color-mix(in srgb, red)")]
+    [InlineData("color-mix(red)")]
+    public void AMixNeedsTwoColorsAndASpaceThatThereIs(string value) => Assert.False(CssColor4.TryParse(value, out _));
+
     /// <summary>Without a <c>currentcolor</c> the caller supplies, the mix is left unconverted
     /// rather than resolved against an invented black.</summary>
     [Fact]
