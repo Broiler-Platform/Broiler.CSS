@@ -79,6 +79,39 @@ public sealed class CssStyleEngineFontSizeTests
     [InlineData("html { font-size: 100% } #t { font-family: monospace }", "16 13 13")]
     public void What_Is_Relative_To_It_Follows_The_Font(string sheet, string expected) => AssertSizes(expected, sheet);
 
+    /// <summary>
+    /// The other keywords have sizes of their own in monospace text (<see cref="CssStyleEngineKeywordFontSizeTests"/>). What
+    /// is relative to one starts from the size that it has there, and is 13/16 of that in a font of the other kind.
+    /// </summary>
+    [Theory]
+    [InlineData("#t { font-size: small } #c { font-family: monospace }", "16 13 12")]
+    [InlineData("#t { font: small monospace } #c { font-family: serif }", "16 12 13")]
+    [InlineData("#t { font: small monospace } #c { font-size: 2em }", "16 12 24")]
+    [InlineData("#t { font: small monospace } #c { font-size: 2em; font-family: serif }", "16 12 29.5385")]
+    [InlineData("#t { font-size: small } #c { font-size: 2em; font-family: monospace }", "16 13 21.125")]
+    [InlineData("#p { font: small monospace } #t { font-size: 1.5em } #c { font-family: serif }", "12 18 22.1538")]
+    [InlineData("#t { font-size: xx-small } #c { font-size: 2em; font-family: monospace }", "16 9 14.625")]
+    [InlineData("#t { font: xx-small monospace } #c { font-size: 2em; font-family: serif }", "16 9 22.1538")]
+    [InlineData("html { font: small monospace } #t { font-size: 2rem } #c { font-size: 2rem; font-family: serif }", "12 24 24")]
+    public void What_Is_Relative_To_Another_Keyword_Follows_Too(string sheet, string expected) => AssertSizes(expected, sheet);
+
+    [Fact]
+    public void In_Quirks_Mode_It_Starts_From_The_Size_There()
+    {
+        CssDocumentMode.QuirksMode = true;
+        try
+        {
+            var (engine, elements) = Page("#t { font: small monospace } #c { font-size: 2em; font-family: serif }");
+
+            Assert.Equal("24.6154px", engine.GetComputedStyle(elements[4]).GetPropertyValue("font-size"));
+            Assert.Equal("24.6154px", engine.GetCascadedStyle(elements[4])["font-size"]);
+        }
+        finally
+        {
+            CssDocumentMode.QuirksMode = false;
+        }
+    }
+
     [Theory]
     [InlineData("#t { font-size: 16px; font-family: monospace }", "16 16 16")]
     [InlineData("#t { font-size: 16px } #c { font-family: monospace }", "16 16 16")]
@@ -206,7 +239,7 @@ public sealed class CssStyleEngineFontSizeTests
 
         // The computed style leaves a keyword as it is written.
         static double Computed(Func<string, string?> style) =>
-            style("font-size") == "medium" ? Medium(style("font-family")!) : Px(style("font-size")!);
+            KeywordPx(style("font-size")!, style("font-family")!) ?? Px(style("font-size")!);
     }
 
     private static string Sizes(DomElement[] elements, Func<DomElement, double> size) =>
@@ -226,9 +259,9 @@ public sealed class CssStyleEngineFontSizeTests
             family = style.GetValueOrDefault("font-family", family);
             var parentSize = size;
             text = style.GetValueOrDefault("font-size", text);
-            if (text == "medium")
+            if (KeywordPx(text, family) is { } keyword)
             {
-                size = Medium(family);
+                size = keyword;
             }
             else
             {
@@ -252,7 +285,18 @@ public sealed class CssStyleEngineFontSizeTests
         return sizes;
     }
 
-    private static double Medium(string family) => family.Equals("monospace", StringComparison.OrdinalIgnoreCase) ? 13 : 16;
+    /// <summary>The size of a keyword that these tests use, or null for another value.</summary>
+    private static double? KeywordPx(string size, string family)
+    {
+        var isMonospace = family.Equals("monospace", StringComparison.OrdinalIgnoreCase);
+        return size switch
+        {
+            "medium" => isMonospace ? 13 : 16,
+            "small" => isMonospace ? 12 : 13,
+            "xx-small" => 9,
+            _ => null,
+        };
+    }
 
     private static double Px(string length) =>
         CssValueParser.TryParseNumeric(length, out var number) && number.Unit == CssUnit.Px ? number.Number : double.NaN;

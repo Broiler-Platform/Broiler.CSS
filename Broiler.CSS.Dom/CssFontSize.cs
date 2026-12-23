@@ -7,25 +7,23 @@ namespace Broiler.CSS.Dom;
 /// and a child that inherits the one has the other if its font is of the other kind. A size that goes back to a length is
 /// the same in every font.
 /// </remarks>
-/// <param name="Size">
-/// The size in px, or null if the engine does not know it. One that follows the family has the size of the other fonts
-/// here, also where this one is monospace.
+/// <param name="UsualPx">The size in px in most fonts, or null if the engine does not know it.</param>
+/// <param name="MonospacePx">The size in px where the generic <c>monospace</c> is the only family, or null as well.</param>
+/// <param name="FollowsFamily">
+/// Whether it goes back to a keyword. Even then the two sizes can be equal, as those of <c>xx-small</c> are. Those of what is
+/// relative to it are not.
 /// </param>
-/// <param name="FollowsFamily">Whether it goes back to a keyword.</param>
 /// <param name="IsMonospace">Whether the generic <c>monospace</c> is the only family of the element.</param>
 /// <param name="Form">What the style of the element has for it.</param>
-internal sealed record CssFontSize(double? Size, bool FollowsFamily, bool IsMonospace, CssFontSizeForm Form)
+internal sealed record CssFontSize(
+    double? UsualPx, double? MonospacePx, bool FollowsFamily, bool IsMonospace, CssFontSizeForm Form)
 {
     /// <summary>The initial font size, which the root inherits.</summary>
     public static readonly CssFontSize Initial =
-        new(CssMetrics.DefaultFontSizePx, FollowsFamily: true, IsMonospace: false, CssFontSizeForm.Undeclared);
+        new(CssMetrics.DefaultFontSizePx, 13, FollowsFamily: true, IsMonospace: false, CssFontSizeForm.Undeclared);
 
     /// <summary>The size in px that the text of the element has, or null if the engine does not know it.</summary>
-    /// <remarks>
-    /// The renderer makes every keyword smaller by the same ratio, and so does this. In Chromium that is right for
-    /// <c>medium</c>, and others have a size of their own: <c>small</c> is 12px in a monospace font, and not 10.5625px.
-    /// </remarks>
-    public double? Px => FollowsFamily && IsMonospace ? Size * 13 / 16 : Size;
+    public double? Px => IsMonospace ? MonospacePx : UsualPx;
 }
 
 /// <summary>What a style has for a font size.</summary>

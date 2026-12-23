@@ -79,9 +79,9 @@ public sealed partial class CssStyleEngine
     // The renderer inherits by itself, so its cascade has a font size only where one is declared. The computed style of an
     // element has it, but it takes that of every ancestor, and does not know what the renderer adds.
     //
-    // What the renderer inherits is a text, a keyword or a length. It makes a keyword smaller in a monospace font, and a
-    // length is the same to it in every font. So where a length goes back to a keyword and the font is one of the other
-    // kind, the engine has to say what the size is there.
+    // What the renderer inherits is a text, a keyword or a length. It has another size for a keyword in a monospace font,
+    // and a length is the same to it in every font. So where a length goes back to a keyword and the font is one of the
+    // other kind, the engine has to say what the size is there.
 
     /// <summary>
     /// Gives <paramref name="style"/>, the cascaded style of an element or of its pseudo-element, its font size in px where
@@ -184,7 +184,7 @@ public sealed partial class CssStyleEngine
         if (size is null && IsKeyword(element?.LocalName, "font") && Attr(element!, "size") is not null)
         {
             // The renderer applies the attribute before the style, which does not have it.
-            inherited = inherited with { Size = null, FollowsFamily = false };
+            inherited = inherited with { UsualPx = null, MonospacePx = null, FollowsFamily = false };
         }
         else if (size is null && CssDocumentMode.QuirksMode && IsKeyword(element?.LocalName, "table"))
         {
@@ -198,5 +198,54 @@ public sealed partial class CssStyleEngine
         }
 
         return FontSizeWith(size, family, inherited, () => RootFontSizePx(parent, []));
+    }
+
+    // ---- The spacing of a table in the renderer -----------------------------
+
+    private const string BorderSpacing = "border-spacing";
+
+    /// <summary>
+    /// Settles what the renderer is told of the <c>border-spacing</c> in <paramref name="style"/>, the cascaded style of an
+    /// element or of its pseudo-element, if that is inherited. The renderer inherits by itself, and it alone knows a spacing
+    /// that comes from the <c>cellspacing</c> of a table. But it puts such an attribute of the element over what that
+    /// inherits, so there it is told of the inherited spacing.
+    /// </summary>
+    /// <remarks>
+    /// If that comes from an attribute as well, the renderer is not told, and the one of the element counts. Chromium has
+    /// the other one there.
+    /// </remarks>
+    private void SettleInheritedSpacing(
+        Dictionary<string, string> style,
+        DomElement element,
+        string? pseudoElement,
+        Lazy<IReadOnlyDictionary<string, string>?> parentProps)
+    {
+        var declared = style.GetValueOrDefault(BorderSpacing) ?? style.GetValueOrDefault(All);
+        if (!IsKeyword(declared, "inherit") && !IsKeyword(declared, "unset"))
+            return;
+
+        style.Remove(BorderSpacing);
+        if (pseudoElement is null && Attr(element, "cellspacing") is not null && !HasSpacingFromAttribute(ParentOf(element)))
+            style[BorderSpacing] = parentProps.Value?.GetValueOrDefault(BorderSpacing) ?? CssInitialValues[BorderSpacing];
+    }
+
+    /// <summary>
+    /// Whether the renderer has the spacing of <paramref name="element"/> from a <c>cellspacing</c>, its own or one further
+    /// up, and not from a declaration.
+    /// </summary>
+    private bool HasSpacingFromAttribute(DomElement? element)
+    {
+        for (; element is not null; element = ParentOf(element))
+        {
+            // The style of one that declares no spacing is not needed, and may not be known yet.
+            var declared = GetCascadedDeclarationMap(element, null, includeInlineStyle: true).Values;
+            if ((declared.ContainsKey(BorderSpacing) || declared.ContainsKey(All)) &&
+                GetCascadedStyle(element, includeInlineStyle: true).ContainsKey(BorderSpacing))
+                return false;
+            if (Attr(element, "cellspacing") is not null)
+                return true;
+        }
+
+        return false;
     }
 }

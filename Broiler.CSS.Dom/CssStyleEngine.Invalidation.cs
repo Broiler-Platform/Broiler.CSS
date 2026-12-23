@@ -160,8 +160,9 @@ public sealed partial class CssStyleEngine
 
         return IsKeyword(name, "style") ||
             IsKeyword(name, "dir") ||
-            // What the renderer has from attributes: ResolveCurrentColorForRenderer and RendererFontSizeOf ask for it.
-            IsKeyword(name, "color") || IsKeyword(name, "bordercolor") ||
+            // What the renderer has from attributes: ResolveCurrentColorForRenderer, RendererFontSizeOf and
+            // SettleInheritedSpacing ask for it.
+            IsKeyword(name, "color") || IsKeyword(name, "bordercolor") || IsKeyword(name, "cellspacing") ||
             (IsKeyword(name, "size") && IsKeyword(element.LocalName, "font")) ||
             IsReadForFormControlSize(element, name) ||
             _attributesReadByAttr.ContainsKey(name) ||

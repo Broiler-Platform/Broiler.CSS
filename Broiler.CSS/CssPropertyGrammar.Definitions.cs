@@ -402,7 +402,9 @@ public static partial class CssPropertyGrammar
         outline-offset: <length>
         outline-style: auto | none | dotted | dashed | solid | double | groove | ridge | inset | outset
         outline-width: <line-width>
+        overflow: <'overflow-x'>{1,2}
         overflow-anchor: auto | none | visible
+        overflow-block, overflow-inline, overflow-x, overflow-y: visible | hidden | clip | scroll | auto | overlay
         overflow-clip-margin: <box> || <length>
         overflow-wrap, word-wrap: normal | break-word | anywhere
         overscroll-behavior: <'overscroll-behavior-x'>{1,2}
@@ -551,8 +553,6 @@ public static partial class CssPropertyGrammar
         font-weight: normal | bold | bolder | lighter | <integer [1,1000]>
         list-style-type: disc | circle | square | decimal | decimal-leading-zero | lower-roman | upper-roman | lower-greek
             | lower-latin | upper-latin | armenian | georgian | lower-alpha | upper-alpha | none
-        overflow: <'overflow-x'>{1,2}
-        overflow-block, overflow-inline, overflow-x, overflow-y: visible | hidden | clip | scroll | auto
         text-align: start | end | left | right | center | justify | match-parent | justify-all
             | -webkit-left | -webkit-right | -webkit-center
         text-align-last: auto | start | end | left | right | center | justify | match-parent

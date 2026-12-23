@@ -362,7 +362,8 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
     /// those branches. It differs from <see cref="GetCascadedStyle"/> by performing the
     /// inheritance backfill, form-control sizing, and logical-size aliasing that computed
     /// style needs; it differs from <see cref="GetComputedStyle"/> only by skipping the
-    /// initial-value backfill. The result is a fresh, caller-owned map (not cached and not
+    /// initial-value backfill, and with it that an <c>overflow</c> of <c>visible</c> becomes <c>auto</c>
+    /// beside an axis that scrolls. The result is a fresh, caller-owned map (not cached and not
     /// shared) — callers that need memoization cache it on their side. Of the inherited
     /// properties, the common ones such as <c>color</c> and those of the font are always there,
     /// and any other only if the element or an ancestor declares it.
@@ -489,6 +490,9 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
     /// even if it declares none, where the renderer would let it inherit a length.
     /// </para>
     /// <para>
+    /// An <c>overflow</c> of <c>overlay</c> is <c>auto</c> here, which is the word for it that the renderer knows.
+    /// </para>
+    /// <para>
     /// A <c>list-style</c> is here without its longhands, as the renderer takes it apart. Where another declaration
     /// has won for one of these they are here instead of it, because the renderer would undo that one.
     /// </para>
@@ -496,6 +500,11 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
     /// A border that is declared without a color is <c>currentcolor</c>, and so can a background be. The renderer
     /// does not know that keyword in these two, so they have the color of the text here. Where no declaration has
     /// one the keyword stays: the color can come from an attribute, which is not in the cascade.
+    /// </para>
+    /// <para>
+    /// A <c>border-spacing</c> that is inherited is left out, as the renderer inherits by itself and knows the
+    /// <c>cellspacing</c> of a table around. It is here on an element with such an attribute of its own, which the
+    /// renderer would let count over it.
     /// </para>
     /// </remarks>
     public IReadOnlyDictionary<string, string> GetCascadedStyle(
@@ -655,6 +664,7 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
         // the others. It fills in every longhand that is missing, so it comes before step 4, which removes
         // those that a keyword resets to nothing. Then `all`, for the properties that nothing else sets.
         ExpandPhysicalShorthands(computed);
+        SettleInheritedSpacing(computed, element, pseudoElement, parentProps);
         ExpandAll(computed, pseudoElement, parentProps);
 
         // 4. attr() length substitution, and CSS-wide keywords (initial/unset/revert resolved; inherit
@@ -666,8 +676,9 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
         // 5. Relative font-weight keywords need the inherited numeric weight.
         ResolveFontWeightKeywords(computed, parentProps);
 
-        // 5b. The renderer compares writing modes with the current keywords.
+        // 5b. The renderer compares writing modes and overflows with the current keywords.
         ResolveWritingMode(computed);
+        ResolveOverlayKeyword(computed);
 
         // 6. Fold any remaining `inherit` to the parent's computed (used) value so the
         // renderer projects a concrete value. Drop it if the parent has none.
@@ -774,18 +785,26 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
     // That is another size for a child whose family is of the other kind, so a style has a CssFontSize
     // next to the text, and its children have theirs from that.
 
-    // CSS Fonts 4 §2.5's absolute-size table, for medium = 16px.
-    private static readonly Dictionary<string, double> AbsoluteSizeKeywordPx = new(StringComparer.OrdinalIgnoreCase)
-    {
-        ["xx-small"] = 9,
-        ["x-small"] = 10,
-        ["small"] = 13,
-        ["medium"] = 16,
-        ["large"] = 18,
-        ["x-large"] = 24,
-        ["xx-large"] = 32,
-        ["xxx-large"] = 48,
-    };
+    // The sizes that Chromium gives CSS Fonts 4 §2.5's absolute-size keywords, in px: in most fonts, where the
+    // generic monospace is the only family, and there in quirks mode. For monospace, not all of them are 13/16 of
+    // the usual size, as medium is. The renderer has the same table (KeywordFontSizePoints in Broiler.Layout's
+    // CssBoxProperties), and a size that changes here has to change there.
+    private static readonly Dictionary<string, (double Px, double MonospacePx, double QuirksMonospacePx)> KeywordFontSizes =
+        new(StringComparer.OrdinalIgnoreCase)
+        {
+            ["xx-small"] = (9, 9, 9),
+            ["x-small"] = (10, 10, 9),
+            ["small"] = (13, 12, 10),
+            ["medium"] = (CssMetrics.DefaultFontSizePx, 13, 13),
+            ["large"] = (18, 16, 16),
+            ["x-large"] = (24, 20, 20),
+            ["xx-large"] = (32, 26, 26),
+            ["xxx-large"] = (48, 39, 40),
+        };
+
+    // What is relative to a keyword has a size for each kind of font, too. The one for monospace is 13/16 of the other,
+    // whatever it is for the keyword itself.
+    private const double MonospaceSizeRatio = 13.0 / 16.0;
 
     // CSS Fonts 4 §2.5: larger/smaller scale the parent's size by this ratio.
     private const double RelativeSizeRatio = 1.2;
@@ -826,7 +845,11 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
             computed["font-size"] = FormatFontSizePx(px);
 
         // What is relative to it goes by the size that can be read.
-        return fontSize with { Size = RoundFontSizePx(fontSize.Size!.Value) };
+        return fontSize with
+        {
+            UsualPx = RoundFontSizePx(fontSize.UsualPx!.Value),
+            MonospacePx = RoundFontSizePx(fontSize.MonospacePx!.Value),
+        };
     }
 
     /// <summary>
@@ -852,19 +875,29 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
         }
 
         size = size.Trim();
-        if (AbsoluteSizeKeywordPx.TryGetValue(size, out var px))
-            return new(px, FollowsFamily: true, isMonospace, CssFontSizeForm.Keyword);
+        if (KeywordFontSizes.TryGetValue(size, out var keyword))
+        {
+            var monospacePx = CssDocumentMode.QuirksMode ? keyword.QuirksMonospacePx : keyword.MonospacePx;
+            return new(keyword.Px, monospacePx, FollowsFamily: true, isMonospace, CssFontSizeForm.Keyword);
+        }
 
         var value = Calculate("font-size", size);
-        if (TryResolveFontSizePx(value, parentPx: null, rootPx, out px))
-            return new(px, FollowsFamily: false, isMonospace, CssFontSizeForm.Length);
+        if (TryResolveFontSizePx(value, parentPx: null, rootPx, out var px))
+            return new(px, px, FollowsFamily: false, isMonospace, CssFontSizeForm.Length);
 
-        // Any other is relative to the size of the parent, and follows the family if that does. Chromium has an exception:
-        // an em that is calculated, as in `calc(1em * 1.2)`, makes a length of it. A percentage does not.
-        var isLength = value != size && value.EndsWith("em", StringComparison.OrdinalIgnoreCase);
-        return TryResolveFontSizePx(value, isLength ? inherited.Px : inherited.Size, rootPx, out px)
-            ? new(px, inherited.FollowsFamily && !isLength, isMonospace, CssFontSizeForm.Length)
-            : new(null, FollowsFamily: false, isMonospace, CssFontSizeForm.Length);
+        // Any other is relative to the size of the parent, or one that the engine does not know.
+        if (!TryResolveFontSizePx(value, inherited.Px, rootPx, out px))
+            return new(null, null, FollowsFamily: false, isMonospace, CssFontSizeForm.Length);
+
+        // It follows the family if that of the parent does. Chromium has an exception: an em that is calculated, as in
+        // `calc(1em * 1.2)`, makes a length of it. A percentage does not.
+        var isCalculatedEm = value != size && value.EndsWith("em", StringComparison.OrdinalIgnoreCase);
+        if (!inherited.FollowsFamily || isCalculatedEm)
+            return new(px, px, FollowsFamily: false, isMonospace, CssFontSizeForm.Length);
+
+        return inherited.IsMonospace
+            ? new(px / MonospaceSizeRatio, px, FollowsFamily: true, isMonospace, CssFontSizeForm.Length)
+            : new(px, px * MonospaceSizeRatio, FollowsFamily: true, isMonospace, CssFontSizeForm.Length);
     }
 
     private bool TryResolveFontSizePx(string value, double? parentPx, Func<double?> rootPx, out double px)
@@ -1044,6 +1077,7 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
         // 6. Relative font-weight keywords need the inherited numeric weight.
         ResolveFontWeightKeywords(computed, parentStyle);
         ResolveWritingMode(computed);
+        ResolveOverlayKeyword(computed);
 
         // 6b. Computed values the rest of the tree inherits from. `inherit` takes the parent's
         // computed value (folded only now, after shorthand expansion, so a `font: inherit` is
@@ -1097,6 +1131,7 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
         if (backfillInitials)
         {
             CompleteRadius(computed, cascade.Values);
+            CompleteOverflow(computed);
             return new CssComputedStyle(computed)
             {
                 FontSize = fontSize,

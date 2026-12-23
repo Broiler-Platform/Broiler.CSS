@@ -447,4 +447,51 @@ public sealed partial class CssStyleEngine
         else
             computed.Remove("writing-mode");
     }
+
+    // ---- Overflow ----------------------------------------------------------
+
+    private static readonly string[] OverflowProperties = ["overflow", "overflow-x", "overflow-y"];
+
+    /// <summary>
+    /// Makes an <c>overlay</c> the <c>auto</c> that it is another word for (CSS Overflow 3 §3.1). Only a declaration
+    /// has it as it is written, as in Chromium. The renderer and HtmlBridge do not know it.
+    /// </summary>
+    private static void ResolveOverlayKeyword(Dictionary<string, string> computed)
+    {
+        foreach (var property in OverflowProperties)
+        {
+            if (computed.TryGetValue(property, out var value) && value.Contains("overlay", StringComparison.OrdinalIgnoreCase))
+                computed[property] = value.Replace("overlay", "auto", StringComparison.OrdinalIgnoreCase);
+        }
+    }
+
+    /// <summary>
+    /// Gives <paramref name="computed"/>, a full style, the overflow that its two axes come to together:
+    /// <c>visible</c> beside an axis that scrolls is <c>auto</c>, and <c>overflow</c> has what both are.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// <c>clip</c> stays <c>clip</c> beside such an axis, as in Chromium. By the specification it is <c>hidden</c>
+    /// there (CSS Overflow 3 §3.1).
+    /// </para>
+    /// <para>
+    /// A sparse style has the axes as they are declared. HtmlBridge knows what the style sheet of a browser has for
+    /// one that is not, such as the <c>auto</c> of a modal dialog, and that comes before this.
+    /// </para>
+    /// </remarks>
+    private static void CompleteOverflow(Dictionary<string, string> computed)
+    {
+        var x = computed["overflow-x"].ToLowerInvariant();
+        var y = computed["overflow-y"].ToLowerInvariant();
+        if (x == "visible" && Scrolls(y))
+            x = "auto";
+        else if (y == "visible" && Scrolls(x))
+            y = "auto";
+
+        computed["overflow-x"] = x;
+        computed["overflow-y"] = y;
+        computed["overflow"] = x == y ? x : $"{x} {y}";
+
+        static bool Scrolls(string axis) => axis is "hidden" or "scroll" or "auto";
+    }
 }
