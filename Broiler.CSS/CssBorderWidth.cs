@@ -11,7 +11,7 @@ namespace Broiler.CSS;
 /// <remarks>
 /// Font-free: pixel lengths are taken as-is and the
 /// <c>thin</c>/<c>medium</c>/<c>thick</c> keywords resolve through
-/// <see cref="CssLengthParser.GetActualBorderWidth"/> (1/3/5 px), so em-relative widths are
+/// <see cref="CssLengthParser.GetActualBorderWidth(string, double)"/> (1/3/5 px), so em-relative widths are
 /// not resolved here. Promoted from the HtmlBridge anchor resolver, which needed border
 /// widths without live font metrics.
 /// </remarks>
@@ -83,7 +83,7 @@ public static class CssBorderWidth
     /// <summary>
     /// Converts a border-width keyword or pixel length to a number: the
     /// <c>thin</c>/<c>medium</c>/<c>thick</c> keywords defer to
-    /// <see cref="CssLengthParser.GetActualBorderWidth"/>; anything else is read as a
+    /// <see cref="CssLengthParser.GetActualBorderWidth(string, double)"/>; anything else is read as a
     /// pixel length (0 when unparseable).
     /// </summary>
     public static double ResolveKeywordOrPx(string value)
