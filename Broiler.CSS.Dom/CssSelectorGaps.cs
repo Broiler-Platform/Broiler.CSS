@@ -48,7 +48,7 @@ public enum CssSelectorGapKind
     NotModeled,
 
     /// <summary>
-    /// A pseudo-element the cascade does not style (<c>::placeholder</c>, <c>::-webkit-scrollbar</c>, or a
+    /// A pseudo-element the cascade does not style (<c>::file-selector-button</c>, <c>::-webkit-scrollbar</c>, or a
     /// supported one followed by more, such as <c>::before:hover</c> or <c>::before::marker</c>): its rule
     /// reaches nothing. One in the list of an <c>:is()</c> or
     /// <c>:where()</c> only takes its own selector out of the list, as in a browser:

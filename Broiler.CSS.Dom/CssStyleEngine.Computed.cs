@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Concurrent;
+using System.Collections.Frozen;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
@@ -299,7 +300,7 @@ public sealed partial class CssStyleEngine
     /// <param name="slot">The slot in the cascade that has the value, if it may come to a revert keyword.</param>
     private sealed class PendingCustomProperty(string name, string value, CascadeSlot? slot)
     {
-        private List<CustomPropertyReference> _references = ReferencesIn(value);
+        private CustomPropertyReference[] _references = ReferencesIn(value);
         private int _read;
 
         public string Name => name;
@@ -307,7 +308,7 @@ public sealed partial class CssStyleEngine
         public string Value => value;
 
         /// <summary>The reference that it has got to, or null when it has been through all that count.</summary>
-        public CustomPropertyReference? Reference => _read < _references.Count ? _references[_read] : null;
+        public CustomPropertyReference? Reference => _read < _references.Length ? _references[_read] : null;
 
         /// <summary>Its number in the order in which the properties are begun, or 0 before it is.</summary>
         public int Number { get; set; }
@@ -476,27 +477,30 @@ public sealed partial class CssStyleEngine
         foreach (var (key, value) in SnapshotWhere(computed, static (_, value) =>
             value is not null && value.Contains("attr(", StringComparison.OrdinalIgnoreCase)))
         {
-            computed[key] = LengthAttrFunctionPattern.Replace(
-                value,
-                match =>
-                {
-                    var attrName = match.Groups["name"].Value;
-                    var fallback = match.Groups["fallback"].Success
-                        ? match.Groups["fallback"].Value.Trim()
-                        : string.Empty;
-                    read?.TryAdd(attrName, true); // Before the value is read, so that a write after that finds it.
-                    var attributeValue = Attr(element, attrName)?.Trim() ?? string.Empty;
-
-                    if (!string.IsNullOrEmpty(attributeValue) && IsRecognizedLengthValue(attributeValue))
-                        return attributeValue;
-
-                    if (!string.IsNullOrEmpty(fallback) && IsRecognizedLengthValue(fallback))
-                        return fallback;
-
-                    return string.Empty;
-                });
+            computed[key] = ResolveLengthAttrFunctions(value, element, read);
         }
     }
+
+    private static string ResolveLengthAttrFunctions(string value, DomElement element, ConcurrentDictionary<string, bool>? read) =>
+        LengthAttrFunctionPattern.Replace(
+            value,
+            match =>
+            {
+                var attrName = match.Groups["name"].Value;
+                var fallback = match.Groups["fallback"].Success
+                    ? match.Groups["fallback"].Value.Trim()
+                    : string.Empty;
+                read?.TryAdd(attrName, true); // Before the value is read, so that a write after that finds it.
+                var attributeValue = Attr(element, attrName)?.Trim() ?? string.Empty;
+
+                if (!string.IsNullOrEmpty(attributeValue) && IsRecognizedLengthValue(attributeValue))
+                    return attributeValue;
+
+                if (!string.IsNullOrEmpty(fallback) && IsRecognizedLengthValue(fallback))
+                    return fallback;
+
+                return string.Empty;
+            });
 
     private static bool IsRecognizedLengthValue(string value)
     {
@@ -689,20 +693,90 @@ public sealed partial class CssStyleEngine
     private static string FormatPx(double value) =>
         $"{Math.Round(value).ToString(CultureInfo.InvariantCulture)}px";
 
+    // ---- What browsers reset -------------------------------------------------
+
+    /// <summary>
+    /// The inherited properties that the style sheet of every browser sets on <paramref name="element"/>: how the borders
+    /// of a table are drawn, and the markers of a list (HTML, Rendering). It does not take them from its parent, unless
+    /// it is told to.
+    /// </summary>
+    /// <remarks>
+    /// A host need not have that style sheet, and HtmlBridge has none. A table in a cell of another one would have the
+    /// borders of that, and a list in a menu without markers would have none either. They have the initial value instead.
+    /// </remarks>
+    private static string[] ResetByBrowsers(DomElement element) => !CssSelectorMatcher.IsHtmlElement(element) ? [] : TagLower(element) switch
+    {
+        "table" => TableResets,
+        "ul" or "ol" or "menu" or "dir" => ListResets,
+        _ => [],
+    };
+
+    private static readonly string[] TableResets = ["border-collapse", "border-spacing"];
+    private static readonly string[] ListResets = ["list-style-type"];
+
+    /// <summary>
+    /// Has <paramref name="computed"/> say for each of <paramref name="reset"/> whether it is inherited, before <c>all</c>
+    /// is gone. A revert keyword goes back to the style sheet of the browser and is no reason to inherit.
+    /// </summary>
+    private static void ResolveResets(Dictionary<string, string> computed, string[] reset)
+    {
+        foreach (var property in reset)
+        {
+            var keyword = computed.GetValueOrDefault(property) ?? computed.GetValueOrDefault(All);
+            if (IsKeyword(keyword, "inherit") || IsKeyword(keyword, "unset"))
+                computed[property] = keyword!;
+            else if (IsKeyword(keyword, "revert") || IsKeyword(keyword, "revert-layer"))
+                computed.Remove(property);
+        }
+    }
+
     // ---- Property metadata -------------------------------------------------
 
     // Canonical initial-value and inherited-property tables live in the shared
     // CssComputedDefaults so the engine and bridge/layout consumers cannot drift.
-    // The colors of the borders are the keyword here that they are initially, as an element inherits that and no
+    // A color that is that of the text, as of a border, is the keyword for it here, as an element inherits that and no
     // color. The shared table has what it comes to for a text with its initial color.
     private static readonly Dictionary<string, string> CssInitialValues = CssComputedDefaults.InitialValues.ToDictionary(
         static entry => entry.Key,
-        static entry => entry.Key.StartsWith("border-", StringComparison.Ordinal) && entry.Key.EndsWith("-color", StringComparison.Ordinal)
+        static entry => entry.Key.EndsWith("-color", StringComparison.Ordinal) && entry.Value == "rgb(0, 0, 0)"
             ? "currentcolor"
             : entry.Value,
         StringComparer.OrdinalIgnoreCase);
 
     private static readonly IReadOnlySet<string> CssInheritedProperties = CssComputedDefaults.InheritedProperties;
+
+    /// <summary>
+    /// The inherited properties that every computed style has. The renderer also gets what <c>unset</c> comes to for
+    /// one of them.
+    /// </summary>
+    private static readonly string[] CommonInheritedProperties =
+    [
+        "color", "cursor", "font-family", "font-size", "font-style", "font-variant", "font-weight", "letter-spacing",
+        "line-height", "text-align", "text-align-last", "text-indent", "text-shadow", "text-transform", "visibility",
+        "white-space", "word-spacing", "writing-mode",
+    ];
+
+    /// <summary>
+    /// The initial values of the other inherited properties. A computed style has one of them only if the element or an
+    /// ancestor declares it, and reads as the initial value otherwise. The renderer inherits it by itself.
+    /// </summary>
+    private static readonly FrozenDictionary<string, string> RareInitialValues = CssInheritedProperties
+        .Except(CommonInheritedProperties)
+        .ToFrozenDictionary(static property => property, static property => CssInitialValues[property], StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// The initial values that a computed style only finds when it is asked for them. Besides the
+    /// <see cref="RareInitialValues"/> these are the ones of the radii and of the overscroll behavior, which are not
+    /// inherited, and which few elements declare either.
+    /// </summary>
+    private static readonly FrozenDictionary<string, string> InitialValuesOnDemand = CssInitialValues
+        .Where(static entry => RareInitialValues.ContainsKey(entry.Key) || IsRadiusProperty(entry.Key) ||
+            entry.Key.StartsWith("overscroll-behavior", StringComparison.Ordinal))
+        .ToFrozenDictionary(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>The initial values that every computed style has, unless it has others.</summary>
+    private static readonly KeyValuePair<string, string>[] CommonInitialValues =
+        [.. CssInitialValues.Where(static entry => !InitialValuesOnDemand.ContainsKey(entry.Key))];
 
     [GeneratedRegex(@"attr\(\s*(?<name>[A-Za-z_][A-Za-z0-9_-]*)\s+type\(\s*<length>\s*\)\s*(?:,\s*(?<fallback>[^)]+?))?\s*\)", RegexOptions.IgnoreCase | RegexOptions.Compiled)]
     private static partial Regex LengthAttrRegex();

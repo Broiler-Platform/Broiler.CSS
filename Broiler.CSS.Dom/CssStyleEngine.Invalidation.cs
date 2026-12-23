@@ -48,6 +48,8 @@ public sealed partial class CssStyleEngine
             Remove(_cascadedStyleCache, elements, static key => key.Element);
             Remove(_customPropertyCache, elements, static key => key.Element);
             Remove(_textColorCache, elements, static key => key.Element);
+            Remove(_darkSchemeCache, elements, static key => key.Element);
+            Remove(_fontSizeCache, elements, static key => key.Element);
             foreach (var flows in _flows.Values)
             {
                 foreach (var element in elements)
@@ -158,8 +160,10 @@ public sealed partial class CssStyleEngine
 
         return IsKeyword(name, "style") ||
             IsKeyword(name, "dir") ||
-            // The colors that the renderer has from attributes (ResolveCurrentColorForRenderer).
-            IsKeyword(name, "color") || IsKeyword(name, "bordercolor") ||
+            // What the renderer has from attributes: ResolveCurrentColorForRenderer, RendererFontSizeOf and
+            // SettleInheritedSpacing ask for it.
+            IsKeyword(name, "color") || IsKeyword(name, "bordercolor") || IsKeyword(name, "cellspacing") ||
+            (IsKeyword(name, "size") && IsKeyword(element.LocalName, "font")) ||
             IsReadForFormControlSize(element, name) ||
             _attributesReadByAttr.ContainsKey(name) ||
             // What an element inherits from is up to the slot it is in.
@@ -265,6 +269,8 @@ public sealed partial class CssStyleEngine
             _sparseCache.Clear();
             _customPropertyCache.Clear();
             _textColorCache.Clear();
+            _darkSchemeCache.Clear();
+            _fontSizeCache.Clear();
             foreach (var flows in _flows.Values)
                 flows.Clear();
         }

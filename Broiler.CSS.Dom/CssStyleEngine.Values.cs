@@ -12,7 +12,8 @@ namespace Broiler.CSS.Dom;
 // unit-testable in isolation.
 public sealed partial class CssStyleEngine
 {
-    // How deep the fallback of a var() or an env() may be nested in the fallback of another.
+    // How deep the fallback of a var() or an env() may be nested in the fallback of another, and a light-dark() in
+    // another one.
     private const int MaxFallbackNesting = 32;
 
     // CSS Custom Properties: a var() reference is substituted with the
@@ -48,10 +49,11 @@ public sealed partial class CssStyleEngine
         foreach (var (key, value) in SnapshotWhere(computed, static (key, value) =>
             !IsCustomProperty(key) && IsCssWideKeyword(value) && !IsKeyword(value, "inherit")))
         {
-            if (forRenderer && InheritedByRenderer.TryGetValue(key, out var initial))
+            if (forRenderer && RareInitialValues.TryGetValue(key, out var initial))
             {
-                // It inherits what is not there.
-                if (IsKeyword(value, "initial"))
+                // It inherits what is not there. It can take a `currentcolor` for black, so it gets an initial one only in
+                // place of another color.
+                if (IsKeyword(value, "initial") && (initial != "currentcolor" || parentProps.Value?.ContainsKey(key) == true))
                     computed[key] = initial;
                 else
                     computed.Remove(key);
@@ -62,7 +64,7 @@ public sealed partial class CssStyleEngine
             // only if nothing is below its declaration (CascadeSlot.RollBack), and is `unset` then.
             var replacement = !IsKeyword(value, "initial") && IsInheritedCssProperty(key) &&
                 parentProps.Value is { } parent && parent.TryGetValue(key, out var inherited)
-                ? inherited
+                ? InheritedValue(key, inherited, forRenderer)
                 : InitialValueOf(key, computed);
 
             if (string.IsNullOrWhiteSpace(replacement))
@@ -70,31 +72,6 @@ public sealed partial class CssStyleEngine
             else
                 computed[key] = replacement;
         }
-    }
-
-    private const string PointerEvents = "pointer-events";
-
-    /// <summary>
-    /// Resolves a keyword by which <c>pointer-events</c> is inherited in <paramref name="computed"/>, a
-    /// sparse-inheritance projection. The parent's value replaces it, and if that is absent, so is this one.
-    /// </summary>
-    /// <remarks>
-    /// The hit test of HtmlBridge looks further up by itself where the property is absent. At the top of a shadow tree
-    /// it goes on at the host, which this engine does not know as the parent when the sheets came without their tree.
-    /// The initial value would end its search. That is what <see cref="ResolveCssWideKeywordProperties"/> makes of an
-    /// <c>unset</c> with nothing to inherit, and HtmlBridge of an <c>inherit</c>.
-    /// </remarks>
-    private static void ResolveInheritedPointerEvents(
-        Dictionary<string, string> computed, IReadOnlyDictionary<string, string>? parentProps)
-    {
-        if (!computed.TryGetValue(PointerEvents, out var value) || !IsCssWideKeyword(value) || IsKeyword(value, "initial"))
-            return;
-
-        // In SVG `revert-layer` goes back to the attribute that sets the property, and `revert` does not.
-        if (!IsKeyword(value, "revert-layer") && parentProps?.GetValueOrDefault(PointerEvents) is { } inherited)
-            computed[PointerEvents] = inherited;
-        else
-            computed.Remove(PointerEvents);
     }
 
     /// <summary>
@@ -176,11 +153,11 @@ public sealed partial class CssStyleEngine
         {
             if (SubstitutionSyntax.Find(value, position) is not { } function)
             {
-                Append(value.AsSpan(position));
+                AppendTokens(sb, value.AsSpan(position));
                 break;
             }
 
-            Append(value.AsSpan(position, function.Start - position));
+            AppendTokens(sb, value.AsSpan(position, function.Start - position));
 
             int end = EndOf(function, value);
             string arguments = value[(function.Open + 1)..end];
@@ -197,7 +174,7 @@ public sealed partial class CssStyleEngine
             }
             else
             {
-                Append(replacement);
+                AppendTokens(sb, replacement);
                 isOpen = isOpen || (depth == 0 && !isCustom &&
                     !ReferenceEquals(CssSyntax.CloseOpenConstructs(replacement), replacement));
             }
@@ -215,20 +192,23 @@ public sealed partial class CssStyleEngine
         if (invalid)
             return CustomPropertyInvalidMarker;
         return isOpen ? CssSyntax.CloseOpenConstructs(sb.ToString()) : sb.ToString();
+    }
 
-        // A function stands for whole tokens. What touches it, as in `var(--a)0`, is another one, and white
-        // space keeps the two from being read as one. A calculation is no exception: it can become a number.
-        void Append(ReadOnlySpan<char> text)
+    /// <summary>
+    /// Appends what is put in the place of a function, or what is next to one. A function stands for whole tokens. What
+    /// touches it, as in <c>var(--a)0</c>, is another one, and white space keeps the two from being read as one. A
+    /// calculation is no exception: it can become a number.
+    /// </summary>
+    private static void AppendTokens(StringBuilder sb, ReadOnlySpan<char> text)
+    {
+        if (sb.Length > 0 && text.Length > 0 &&
+            (CssSyntax.IsNameCharacter(sb[^1]) || sb[^1] is '%' or ')') &&
+            (CssSyntax.IsNameCharacter(text[0]) || text[0] is '.' or '+' or '%'))
         {
-            if (sb.Length > 0 && text.Length > 0 &&
-                (CssSyntax.IsNameCharacter(sb[^1]) || sb[^1] is '%' or ')') &&
-                (CssSyntax.IsNameCharacter(text[0]) || text[0] is '.' or '+' or '%'))
-            {
-                sb.Append(' ');
-            }
-
-            sb.Append(text);
+            sb.Append(' ');
         }
+
+        sb.Append(text);
     }
 
     /// <summary>
@@ -269,18 +249,28 @@ public sealed partial class CssStyleEngine
     /// A <c>var()</c> for the property <paramref name="Name"/>, and in <paramref name="Next"/> the index of the
     /// first one behind it that is not in its fallback.
     /// </summary>
-    private readonly record struct CustomPropertyReference(string Name, int Next);
+    internal readonly record struct CustomPropertyReference(string Name, int Next);
+
+    // The references in a value follow from its text alone, and a rule gives the same one to many elements. To look for
+    // them each time was a seventh of what it took to style a page with a sheet like Tailwind's, where a rule for `*`
+    // declares many custom properties. The limit leaves room for a chain of ten thousand.
+    private static readonly BoundedCache<string, CustomPropertyReference[]> ReferenceCache = new(limit: 16384);
 
     /// <summary>
     /// Every <c>var()</c> in <paramref name="value"/>, in the order in which
     /// <see cref="ResolveKnownCustomProperties"/> comes upon them. Those in a fallback follow the one that it
     /// belongs to, whether it is used or not.
     /// </summary>
-    private static List<CustomPropertyReference> ReferencesIn(string value)
+    internal static CustomPropertyReference[] ReferencesIn(string value)
     {
+        if (ReferenceCache.TryGetValue(value, out var cached))
+            return cached;
+
         var references = new List<CustomPropertyReference>();
         Collect(value, depth: 0);
-        return references;
+        cached = [.. references];
+        ReferenceCache.Add(value, cached);
+        return cached;
 
         void Collect(string value, int depth)
         {
@@ -456,5 +446,52 @@ public sealed partial class CssStyleEngine
             computed["writing-mode"] = keyword;
         else
             computed.Remove("writing-mode");
+    }
+
+    // ---- Overflow ----------------------------------------------------------
+
+    private static readonly string[] OverflowProperties = ["overflow", "overflow-x", "overflow-y"];
+
+    /// <summary>
+    /// Makes an <c>overlay</c> the <c>auto</c> that it is another word for (CSS Overflow 3 §3.1). Only a declaration
+    /// has it as it is written, as in Chromium. The renderer and HtmlBridge do not know it.
+    /// </summary>
+    private static void ResolveOverlayKeyword(Dictionary<string, string> computed)
+    {
+        foreach (var property in OverflowProperties)
+        {
+            if (computed.TryGetValue(property, out var value) && value.Contains("overlay", StringComparison.OrdinalIgnoreCase))
+                computed[property] = value.Replace("overlay", "auto", StringComparison.OrdinalIgnoreCase);
+        }
+    }
+
+    /// <summary>
+    /// Gives <paramref name="computed"/>, a full style, the overflow that its two axes come to together:
+    /// <c>visible</c> beside an axis that scrolls is <c>auto</c>, and <c>overflow</c> has what both are.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// <c>clip</c> stays <c>clip</c> beside such an axis, as in Chromium. By the specification it is <c>hidden</c>
+    /// there (CSS Overflow 3 §3.1).
+    /// </para>
+    /// <para>
+    /// A sparse style has the axes as they are declared. HtmlBridge knows what the style sheet of a browser has for
+    /// one that is not, such as the <c>auto</c> of a modal dialog, and that comes before this.
+    /// </para>
+    /// </remarks>
+    private static void CompleteOverflow(Dictionary<string, string> computed)
+    {
+        var x = computed["overflow-x"].ToLowerInvariant();
+        var y = computed["overflow-y"].ToLowerInvariant();
+        if (x == "visible" && Scrolls(y))
+            x = "auto";
+        else if (y == "visible" && Scrolls(x))
+            y = "auto";
+
+        computed["overflow-x"] = x;
+        computed["overflow-y"] = y;
+        computed["overflow"] = x == y ? x : $"{x} {y}";
+
+        static bool Scrolls(string axis) => axis is "hidden" or "scroll" or "auto";
     }
 }
