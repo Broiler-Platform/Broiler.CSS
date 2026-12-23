@@ -362,7 +362,8 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
     /// those branches. It differs from <see cref="GetCascadedStyle"/> by performing the
     /// inheritance backfill, form-control sizing, and logical-size aliasing that computed
     /// style needs; it differs from <see cref="GetComputedStyle"/> only by skipping the
-    /// initial-value backfill. The result is a fresh, caller-owned map (not cached and not
+    /// initial-value backfill, and with it that an <c>overflow</c> of <c>visible</c> becomes <c>auto</c>
+    /// beside an axis that scrolls. The result is a fresh, caller-owned map (not cached and not
     /// shared) — callers that need memoization cache it on their side. Of the inherited
     /// properties, the common ones such as <c>color</c> and those of the font are always there,
     /// and any other only if the element or an ancestor declares it.
@@ -481,6 +482,9 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
     /// <para>
     /// A line height in em is in px here, and so are the other lengths that are inherited, as the renderer lets an
     /// element inherit what is written, and that would be of its own font size.
+    /// </para>
+    /// <para>
+    /// An <c>overflow</c> of <c>overlay</c> is <c>auto</c> here, which is the word for it that the renderer knows.
     /// </para>
     /// <para>
     /// A <c>list-style</c> is here without its longhands, as the renderer takes it apart. Where another declaration
@@ -665,8 +669,9 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
         // 5. Relative font-weight keywords need the inherited numeric weight.
         ResolveFontWeightKeywords(computed, parentProps);
 
-        // 5b. The renderer compares writing modes with the current keywords.
+        // 5b. The renderer compares writing modes and overflows with the current keywords.
         ResolveWritingMode(computed);
+        ResolveOverlayKeyword(computed);
 
         // 6. Fold any remaining `inherit` to the parent's computed (used) value so the
         // renderer projects a concrete value. Drop it if the parent has none.
@@ -1017,6 +1022,7 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
         // 6. Relative font-weight keywords need the inherited numeric weight.
         ResolveFontWeightKeywords(computed, parentStyle);
         ResolveWritingMode(computed);
+        ResolveOverlayKeyword(computed);
 
         // 6b. Computed values the rest of the tree inherits from. `inherit` takes the parent's
         // computed value (folded only now, after shorthand expansion, so a `font: inherit` is
@@ -1069,6 +1075,7 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
         if (backfillInitials)
         {
             CompleteRadius(computed, cascade.Values);
+            CompleteOverflow(computed);
             return new CssComputedStyle(computed)
             {
                 Flow = DeclaredFlow(element, pseudoElement, cascade, parent?.Flow ?? CssFlow.Initial),
