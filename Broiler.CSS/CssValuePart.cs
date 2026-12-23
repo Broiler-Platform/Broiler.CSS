@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using Broiler.CSS.Cssom;
 
 namespace Broiler.CSS;
 
@@ -146,7 +147,11 @@ internal readonly record struct CssValuePart(
     {
         var written = text.AsSpan(start, index - start);
         var number = double.Parse(written, NumberStyles.Float, CultureInfo.InvariantCulture);
-        if (index < text.Length && (text[index] == '%' || CssSyntax.IsNameCharacter(text[index]) || IsEscape(text, index)))
+
+        // A hyphen can be the sign of the next number, too: `0-1px` is two.
+        var behindUnit = index;
+        if (index < text.Length &&
+            (text[index] == '%' || CssLayerNameMetadata.TryConsumeIdent(text, ref behindUnit) || IsEscape(text, index)))
         {
             var unit = text[index] == '%' ? text[index++].ToString() : ReadName(text, ref index);
             number *= unit switch { "grad" => 0.9, "rad" => 180 / Math.PI, "turn" => 360, _ => 1 };
