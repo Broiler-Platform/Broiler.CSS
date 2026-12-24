@@ -826,6 +826,7 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
             ["x-large"] = (24, 20, 20),
             ["xx-large"] = (32, 26, 26),
             ["xxx-large"] = (48, 39, 40),
+            ["-webkit-xxx-large"] = (48, 39, 40), // The older name of xxx-large.
         };
 
     // What is relative to a keyword has a size for each kind of font, too. The one for monospace is 13/16 of the other,

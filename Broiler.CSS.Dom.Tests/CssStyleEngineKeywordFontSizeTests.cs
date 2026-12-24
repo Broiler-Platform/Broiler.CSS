@@ -22,6 +22,7 @@ public sealed class CssStyleEngineKeywordFontSizeTests
     [InlineData("xx-large", 32, 26, 26)]
     [InlineData("xxx-large", 48, 39, 40)]
     [InlineData("XXX-Large", 48, 39, 40)]
+    [InlineData("-webkit-xxx-large", 48, 39, 40)]
     public void An_Em_Is_The_Size_That_The_Keyword_Has_In_Browsers(
         string keyword, int px, int monospacePx, int quirksMonospacePx)
     {
@@ -71,6 +72,7 @@ public sealed class CssStyleEngineKeywordFontSizeTests
     [InlineData("x-large")]
     [InlineData("xx-large")]
     [InlineData("xxx-large")]
+    [InlineData("-webkit-xxx-large")]
     [InlineData("smaller")]
     [InlineData("larger")]
     public void The_Font_Shorthand_Takes_Every_Keyword(string keyword)
@@ -86,6 +88,7 @@ public sealed class CssStyleEngineKeywordFontSizeTests
     [Theory]
     [InlineData("xxxx-large serif")]
     [InlineData("xxx-small serif")]
+    [InlineData("-webkit-xx-large serif")]
     [InlineData("xxx-large")]
     public void The_Font_Shorthand_Takes_Nothing_Else(string font)
     {
