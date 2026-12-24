@@ -70,6 +70,18 @@ public sealed class CssStyleEngineGroupTests
     public void A_Property_Is_Registered_In_A_Layer(string layer) =>
         AssertLink("red", layer.Replace("*", Property) + UseOfProperty);
 
+    // An @property is not valid in a style rule, nor in a group or directly in an @scope there. In a group in that
+    // @scope it is again.
+    [Theory]
+    [InlineData("a { * }", "green")]
+    [InlineData("a { @media all { * } }", "green")]
+    [InlineData("a { @layer l { * } }", "green")]
+    [InlineData("a { @scope (.c) { * } }", "green")]
+    [InlineData("@scope (.c) { a { * } }", "green")]
+    [InlineData("a { @scope (.c) { @media all { * } } }", "red")]
+    public void A_Property_Is_Not_Registered_In_A_Style_Rule(string css, string expected) =>
+        AssertLink(expected, css.Replace("*", Property) + UseOfProperty);
+
     // Without a sheet, the import does not load.
     [Theory]
     [InlineData("@media (width < 500px) { " + Property + " }" + UseOfProperty)]
