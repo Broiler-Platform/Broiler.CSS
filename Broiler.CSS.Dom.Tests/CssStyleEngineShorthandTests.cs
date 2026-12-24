@@ -186,6 +186,104 @@ public sealed class CssStyleEngineShorthandTests
     public void Longhand_That_Is_Already_There_Is_Kept(string declarations, string added) =>
         Assert.Equal(added, Expand(declarations));
 
+    // HtmlBridge has the priority of a declaration at the end of its value. It was taken for a part of that, and
+    // `margin: 1px !important` had `!important` for two of its sides. The rows leave it out, as it is behind every value.
+    [Theory]
+    [InlineData("margin: 1px", "margin-top: 1px; margin-right: 1px; margin-bottom: 1px; margin-left: 1px")]
+    [InlineData("padding: 1px 2px 3px", "padding-top: 1px; padding-right: 2px; padding-bottom: 3px; padding-left: 2px")]
+    [InlineData("inset: 1px 2px 3px 4px", "top: 1px; right: 2px; bottom: 3px; left: 4px")]
+    [InlineData("border-width: thin 2px",
+        "border-top-width: thin; border-right-width: 2px; border-bottom-width: thin; border-left-width: 2px")]
+    [InlineData("border-style: solid",
+        "border-top-style: solid; border-right-style: solid; border-bottom-style: solid; border-left-style: solid")]
+    [InlineData("border-color: red rgb(0 0 0)",
+        "border-top-color: red; border-right-color: rgb(0 0 0); border-bottom-color: red; border-left-color: rgb(0 0 0)")]
+    [InlineData("overflow: hidden", "overflow-x: hidden; overflow-y: hidden")]
+    [InlineData("overscroll-behavior: contain none", "overscroll-behavior-x: contain; overscroll-behavior-y: none")]
+    [InlineData("border: 1px solid",
+        "border-width: 1px; border-style: solid; border-color: currentcolor; " +
+        "border-top-width: 1px; border-right-width: 1px; border-bottom-width: 1px; border-left-width: 1px; " +
+        "border-top-style: solid; border-right-style: solid; border-bottom-style: solid; border-left-style: solid; " +
+        "border-top-color: currentcolor; border-right-color: currentcolor; border-bottom-color: currentcolor; border-left-color: currentcolor")]
+    [InlineData("border-top: 1px solid red", "border-top-width: 1px; border-top-style: solid; border-top-color: red")]
+    [InlineData("border-right: solid", "border-right-width: medium; border-right-style: solid; border-right-color: currentcolor")]
+    [InlineData("border-bottom: 1px", "border-bottom-width: 1px; border-bottom-style: none; border-bottom-color: currentcolor")]
+    [InlineData("border-left: red", "border-left-width: 0px; border-left-style: none; border-left-color: red")]
+    [InlineData("outline: solid", "outline-style: solid")]
+    [InlineData("outline: 1px auto red", "outline-width: 1px; outline-style: auto; outline-color: red")]
+    [InlineData("font: bold 12px/1.5 Ahem, serif",
+        "font-style: normal; font-variant: normal; font-weight: bold; font-size: 12px; line-height: 1.5; font-family: Ahem, serif")]
+    [InlineData("background: url(a.png) center/cover no-repeat, 1px 2px red",
+        "background-color: red; background-image: url(a.png), none; background-repeat: no-repeat, repeat; " +
+        "background-attachment: scroll, scroll; background-position: center, 1px 2px; background-size: cover, auto; " +
+        "background-origin: padding-box, padding-box; background-clip: border-box, border-box")]
+    [InlineData("list-style: square inside", "list-style-type: square; list-style-position: inside; list-style-image: none")]
+    [InlineData("container: main", "container-name: main; container-type: normal")]
+    [InlineData("container: main / size", "container-name: main; container-type: size")]
+    [InlineData("margin-inline: 1px", "margin-inline-start: 1px; margin-inline-end: 1px")]
+    [InlineData("inset-block: 1px 2px", "inset-block-start: 1px; inset-block-end: 2px")]
+    [InlineData("border-inline-width: thin 2px", "border-inline-start-width: thin; border-inline-end-width: 2px")]
+    [InlineData("border-block-end: 1px solid",
+        "border-block-end-width: 1px; border-block-end-style: solid; border-block-end-color: currentcolor")]
+    [InlineData("border-inline: 1px solid red",
+        "border-inline-start-width: 1px; border-inline-start-style: solid; border-inline-start-color: red; " +
+        "border-inline-end-width: 1px; border-inline-end-style: solid; border-inline-end-color: red")]
+    // A CSS-wide keyword is the whole value with a priority, too.
+    [InlineData("margin: inherit", "margin-top: inherit; margin-right: inherit; margin-bottom: inherit; margin-left: inherit")]
+    [InlineData("overflow: unset", "overflow-x: unset; overflow-y: unset")]
+    [InlineData("border-left: Revert", "border-left-width: revert; border-left-style: revert; border-left-color: revert")]
+    [InlineData("outline: revert-layer", "outline-width: revert-layer; outline-style: revert-layer; outline-color: revert-layer")]
+    [InlineData("font: inherit",
+        "font-style: inherit; font-variant: inherit; font-weight: inherit; font-size: inherit; line-height: inherit; font-family: inherit")]
+    [InlineData("background: initial",
+        "background-color: initial; background-image: initial; background-repeat: initial; background-attachment: initial; " +
+        "background-position: initial; background-size: initial; background-origin: initial; background-clip: initial")]
+    [InlineData("list-style: unset", "list-style-type: unset; list-style-position: unset; list-style-image: unset")]
+    [InlineData("container: inherit", "container-name: inherit; container-type: inherit")]
+    [InlineData("border-inline-start: Unset",
+        "border-inline-start-width: unset; border-inline-start-style: unset; border-inline-start-color: unset")]
+    public void Priority_Goes_To_Each_Longhand(string declaration, string added) =>
+        Assert.Equal(added.Replace(";", " !important;") + " !important", Expand(declaration + " !important"));
+
+    [Theory]
+    // It can be written in other ways. A longhand has it in the usual one.
+    [InlineData("overflow: hidden!important", "overflow-x: hidden !important; overflow-y: hidden !important")]
+    [InlineData("overflow: hidden scroll\t! IMPORTANT", "overflow-x: hidden !important; overflow-y: scroll !important")]
+    // It makes no value valid that is not, and does not stand for one.
+    [InlineData("font: 12px !important", "")]
+    [InlineData("list-style: square 5px !important", "")]
+    [InlineData("margin: !important", "")]
+    // In a string it is none.
+    [InlineData("list-style: inside '!important'", "list-style-type: '!important'; list-style-position: inside; list-style-image: none")]
+    public void Priority_Is_No_Part_Of_The_Value(string declarations, string added) =>
+        Assert.Equal(added, Expand(declarations));
+
+    [Theory]
+    // A value without one is expanded as it is in a map where no other has one.
+    [InlineData("margin-inline: 1px !important; overflow: hidden",
+        "margin-inline-start: 1px !important; margin-inline-end: 1px !important; overflow-x: hidden; overflow-y: hidden")]
+    [InlineData("color: red !important; outline: solid", "outline-style: solid")]
+    [InlineData("color: red !important; container: a\\  / size", "container-name: a\\ ; container-type: size")]
+    // A longhand that is already there keeps its own, also a normal one that would lose in the cascade.
+    [InlineData("overflow: hidden !important; overflow-x: scroll", "overflow-y: hidden !important")]
+    [InlineData("overflow: hidden; overflow-x: scroll !important", "overflow-y: hidden")]
+    // Of two shorthands for the same longhand, the important one wins, be it that for fewer longhands or not. In Chromium 159
+    // it does so in either order.
+    [InlineData("border-inline: 1px solid red !important; border-inline-start: 2px dotted blue",
+        "border-inline-start-width: 1px !important; border-inline-start-style: solid !important; border-inline-start-color: red !important; " +
+        "border-inline-end-width: 1px !important; border-inline-end-style: solid !important; border-inline-end-color: red !important")]
+    [InlineData("border-inline: 1px solid red; border-inline-start: 2px dotted blue !important",
+        "border-inline-start-width: 2px !important; border-inline-start-style: dotted !important; border-inline-start-color: blue !important; " +
+        "border-inline-end-width: 1px; border-inline-end-style: solid; border-inline-end-color: red")]
+    [InlineData("border: 1px solid red; border-left: 2px dotted blue !important",
+        "border-left-width: 2px !important; border-left-style: dotted !important; border-left-color: blue !important; " +
+        "border-width: 1px; border-style: solid; border-color: red; " +
+        "border-top-width: 1px; border-right-width: 1px; border-bottom-width: 1px; " +
+        "border-top-style: solid; border-right-style: solid; border-bottom-style: solid; " +
+        "border-top-color: red; border-right-color: red; border-bottom-color: red")]
+    public void Each_Declaration_Has_Its_Own_Priority(string declarations, string added) =>
+        Assert.Equal(added, Expand(declarations));
+
     /// <summary>Expands <paramref name="declarations"/> and returns what that added, in order.</summary>
     private static string Expand(string declarations)
     {

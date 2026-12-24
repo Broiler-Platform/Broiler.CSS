@@ -22,10 +22,48 @@ public sealed partial class CssStyleEngine
     /// computed/declared style maps through it instead of a bridge-private copy that could drift
     /// (HtmlBridge DOM/CSS promotion roadmap, Phase 2).
     /// </summary>
-    public static void ExpandShorthands(IDictionary<string, string> declarations) =>
-        ExpandCssShorthands(declarations);
+    /// <remarks>
+    /// A value can end in a priority (<see cref="CssPriority"/>), as in HtmlBridge's maps of an inline style. It is not
+    /// split with the value, and every longhand that the shorthand adds gets it. An important shorthand wins over a
+    /// normal one that sets the same longhand, as in the cascade. A longhand that is already present keeps its own
+    /// priority, as it does its value: a normal <c>margin-top</c> stays as it is next to an important <c>margin</c>,
+    /// although that wins over it in the cascade.
+    /// </remarks>
+    public static void ExpandShorthands(IDictionary<string, string> declarations)
+    {
+        if (!declarations.Values.Any(IsImportant))
+        {
+            ExpandCssShorthands(declarations);
+            return;
+        }
 
-    /// <summary>Adds the longhands of the shorthands in <paramref name="computed"/> to it.</summary>
+        // ExpandCssShorthands would split a priority with the value. So the important declarations are expanded without it,
+        // and apart from the normal ones, whose longhands do not get it.
+        var important = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var normal = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var (name, value) in declarations)
+        {
+            if (IsImportant(value))
+                important[name] = CssPriority.Strip(value);
+            else
+                normal[name] = value;
+        }
+
+        ExpandCssShorthands(important);
+        ExpandCssShorthands(normal);
+
+        // The first to add a longhand wins.
+        foreach (var (name, value) in important)
+            declarations.TryAdd(name, CssPriority.Apply(value, "important"));
+        foreach (var (name, value) in normal)
+            declarations.TryAdd(name, value);
+
+        static bool IsImportant(string value) => CssPriority.Parse(value).Length > 0;
+    }
+
+    /// <summary>
+    /// Adds the longhands of the shorthands in <paramref name="computed"/> to it. Its values have no priority.
+    /// </summary>
     private static void ExpandCssShorthands(IDictionary<string, string> computed)
     {
         ExpandPhysicalShorthands(computed);
