@@ -620,13 +620,73 @@ public sealed class CssKernelTests
     [InlineData(
         ".x { .y { width: 1px } color: red; @layer a b { @media all { width: 2px } } width: 3px }",
         ".x { } .x .y { width: 1px; } .x { color: red; width: 3px; }")]
-    public void Parser_Diagnoses_And_Ignores_A_Layer_Block_With_An_Invalid_Name(string css, string expected)
+    public void Parser_Diagnoses_And_Ignores_A_Layer_Block_With_An_Invalid_Name(string css, string expected) =>
+        AssertDiagnosedAndIgnored("CSS1006", css, expected);
+
+    /// <summary>
+    /// A layer statement holds no rules, and so it cannot be in a style rule (CSS Nesting 1 §"conditionals"), nor in
+    /// a group in one. Nothing is left of it, and the declarations around it stay together.
+    /// </summary>
+    [Theory]
+    [InlineData(".btn { @layer base; color: red }", ".btn { color: red; }")]
+    [InlineData(".btn { color: red; @layer a, b.c; margin: 0 }", ".btn { color: red; margin: 0; }")]
+    [InlineData(".btn { color: red; @layer; margin: 0 }", ".btn { color: red; margin: 0; }")]
+    [InlineData(
+        ".btn { .y { width: 1px } color: red; @layer base; margin: 0 }",
+        ".btn { } .btn .y { width: 1px; } .btn { color: red; margin: 0; }")]
+    [InlineData(".btn { .y { @layer a; width: 1px } }", ".btn { } .btn .y { width: 1px; }")]
+    [InlineData(
+        ".btn { @media all { color: red; @layer a; margin: 0 } }",
+        ".btn { } @media all { .btn { color: red; margin: 0; } }")]
+    [InlineData(".btn { @layer a { @layer b; color: red } }", ".btn { } @layer a { .btn { color: red; } }")]
+    [InlineData("@media all { .btn { @layer a; color: red } }", "@media all { .btn { color: red; } }")]
+    [InlineData("@scope (.x) { .btn { @layer a; color: red } }", "@scope (.x) { .btn { color: red; } }")]
+    [InlineData(
+        ".btn { @scope (.x) { .y { @layer a; color: red } } }",
+        ".btn { } @scope (.btn .x) { .y { color: red; } }")]
+    public void Parser_Diagnoses_And_Ignores_A_Layer_Statement_In_A_Style_Rule(string css, string expected) =>
+        AssertDiagnosedAndIgnored("CSS1008", css, expected);
+
+    [Fact]
+    public void A_Layer_Statement_In_A_Style_Rule_Is_Ignored_Without_A_Semicolon_As_Well()
+    {
+        const string css = ".btn { color: red; @layer a }";
+        var sheet = new CssParser().ParseStyleSheet(css);
+
+        Assert.Equal(".btn { color: red; }", OneLine(sheet));
+        var statement = new CssSourceRange(css.IndexOf('@'), "@layer a ".Length);
+        Assert.Equal([("CSS1003", statement), ("CSS1008", statement)], CodesAndRanges(sheet));
+    }
+
+    /// <summary>
+    /// Directly in an <c>@scope</c> a layer statement is valid, also if that is in a style rule. Chromium 159 takes it
+    /// for such, and it has its place among the declarations.
+    /// </summary>
+    [Theory]
+    [InlineData(
+        "@scope (.x) { top: 0; @layer a, b; left: 0 }",
+        "@scope (.x) { :where(:scope) { top: 0; } @layer a, b; :where(:scope) { left: 0; } }")]
+    [InlineData(
+        ".btn { @scope (.x) { top: 0; @layer a, b; left: 0 } }",
+        ".btn { } @scope (.btn .x) { :where(:scope) { top: 0; } @layer a, b; :where(:scope) { left: 0; } }")]
+    [InlineData(".btn { @scope (.x) { @media all { @layer a; } } }", ".btn { } @scope (.btn .x) { @media all { @layer a; } }")]
+    [InlineData(".btn { @media all { @scope (.x) { @layer a; } } }", ".btn { } @media all { @scope (.btn .x) { @layer a; } }")]
+    public void Parser_Keeps_A_Layer_Statement_In_A_Scope(string css, string expected)
+    {
+        var sheet = new CssParser().ParseStyleSheet(css);
+
+        Assert.Equal(expected, OneLine(sheet));
+        Assert.Empty(sheet.Diagnostics);
+    }
+
+    /// <summary>Asserts that one thing in <paramref name="css"/> is reported, and that the rest is parsed as without it.</summary>
+    private static void AssertDiagnosedAndIgnored(string code, string css, string expected)
     {
         var sheet = new CssParser().ParseStyleSheet(css);
 
         Assert.Equal(expected, OneLine(sheet));
         var diagnostic = Assert.Single(sheet.Diagnostics);
-        Assert.Equal("CSS1006", diagnostic.Code);
+        Assert.Equal(code, diagnostic.Code);
         Assert.Equal(CssDiagnosticSeverity.Warning, diagnostic.Severity);
 
         var without = new CssParser().ParseStyleSheet(css.Remove(diagnostic.Range.Start, diagnostic.Range.Length));
@@ -710,9 +770,8 @@ public sealed class CssKernelTests
     [InlineData(".btn { @media all { } color: red }", ".btn { } @media all { } .btn { color: red; }")]
     // Only a style rule or a group comes between declarations. Other at-rules are not valid here, nor is a
     // block without a selector.
-    [InlineData(".btn { .y { width: 1px } color: red; @layer base; margin: 0 }", ".btn { } .btn .y { width: 1px; } @layer base; .btn { color: red; margin: 0; }")]
     [InlineData(".btn { color: blue; @font-face { src: url(x) } color: red }", ".btn { color: blue; color: red; } @font-face { src: url(x); }")]
-    [InlineData(".btn { @layer base; color: red }", ".btn { color: red; } @layer base;")]
+    [InlineData(".btn { color: blue; @media all; color: red }", ".btn { color: blue; color: red; } @media all;")]
     [InlineData(".btn { color: blue; { top: 0 } color: red }", ".btn { color: blue; color: red; }")]
     [InlineData(".btn { color: blue; { top: 0 }; color: red }", ".btn { color: blue; color: red; }")]
     [InlineData(".btn { .y { } color: blue; { top: 0 } color: red }", ".btn { } .btn .y { } .btn { color: blue; color: red; }")]
@@ -1628,13 +1687,12 @@ public sealed class CssKernelTests
         var sheet = new CssParser().ParseStyleSheet("""
             .a/*,*/, :b {
                 .y & { @media all { top: 0; > .z { top: 1px } } left: 0 }
-                @layer l;
-                @scope (.s) { bottom: 0; .t { &-u { .v { } } } }
+                @scope (.s) { bottom: 0; @layer l; .t { &-u { .v { } } } }
                 @keyframes k { to { } }
             }
             @media all { .w { } }
             @scope (.x) { > .y { & { } } }
-            .p { @layer q
+            .p { @scope (.r) { @layer q
             """);
 
         Assert.Equal(
@@ -1645,9 +1703,9 @@ public sealed class CssKernelTests
                 ".y :is(.a, :b) < .y & < .a, :b",
                 ".y :is(.a, :b) > .z < .y & < .a, :b",
                 ".y :is(.a, :b) < .y & < .a, :b",
-                "@layer l < .a, :b",
                 "@scope (:is(.a, :b) .s) < .a, :b",
                 ":where(:scope) < .a, :b",
+                "@layer l < .a, :b",
                 ".t < .a, :b",
                 ":is() < .t < .a, :b",
                 ":is() .v < &-u < .t < .a, :b",
@@ -1659,6 +1717,7 @@ public sealed class CssKernelTests
                 "> .y",
                 "> .y < > .y",
                 ".p",
+                "@scope (.p .r) < .p",
                 "@layer q < .p",
             ],
             Describe(sheet.Rules));

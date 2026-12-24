@@ -111,6 +111,8 @@ public sealed class CssStyleEnginePropertyLayerTests
     // A block in a style rule can be the first to name a layer, but not if the style rule is invalid.
     [InlineData("1", "a { @layer b { c: d } } @layer a { P(1) } @layer b { P(2) }")]
     [InlineData("2", "a:nope { @layer b { c: d } } @layer a { P(1) } @layer b { P(2) }")]
+    // A statement is not valid there.
+    [InlineData("2", "a { @layer b, a; } @layer a { P(1) } @layer b { P(2) }")]
     public void The_Layer_Decides_Before_The_Order(string expected, string css) =>
         AssertValue(expected, Parse(css));
 
