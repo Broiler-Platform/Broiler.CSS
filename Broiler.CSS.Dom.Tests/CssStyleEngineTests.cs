@@ -3310,6 +3310,10 @@ public sealed class CssStyleEngineTests
 
         Assert.Equal("5", OrderWith(property));
         Assert.Equal("1", OrderWith($".wrap :bogus {{ {property} }}"));
+
+        // In a valid style rule this is the only place for one.
+        Assert.Equal("5", OrderWith($".wrap {{ @scope {{ @media all {{ {property} }} }} }}"));
+        Assert.Equal("1", OrderWith($".wrap :bogus {{ @scope {{ @media all {{ {property} }} }} }}"));
     }
 
     // An escaped colon is part of the name it is in and starts no pseudo-element: `.x\:before` is the
