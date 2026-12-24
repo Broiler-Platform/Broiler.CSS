@@ -98,14 +98,31 @@ public sealed class CssRootFontSizeTests
     public void The_Default_Unit_Can_Be_Rem() =>
         Assert.Equal(30, CssLengthParser.ParseLength("3", 400, 20, CssConstants.Rem, false, false, rootEmFactor: RootEm), 6);
 
-    /// <summary><c>rem</c> gets the zoom of the element, like <c>px</c>, whatever the root's font size is.</summary>
-    [Fact]
-    public void Rem_Is_Zoomed()
+    /// <summary>
+    /// <c>rem</c> gets the zoom of the element, like <c>px</c>, whatever the root's font size is, by itself and in a
+    /// function. The font size of the root is the one without a zoom.
+    /// </summary>
+    [Theory]
+    [InlineData("1.5rem", 15, 24)]
+    [InlineData("3rem", 30, 48)]
+    [InlineData("calc(1rem + 1px)", 11, 17)]
+    [InlineData("calc(10rem + 4px)", 104, 164)]
+    public void Rem_Is_Zoomed(string value, double expected, double expectedAt16px)
     {
-        CssLengthParser.SetElementZoom(absoluteZoom: 2, percentZoom: 1);
+        foreach (var zoom in new[] { 1, 1.5, 2 })
+        {
+            Assert.Equal(expected * zoom, ParseZoomed(value, RootEm, zoom), 6);
+            Assert.Equal(expectedAt16px * zoom, ParseZoomed(value, rootEm: 16, zoom), 6);
+            Assert.Equal(expectedAt16px * zoom, ParseZoomed(value, rootEm: null, zoom), 6);
+        }
+    }
+
+    private static double ParseZoomed(string value, double? rootEm, double zoom)
+    {
+        CssLengthParser.SetElementZoom(absoluteZoom: zoom, percentZoom: 1);
         try
         {
-            Assert.Equal(208, Parse("calc(10rem + 4px)", RootEm), 6);
+            return Parse(value, rootEm);
         }
         finally
         {

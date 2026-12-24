@@ -280,6 +280,12 @@ public static class CssLengthParser
     /// Resolves a length of an element: a dimension, a percentage, a number, or a math function over them. It is
     /// 0 for anything else (see <see cref="IsValidLength"/>).
     /// </summary>
+    /// <remarks>
+    /// Where the element is zoomed (<see cref="SetElementZoom"/>), its own font size and line height come with that
+    /// zoom, but those of the root come without the root's. A <c>rem</c> or an <c>rlh</c> is zoomed here, like a
+    /// <c>px</c>, and the zoom of an element has the root's in it: with that in the font size of the root as well,
+    /// it would count twice.
+    /// </remarks>
     /// <param name="emFactor">The font size of the element, which <c>em</c> goes by.</param>
     /// <param name="rootEmFactor">
     /// The font size of the root element, which <c>rem</c> goes by, also in a function. It is the default font
