@@ -85,8 +85,8 @@ public sealed class CssStyleEngineShorthandVariableTests
     [InlineData("background: red; background: var(--none) url(a.png)", "background-color: rgba(0, 0, 0, 0); background-image: none")]
     [InlineData("background: red; background: var(--colors)", "background-color: rgba(0, 0, 0, 0); background-image: none")]
     [InlineData("font: 30px serif; font: var(--none)", "font-size: 10px; font-family: monospace")]
-    [InlineData("outline: 3px solid red; outline: var(--none) solid red", "outline-width: ; outline-style: ; outline-color: ")]
-    [InlineData("outline: 3px solid red; outline: dotted var(--c)", "outline-width: ; outline-style: dotted; outline-color: teal")]
+    [InlineData("outline: 5px solid red; outline: var(--none) solid red", "outline-width: ; outline-style: ; outline-color: ")]
+    [InlineData("outline: 5px solid red; outline: dotted var(--c)", "outline-width: ; outline-style: dotted; outline-color: teal")]
     public void An_Invalid_Shorthand_Unsets_Its_Longhands(string declarations, string expected) =>
         AssertStyle($"{Variables} section {{ font: 10px monospace; }} div {{ {declarations} }}", expected);
 
@@ -347,7 +347,8 @@ public sealed class CssStyleEngineShorthandVariableTests
 
     /// <summary>
     /// Asserts <paramref name="expected"/>, both for the computed style and for the renderer's cascade. In that the
-    /// color of a border that has none is <c>currentcolor</c>.
+    /// color of a border that has none is <c>currentcolor</c>. A property with an empty value is not in it, and has the
+    /// initial value in the computed style.
     /// </summary>
     private static void AssertStyle(string css, string expected)
     {
@@ -358,7 +359,7 @@ public sealed class CssStyleEngineShorthandVariableTests
         foreach (var part in expected.Split("; "))
         {
             var (property, value) = (part[..part.IndexOf(':')], part[(part.IndexOf(':') + 2)..]);
-            Assert.Equal(value, computed.GetPropertyValue(property));
+            Assert.Equal(value.Length > 0 ? value : CssComputedDefaults.InitialValues[property], computed.GetPropertyValue(property));
             Assert.Equal(value, CssComputedStyle.Resolve(cascaded, property, cascaded.GetValueOrDefault(property, string.Empty)));
         }
     }
