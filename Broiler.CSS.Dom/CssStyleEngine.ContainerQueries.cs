@@ -229,11 +229,8 @@ public sealed partial class CssStyleEngine
         if (!CssLayerNameMetadata.IsValidSegment(word))
             return false;
 
-        // The CSS-wide keywords are listed, as IsCssWideKeyword trims. Escaped white space is part of the name,
-        // so `\ initial` is one. Nor does it know `revert-rule`, which the engine does not support.
-        return RendererStyleQueries.UnescapeIdentifier(word).ToLowerInvariant() is not (
-            "none" or "default" or
-            "initial" or "inherit" or "unset" or "revert" or "revert-layer" or "revert-rule");
+        var name = RendererStyleQueries.UnescapeIdentifier(word);
+        return !IsReservedKeyword(name) && name.ToLowerInvariant() is not ("none" or "default");
     }
 
     /// <summary>
@@ -559,6 +556,16 @@ public sealed partial class CssStyleEngine
         }
 
         return true;
+    }
+
+    /// <summary>
+    /// Whether a branch of an <c>if()</c> can have this <paramref name="condition"/>: <c>else</c>, or one that is put
+    /// together like that of an <c>@container</c>.
+    /// </summary>
+    internal static bool IsBranchCondition(string condition)
+    {
+        var tokens = TokenizeContainerCondition(condition);
+        return (tokens.Count == 1 && IsKeyword(ReadIdentifier(tokens[0]), "else")) || IsInGrammar(tokens);
     }
 
     /// <summary>

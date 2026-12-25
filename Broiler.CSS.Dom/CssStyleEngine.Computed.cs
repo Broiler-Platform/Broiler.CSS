@@ -17,14 +17,14 @@ public sealed partial class CssStyleEngine
 {
     private sealed class CustomPropertyRegistration
     {
-        public bool Inherits { get; init; } = true;
+        public required bool Inherits { get; init; }
 
-        /// <summary>Null if none is registered, which makes it the guaranteed-invalid value.</summary>
-        public string? InitialValue { get; init; }
+        /// <summary>Null if none is registered, which makes it the guaranteed-invalid value. It can be empty.</summary>
+        public required string? InitialValue { get; init; }
 
         /// <summary>Whether its syntax is <c>*</c>. Such a property keeps an invalid value, and one of
         /// another syntax is <c>unset</c> instead.</summary>
-        public bool IsUniversal { get; init; } = true;
+        public required bool IsUniversal { get; init; }
     }
 
     /// <summary>An <c>@property</c> that registers something, and by what it competes with others for that property.</summary>
@@ -121,40 +121,56 @@ public sealed partial class CssStyleEngine
     }
 
     /// <summary>
-    /// What an <c>@property</c> with these <paramref name="descriptors"/> registers, or null if its initial value
-    /// makes the rule invalid. Such a rule is ignored, and another one for the same property counts.
+    /// What an <c>@property</c> with these <paramref name="descriptors"/> registers, or null if the rule is invalid.
+    /// Such a rule is ignored, and another one for the same property counts.
     /// </summary>
     /// <remarks>
-    /// An initial value has to be computationally independent (CSS Properties and Values API 1), and one with a
-    /// <c>var()</c> or an <c>env()</c> is not. If the function is malformed, only that descriptor is invalid, as a
-    /// declaration would be, and the one before it counts. Nothing else that makes a rule invalid is looked for, such
-    /// as a value that its syntax does not allow.
+    /// <para>
+    /// As in Chromium 159, a rule needs a <c>syntax</c> and an <c>inherits</c>, and with any syntax but <c>*</c> an
+    /// initial value (CSS Properties and Values API 1). The newest draft gives the first two a default, <c>*</c> and
+    /// <c>true</c>.
+    /// </para>
+    /// <para>
+    /// The initial value has to be the same for every element. It is not if it is a CSS-wide keyword, or if it has a
+    /// <c>var()</c> or another function that is substituted. A value that does not fit its syntax, or is relative to a
+    /// font, makes a rule invalid as well. That is not looked for.
+    /// </para>
     /// </remarks>
     private static CustomPropertyRegistration? ReadRegistration(CssDeclarationBlock descriptors)
     {
-        var initialValue = descriptors.Declarations.LastOrDefault(static descriptor =>
-            descriptor.Name.Equals("initial-value", StringComparison.OrdinalIgnoreCase) &&
-            SubstitutionSyntax.Check(descriptor.Value.Text) != Substitutions.Malformed)?.Value.Text;
-        if (ContainsSubstitutionFunction(initialValue))
+        var syntax = ReadDescriptor(descriptors, "syntax", PropertySyntax.Read);
+        var inherits = ReadDescriptor(descriptors, "inherits", static value =>
+            ReadIdentifier(value)?.ToLowerInvariant() is ("true" or "false") and var keyword ? keyword : null);
+        if (syntax is null || inherits is null)
             return null;
 
-        var isUniversal = descriptors.GetPropertyValue("syntax") is not { } syntax ||
-                          syntax.AsSpan().Trim().Trim("\"'").Trim() is "*";
-
-        // All of its initial values are malformed, and only a property with the syntax * can do without one. Browsers
-        // also ignore a rule that declares none at all. That one is still registered here.
-        if (initialValue is null && !isUniversal && descriptors.GetLastDeclaration("initial-value") is not null)
+        var initialValue = ReadDescriptor(descriptors, "initial-value", static value =>
+            SubstitutionSyntax.CheckInitialValue(value) == Substitutions.Malformed ? null : value);
+        var isUniversal = syntax == PropertySyntax.Universal;
+        if (string.IsNullOrWhiteSpace(initialValue) ? !isUniversal : DependsOnElement(initialValue))
             return null;
 
-        var inheritsValue = descriptors.GetPropertyValue("inherits");
         return new CustomPropertyRegistration
         {
-            Inherits = inheritsValue is null ||
-                       !inheritsValue.Trim().Equals("false", StringComparison.OrdinalIgnoreCase),
-            InitialValue = string.IsNullOrWhiteSpace(initialValue) ? null : initialValue,
+            Inherits = inherits == "true",
+            InitialValue = initialValue,
             IsUniversal = isUniversal,
         };
+
+        static bool DependsOnElement(string value) =>
+            SubstitutionSyntax.CheckInitialValue(value) == Substitutions.Valid ||
+            (ReadIdentifier(value) is { } word && IsReservedKeyword(word));
     }
+
+    /// <summary>
+    /// What <paramref name="read"/> makes of the last valid descriptor <paramref name="name"/>, or null if there is
+    /// none. An invalid one, for which it gives null, is dropped alone, and so is any with <c>!important</c>.
+    /// </summary>
+    private static string? ReadDescriptor(CssDeclarationBlock descriptors, string name, Func<string, string?> read) =>
+        descriptors.Declarations
+            .Where(descriptor => !descriptor.Important && descriptor.Name.Equals(name, StringComparison.OrdinalIgnoreCase))
+            .Select(descriptor => read(descriptor.Value.Text))
+            .LastOrDefault(static value => value is not null);
 
     // ---- Custom-property resolution ---------------------------------------
 
