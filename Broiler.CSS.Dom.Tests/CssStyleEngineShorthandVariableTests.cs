@@ -314,18 +314,35 @@ public sealed class CssStyleEngineShorthandVariableTests
         Assert.Equal("2px", engine.GetCascadedStyle(div, "::before")["margin-left"]);
     }
 
-    /// <summary>The declared values are as written: a consumer asks them what a page has set, and not to what.</summary>
-    [Fact]
-    public void Declared_Values_Are_Not_Substituted()
+    /// <summary>
+    /// The declared values are as written: a consumer asks them what a page has set, and not to what. What a
+    /// shorthand with a <c>var()</c> gives a longhand is not written anywhere, so the longhand is left out, where
+    /// the CSSOM has an empty string.
+    /// </summary>
+    [Theory]
+    [InlineData("div { margin: 0 var(--w); }", "margin: 0 var(--w)")]
+    [InlineData("div { border: var(--w) solid var(--c); }", "border: var(--w) solid var(--c)")]
+    [InlineData("div { border-left: 5px solid var(--c); }", "border-left: 5px solid var(--c)")]
+    [InlineData("div { background: env(--none, red) no-repeat; }", "background: env(--none, red) no-repeat")]
+    [InlineData("div { margin-inline: var(--two); }", "margin-inline: var(--two)")]
+    [InlineData("div { margin-top: var(--w); }", "margin-top: var(--w)")]
+    // It still sets the longhands, so what it has won over is not there either.
+    [InlineData("div { font-size: 40px; font: var(--font); }", "font: var(--font)")]
+    [InlineData("div { margin-inline-start: 5px; margin: var(--w); }", "margin: var(--w)")]
+    [InlineData("@layer a { div { padding: var(--w); } } div { padding-top: revert-layer; }", "padding: var(--w)")]
+    // A longhand that another declaration has won is.
+    [InlineData("div { padding: 0 var(--w); padding-top: 5px; }", "padding: 0 var(--w); padding-top: 5px")]
+    [InlineData("div { padding-top: 5px !important; padding: 0 var(--w); }", "padding: 0 var(--w); padding-top: 5px")]
+    [InlineData("div { margin: var(--w); margin-inline-start: 5px; }", "margin: var(--w); margin-inline-start: 5px; margin-left: 5px")]
+    [InlineData("div { inset: 0 var(--w); inset: 5px; }", "bottom: 5px; inset: 5px; left: 5px; right: 5px; top: 5px")]
+    // What `all` gives a property is no part of its value but all of it, and the CSSOM has that too.
+    [InlineData("div { color: red; all: var(--c); }", "all: var(--c); color: var(--c)")]
+    public void Declared_Values_Are_Not_Substituted(string css, string expected)
     {
-        var declared = EngineWith(Variables + "div { margin: 0 var(--w); font-size: 40px; font: var(--font); }")
-            .GetCascadedDeclaredValues(Box());
+        var declared = EngineWith(Variables + css).GetCascadedDeclaredValues(Box());
 
-        Assert.Equal("0 var(--w)", declared["margin"]);
-        Assert.Equal("0", declared["margin-top"]);
-        Assert.Equal("var(--w)", declared["margin-left"]);
-        Assert.Equal("var(--font)", declared["font"]);
-        Assert.False(declared.ContainsKey("font-size"));
+        Assert.Equal(expected, string.Join("; ", declared.OrderBy(static property => property.Key, StringComparer.Ordinal)
+            .Select(static property => $"{property.Key}: {property.Value}")));
     }
 
     /// <summary>

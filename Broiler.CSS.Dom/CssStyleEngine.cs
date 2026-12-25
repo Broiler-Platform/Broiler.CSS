@@ -427,8 +427,10 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
     /// where an undeclared property must be reported as absent rather than as its
     /// initial value (which <see cref="GetComputedStyle"/> would supply). A flow-relative
     /// longhand such as <c>margin-inline-start</c> is there by its own name and by that of the
-    /// physical one it stands for on this element, both with the value that wins. Where <c>all</c> wins,
-    /// a property has the keyword of that, but one that nothing else declares is absent. A value has white
+    /// physical one it stands for on this element, both with the value that wins. A shorthand with a
+    /// <c>var()</c> is there by its own name only, and a longhand that it has won is absent: what it gets
+    /// shows when that is substituted, and not before. Where <c>all</c> wins, a property has the value of
+    /// that, which is the same for each, but one that nothing else declares is absent. A value has white
     /// space between any two of its parts, also where the sheet leaves it out.
     /// </summary>
     public IReadOnlyDictionary<string, string> GetCascadedDeclaredValues(
@@ -440,8 +442,8 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
 
         ObserveDocument(element);
         var declared = GetCascadedDeclarationMap(element, NormalizePseudoElement(pseudoElement), includeInlineStyle: false);
-        // A copy, as the memoized map is shared, without the longhands of a `font: var(--f)`: nothing in it
-        // says what they are.
+        // A copy, as the memoized map is shared, without the longhands of a shorthand with a var(). Only the
+        // shorthand itself has a value while it is pending: its text.
         var values = new Dictionary<string, string>(declared.Values, StringComparer.OrdinalIgnoreCase);
         foreach (var longhand in declared.Pending?.Keys ?? [])
         {
@@ -1404,8 +1406,7 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
     /// </summary>
     /// <param name="Values">
     /// The values as they are declared, with white space between their parts. That of a
-    /// <paramref name="Pending"/> longhand is only the part of the shorthand's text that stands where the
-    /// longhand's would, or empty.
+    /// <paramref name="Pending"/> longhand is empty, as the shorthand's text does not say yet what it gets.
     /// </param>
     /// <param name="Pending">
     /// The properties whose values wait for the <c>var()</c> of a shorthand, each with that shorthand. Null
@@ -2109,35 +2110,34 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
     private static readonly BoundedCache<(string Property, string Value), Longhand[]> LonghandCache = new(limit: 8192);
 
     /// <summary>What a declaration of a shorthand gives one of its longhands.</summary>
-    /// <param name="Value">Its part of the shorthand's text. While it is pending, that can be empty.</param>
+    /// <param name="Value">Its part of the shorthand's text, or empty while it is pending.</param>
     /// <param name="Shorthand">The shorthand it is pending on, or null.</param>
     internal readonly record struct Longhand(string Name, string Value, PendingShorthand? Shorthand);
 
     /// <summary>
     /// The longhands a declaration of <paramref name="property"/> sets, each with its part of
-    /// <paramref name="value"/>, or none when it is not a modelled shorthand. They are pending when the
-    /// value has something to substitute, and the shorthand with them: should that make it invalid, all are
-    /// unset.
+    /// <paramref name="value"/>, or none when it is not a modelled shorthand. When the value has something to
+    /// substitute, they are pending and have no part yet. The shorthand is among them then, with all of its
+    /// text: should that turn out invalid, all are unset.
     /// </summary>
     private static Longhand[] ShorthandLonghands(string property, string value)
     {
         if (LonghandCache.TryGetValue((property, value), out var cached))
             return cached;
 
-        var parts = SplitShorthand(property, value);
         Longhand[] longhands;
         if (!ContainsSubstitutionFunction(value))
         {
-            longhands = [.. parts.Select(static part => new Longhand(part.Key, part.Value, null))];
+            longhands = [.. SplitShorthand(property, value).Select(static part => new Longhand(part.Key, part.Value, null))];
         }
         else if (SplitShorthand(property, "unset") is { Count: > 0 } all)
         {
-            // All of them, as a keyword is the value of each. The text need not have a part for every one.
+            // All of them, as a keyword is the value of each. What the text gives them would be a guess.
             var shorthand = new PendingShorthand(property, value);
             longhands =
             [
                 new Longhand(property, value, shorthand),
-                .. all.Keys.Select(name => new Longhand(name, parts.GetValueOrDefault(name, string.Empty), shorthand)),
+                .. all.Keys.Select(name => new Longhand(name, string.Empty, shorthand)),
             ];
         }
         else
@@ -2232,9 +2232,8 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
         /// </summary>
         public CascadeSlot RollBack()
         {
-            // The value of a pending longhand is a part of the shorthand's text, and no keyword yet.
             var current = this;
-            while (current.Shorthand is null && current.NextLower(current.Value) is { } lower)
+            while (current.NextLower(current.Value) is { } lower)
                 current = lower;
 
             return current;
