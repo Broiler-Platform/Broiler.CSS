@@ -56,8 +56,8 @@ public sealed partial class CssSelectorMatcher
     private static bool ShowsPlaceholder(DomElement input) => IsTextLike(input) || IsInputOfType(input, "number");
 
     /// <summary>
-    /// Whether a user types free text into <paramref name="input"/>, which <c>minlength</c> and <c>maxlength</c> apply to. A
-    /// type that HTML does not know is <c>text</c> (HTML §4.10.5).
+    /// Whether a user types free text into <paramref name="input"/>, which <c>minlength</c>, <c>maxlength</c> and
+    /// <c>pattern</c> apply to. A type that HTML does not know is <c>text</c> (HTML §4.10.5).
     /// </summary>
     private static bool IsTextLike(DomElement input) =>
         !IgnoresReadOnlyAttribute(input) && !IsNumericType(input.GetAttribute("type") ?? string.Empty);
@@ -358,7 +358,7 @@ public sealed partial class CssSelectorMatcher
         if (AsciiEquals(type, "url") && !Uri.IsWellFormedUriString(value.Trim(), UriKind.Absolute))
             return true;
 
-        if (element.GetAttribute("pattern") is { Length: > 0 } pattern && !MatchesPatternAttribute(value, pattern))
+        if (IsTextLike(element) && element.GetAttribute("pattern") is { Length: > 0 } pattern && !MatchesPatternAttribute(value, pattern))
             return true;
 
         // Only a live value gets here that is no number: something a user has not finished typing.
