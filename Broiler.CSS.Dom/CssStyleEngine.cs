@@ -427,8 +427,10 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
     /// where an undeclared property must be reported as absent rather than as its
     /// initial value (which <see cref="GetComputedStyle"/> would supply). A flow-relative
     /// longhand such as <c>margin-inline-start</c> is there by its own name and by that of the
-    /// physical one it stands for on this element, both with the value that wins. Where <c>all</c> wins,
-    /// a property has the keyword of that, but one that nothing else declares is absent. A value has white
+    /// physical one it stands for on this element, both with the value that wins. A shorthand with a
+    /// <c>var()</c> is there by its own name only, and a longhand that it has won is absent: what it gets
+    /// shows when that is substituted, and not before. Where <c>all</c> wins, a property has the value of
+    /// that, which is the same for each, but one that nothing else declares is absent. A value has white
     /// space between any two of its parts, also where the sheet leaves it out.
     /// </summary>
     public IReadOnlyDictionary<string, string> GetCascadedDeclaredValues(
@@ -440,8 +442,8 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
 
         ObserveDocument(element);
         var declared = GetCascadedDeclarationMap(element, NormalizePseudoElement(pseudoElement), includeInlineStyle: false);
-        // A copy, as the memoized map is shared, without the longhands of a `font: var(--f)`: nothing in it
-        // says what they are.
+        // A copy, as the memoized map is shared, without the longhands of a shorthand with a var(). Only the
+        // shorthand itself has a value while it is pending: its text.
         var values = new Dictionary<string, string>(declared.Values, StringComparer.OrdinalIgnoreCase);
         foreach (var longhand in declared.Pending?.Keys ?? [])
         {
@@ -504,6 +506,10 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
     /// A border that is declared without a color is <c>currentcolor</c>, and so can a background be. The renderer
     /// does not know that keyword in these two, so they have the color of the text here. Where no declaration has
     /// one the keyword stays: the color can come from an attribute, which is not in the cascade.
+    /// </para>
+    /// <para>
+    /// In the color of the text itself, such as <c>color-mix(in oklab, currentcolor 50%, transparent)</c>, the keyword is
+    /// the inherited color, which is here in its place.
     /// </para>
     /// <para>
     /// A <c>border-spacing</c> that is inherited is left out, as the renderer inherits by itself and knows the
@@ -687,6 +693,7 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
         // 6. Fold any remaining `inherit` to the parent's computed (used) value so the
         // renderer projects a concrete value. Drop it if the parent has none.
         FoldInheritKeyword(computed, parentProps, forRenderer: true);
+        ResolveInheritedColor(computed, element, parentProps);
         // The renderer takes a keyword that is left (see InheritedValue) for what is written at the element of a
         // pseudo-element. The box of that has the right font size already.
         if (pseudoElement is not null && IsKeyword(computed.GetValueOrDefault("font-size"), "inherit"))
@@ -761,11 +768,16 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
         }
     }
 
-    private static void FoldInheritKeyword(
+    /// <summary>
+    /// Replaces each <c>inherit</c> in <paramref name="computed"/> by the value of the parent. Returns the properties that the
+    /// parent does not have, which are gone then, or null if there are none.
+    /// </summary>
+    private static List<string>? FoldInheritKeyword(
         Dictionary<string, string> computed,
         Lazy<IReadOnlyDictionary<string, string>?> parentProps,
         bool forRenderer)
     {
+        List<string>? missing = null;
         foreach (var (key, _) in SnapshotWhere(computed, static (key, value) =>
             !IsCustomProperty(key) && IsKeyword(value, "inherit")))
         {
@@ -773,10 +785,17 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
             // type of a list. The renderer knows that, and inherits these properties by itself.
             if (parentProps.Value is { } parent && parent.TryGetValue(key, out var inherited) && !string.IsNullOrWhiteSpace(inherited) &&
                 !(forRenderer && RareInitialValues.GetValueOrDefault(key) == inherited))
+            {
                 computed[key] = InheritedValue(key, inherited, forRenderer);
+            }
             else
+            {
                 computed.Remove(key);
+                (missing ??= []).Add(key);
+            }
         }
+
+        return missing;
     }
 
     /// <summary>
@@ -821,6 +840,7 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
             ["x-large"] = (24, 20, 20),
             ["xx-large"] = (32, 26, 26),
             ["xxx-large"] = (48, 39, 40),
+            ["-webkit-xxx-large"] = (48, 39, 40), // The older name of xxx-large.
         };
 
     // What is relative to a keyword has a size for each kind of font, too. The one for monospace is 13/16 of the other,
@@ -1082,6 +1102,7 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
         ExpandPhysicalShorthands(computed);
         var reset = pseudoElement is null ? ResetByBrowsers(element) : [];
         ResolveResets(computed, reset);
+        var exceptions = backfillInitials && pseudoElement is null ? SetByBrowsers(element, computed) : [];
         ExpandAll(computed, pseudoElement, parentStyle);
 
         // 4b. Inheritance of the properties that few elements declare.
@@ -1111,10 +1132,15 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
         var fontSize = parent?.FontSize ?? CssFontSize.Initial;
         if (!sparseInheritance)
         {
-            FoldInheritKeyword(computed, parentStyle, forRenderer: false);
+            var missing = FoldInheritKeyword(computed, parentStyle, forRenderer: false);
+            if (backfillInitials && missing is not null && parent is not null)
+                exceptions = [.. exceptions, .. InheritedOnDemand(missing, parent)];
+
             fontSize = ResolveComputedFontSize(
                 computed, declaredFontSize, fontSize, InheritanceParent(element, pseudoElement), ancestorsInProgress);
         }
+
+        ResolveInheritedColor(computed, element, parentStyle);
 
         // 7. Inheritance backfill for the other inherited properties not otherwise set.
         if (parentProps != null)
@@ -1144,7 +1170,8 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
                 computed.TryAdd(property, value);
         }
 
-        ApplyApproximateFormControlComputedSizes(computed, element);
+        if (pseudoElement is null)
+            ApplyApproximateFormControlComputedSizes(computed, element);
 
         // 9. The flow-relative names. A full style finds them by its flow when it is asked for them. That is the
         // flow of the parent's style and what the element declares, so no search up the tree is needed for it. The
@@ -1157,7 +1184,8 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
             {
                 FontSize = fontSize,
                 Flow = DeclaredFlow(element, pseudoElement, cascade, parent?.Flow ?? CssFlow.Initial),
-                InitialValues = InitialValuesOnDemand,
+                InitialValues = element.NamespaceUri == DomNamespaces.Svg ? InitialValuesOnDemandInSvg : InitialValuesOnDemand,
+                Exceptions = exceptions,
                 RareNames = rareNames,
             };
         }
@@ -1395,8 +1423,7 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
     /// </summary>
     /// <param name="Values">
     /// The values as they are declared, with white space between their parts. That of a
-    /// <paramref name="Pending"/> longhand is only the part of the shorthand's text that stands where the
-    /// longhand's would, or empty.
+    /// <paramref name="Pending"/> longhand is empty, as the shorthand's text does not say yet what it gets.
     /// </param>
     /// <param name="Pending">
     /// The properties whose values wait for the <c>var()</c> of a shorthand, each with that shorthand. Null
@@ -2100,35 +2127,34 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
     private static readonly BoundedCache<(string Property, string Value), Longhand[]> LonghandCache = new(limit: 8192);
 
     /// <summary>What a declaration of a shorthand gives one of its longhands.</summary>
-    /// <param name="Value">Its part of the shorthand's text. While it is pending, that can be empty.</param>
+    /// <param name="Value">Its part of the shorthand's text, or empty while it is pending.</param>
     /// <param name="Shorthand">The shorthand it is pending on, or null.</param>
     internal readonly record struct Longhand(string Name, string Value, PendingShorthand? Shorthand);
 
     /// <summary>
     /// The longhands a declaration of <paramref name="property"/> sets, each with its part of
-    /// <paramref name="value"/>, or none when it is not a modelled shorthand. They are pending when the
-    /// value has something to substitute, and the shorthand with them: should that make it invalid, all are
-    /// unset.
+    /// <paramref name="value"/>, or none when it is not a modelled shorthand. When the value has something to
+    /// substitute, they are pending and have no part yet. The shorthand is among them then, with all of its
+    /// text: should that turn out invalid, all are unset.
     /// </summary>
     private static Longhand[] ShorthandLonghands(string property, string value)
     {
         if (LonghandCache.TryGetValue((property, value), out var cached))
             return cached;
 
-        var parts = SplitShorthand(property, value);
         Longhand[] longhands;
         if (!ContainsSubstitutionFunction(value))
         {
-            longhands = [.. parts.Select(static part => new Longhand(part.Key, part.Value, null))];
+            longhands = [.. SplitShorthand(property, value).Select(static part => new Longhand(part.Key, part.Value, null))];
         }
         else if (SplitShorthand(property, "unset") is { Count: > 0 } all)
         {
-            // All of them, as a keyword is the value of each. The text need not have a part for every one.
+            // All of them, as a keyword is the value of each. What the text gives them would be a guess.
             var shorthand = new PendingShorthand(property, value);
             longhands =
             [
                 new Longhand(property, value, shorthand),
-                .. all.Keys.Select(name => new Longhand(name, parts.GetValueOrDefault(name, string.Empty), shorthand)),
+                .. all.Keys.Select(name => new Longhand(name, string.Empty, shorthand)),
             ];
         }
         else
@@ -2223,9 +2249,8 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
         /// </summary>
         public CascadeSlot RollBack()
         {
-            // The value of a pending longhand is a part of the shorthand's text, and no keyword yet.
             var current = this;
-            while (current.Shorthand is null && current.NextLower(current.Value) is { } lower)
+            while (current.NextLower(current.Value) is { } lower)
                 current = lower;
 
             return current;
@@ -2383,7 +2408,7 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
     internal static bool TryReadBehindSlotted(string text, out string? pseudoElement)
     {
         pseudoElement = NormalizePseudoElement(text);
-        return text.Length == 0 || pseudoElement is "::before" or "::after" or "::marker" or "::backdrop";
+        return text.Length == 0 || pseudoElement is "::before" or "::after" or "::marker" or "::placeholder" or "::backdrop";
     }
 
     /// <summary>
@@ -2437,6 +2462,8 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
         {
             null => true,
             "::first-line" or "::first-letter" => IsFirstLineOrLetterProperty(propertyName),
+            // The text of a placeholder runs like what is typed in its place, whatever the page says (CSS Pseudo 4).
+            "::placeholder" => propertyName is not ("direction" or "text-orientation" or "writing-mode"),
             _ => true,
         };
 
@@ -2487,6 +2514,10 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
             return "::backdrop";
         if (pseudoElement.Equals("::marker", StringComparison.OrdinalIgnoreCase))
             return "::marker";
+        // The second is its old name, which many style sheets still have next to the other.
+        if (pseudoElement.Equals("::placeholder", StringComparison.OrdinalIgnoreCase) ||
+            pseudoElement.Equals("::-webkit-input-placeholder", StringComparison.OrdinalIgnoreCase))
+            return "::placeholder";
 
         return null;
     }

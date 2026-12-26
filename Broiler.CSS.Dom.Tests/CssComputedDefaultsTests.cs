@@ -15,6 +15,10 @@ public sealed class CssComputedDefaultsTests
     [InlineData("overscroll-behavior", "auto")]
     [InlineData("overscroll-behavior-y", "auto")]
     [InlineData("list-style-image", "none")]
+    [InlineData("font-weight", "400")]
+    [InlineData("order", "0")]
+    [InlineData("transition-duration", "0s")]
+    [InlineData("outline-color", "rgb(0, 0, 0)")]
     public void InitialValues_Exposes_Canonical_Defaults(string property, string expected)
     {
         Assert.True(CssComputedDefaults.InitialValues.TryGetValue(property, out var value));
@@ -39,6 +43,8 @@ public sealed class CssComputedDefaultsTests
     [InlineData("list-style-image", true)]
     [InlineData("border-collapse", true)]
     [InlineData("border-spacing", true)]
+    [InlineData("app-region", true)]
+    [InlineData("order", false)]
     [InlineData("width", false)]
     [InlineData("margin-top", false)]
     [InlineData("display", false)]

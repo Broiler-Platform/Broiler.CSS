@@ -105,6 +105,14 @@ public sealed partial class CssStyleEngine
         value.AsSpan().Trim().Equals(keyword, StringComparison.OrdinalIgnoreCase);
 
     /// <summary>
+    /// Whether an identifier, with its escapes resolved, is a CSS-wide keyword, so that it can be no name. White space
+    /// is part of it: <c>\ initial</c> is none, where <see cref="IsCssWideKeyword"/> would trim. And
+    /// <c>revert-rule</c> is one, which the engine does not support as a value.
+    /// </summary>
+    internal static bool IsReservedKeyword(string identifier) =>
+        identifier.ToLowerInvariant() is "initial" or "inherit" or "unset" or "revert" or "revert-layer" or "revert-rule";
+
+    /// <summary>
     /// The entries of <paramref name="map"/> that pass <paramref name="test"/>, all taken before the
     /// first is returned, so that the caller can change the map. Most maps have none, which costs no list.
     /// </summary>

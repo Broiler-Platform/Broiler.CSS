@@ -17,19 +17,24 @@ public sealed partial class CssStyleEngine
 {
     private sealed class CustomPropertyRegistration
     {
-        public bool Inherits { get; init; } = true;
+        public required bool Inherits { get; init; }
 
-        /// <summary>Null if none is registered, which makes it the guaranteed-invalid value.</summary>
-        public string? InitialValue { get; init; }
+        /// <summary>Null if none is registered, which makes it the guaranteed-invalid value. It can be empty.</summary>
+        public required string? InitialValue { get; init; }
 
         /// <summary>Whether its syntax is <c>*</c>. Such a property keeps an invalid value, and one of
         /// another syntax is <c>unset</c> instead.</summary>
-        public bool IsUniversal { get; init; } = true;
+        public required bool IsUniversal { get; init; }
     }
 
+    /// <summary>An <c>@property</c> that registers something, and by what it competes with others for that property.</summary>
+    private readonly record struct PropertyRule(
+        string Name, CustomPropertyRegistration Registration, CssOrigin Origin, int LayerIndex);
+
     // The @property registrations for _sheetGeneration, one set per render mode, like the rule indexes and for
-    // the same reason: one in an @media or @supports group counts only where the group applies. A change to a
-    // document leaves them alone. Guarded by _sync; a set does not change once it is built.
+    // the same reason: one in an @media or @supports group counts only where the group applies, and so does a layer
+    // that is named there. A change to a document leaves them alone. Guarded by _sync; a set does not change once
+    // it is built.
     private readonly Dictionary<RenderMode, Dictionary<string, CustomPropertyRegistration>> _registrations = [];
     private int _registrationsGeneration = -1;
 
@@ -55,20 +60,40 @@ public sealed partial class CssStyleEngine
             if (_registrations.TryGetValue(mode, out var current))
                 return current;
 
-            var registrations = new Dictionary<string, CustomPropertyRegistration>(StringComparer.OrdinalIgnoreCase);
+            var ruleIndex = GetOrBuildRuleIndex(mode);
+            var rules = new List<PropertyRule>();
             foreach (var entry in _sheets)
             {
                 // An @property in a shadow tree registers nothing, as in browsers.
-                if (entry.Tree is not DomShadowRoot)
-                    CollectPropertyRules(entry.Sheet.Rules, inScope: false, registrations);
+                if (entry.Tree is DomShadowRoot)
+                    continue;
+
+                var layerOrder = ruleIndex.GetLayerOrder(entry.Origin, entry.Tree);
+                CollectPropertyRules(entry.Sheet.Rules, entry.Origin, layerOrder, CssCascadeLayerOrder.UnlayeredIndex, inScope: false, rules);
             }
+
+            // Of several for one property the one counts that would win as a style rule (CSS Cascade 5 §6.4): its
+            // origin decides, then its layer, and then which is the last. The sort leaves equal ones in their order.
+            var registrations = new Dictionary<string, CustomPropertyRegistration>(StringComparer.OrdinalIgnoreCase);
+            foreach (var rule in rules.OrderBy(static rule => rule.Origin).ThenBy(static rule => rule.LayerIndex))
+                registrations[rule.Name] = rule.Registration;
 
             _registrations[mode] = registrations;
             return registrations;
         }
     }
 
-    private void CollectPropertyRules(IReadOnlyList<CssRule> rules, bool inScope, Dictionary<string, CustomPropertyRegistration> registrations)
+    /// <summary>
+    /// Adds the <c>@property</c> rules in <paramref name="rules"/> to <paramref name="found"/>, without those that
+    /// register nothing. The rules are in the layer with <paramref name="layerIndex"/>, or in none.
+    /// </summary>
+    private void CollectPropertyRules(
+        IReadOnlyList<CssRule> rules,
+        CssOrigin origin,
+        CssCascadeLayerOrder layerOrder,
+        int layerIndex,
+        bool inScope,
+        List<PropertyRule> found)
     {
         foreach (var rule in rules)
         {
@@ -80,49 +105,76 @@ public sealed partial class CssStyleEngine
             {
                 var name = atRule.Prelude.Trim();
                 if (name.StartsWith("--", StringComparison.Ordinal) && ReadRegistration(declarations) is { } registration)
-                    registrations[name] = registration;
+                    found.Add(new PropertyRule(name, registration, origin, layerIndex));
             }
 
-            if (atRule.Rules.Count > 0 && GroupMayApply(atRule, inScope, MediaApplies, SupportsApplies))
-                CollectPropertyRules(atRule.Rules, inScope || atRule.Name.Equals("scope", StringComparison.OrdinalIgnoreCase), registrations);
+            if (atRule.Rules.Count == 0 || !GroupMayApply(atRule, inScope, MediaApplies, SupportsApplies))
+                continue;
+
+            // A layer without an index applies to nothing, here as for the style rules in it.
+            var innerLayerIndex = atRule.Name.Equals("layer", StringComparison.OrdinalIgnoreCase)
+                ? layerOrder.GetLayerIndex(atRule)
+                : layerIndex;
+            if (innerLayerIndex >= 0)
+                CollectPropertyRules(atRule.Rules, origin, layerOrder, innerLayerIndex, inScope || atRule.Name.Equals("scope", StringComparison.OrdinalIgnoreCase), found);
         }
     }
 
     /// <summary>
-    /// What an <c>@property</c> with these <paramref name="descriptors"/> registers, or null if its initial value
-    /// makes the rule invalid. Such a rule is ignored, and another one for the same property counts.
+    /// What an <c>@property</c> with these <paramref name="descriptors"/> registers, or null if the rule is invalid.
+    /// Such a rule is ignored, and another one for the same property counts.
     /// </summary>
     /// <remarks>
-    /// An initial value has to be computationally independent (CSS Properties and Values API 1), and one with a
-    /// <c>var()</c> or an <c>env()</c> is not. If the function is malformed, only that descriptor is invalid, as a
-    /// declaration would be, and the one before it counts. Nothing else that makes a rule invalid is looked for, such
-    /// as a value that its syntax does not allow.
+    /// <para>
+    /// As in Chromium 159, a rule needs a <c>syntax</c> and an <c>inherits</c>, and with any syntax but <c>*</c> an
+    /// initial value (CSS Properties and Values API 1). The newest draft gives the first two a default, <c>*</c> and
+    /// <c>true</c>.
+    /// </para>
+    /// <para>
+    /// The initial value has to be the same for every element. It is not if it is a CSS-wide keyword, or if it has a
+    /// <c>var()</c> or another function that is substituted. A value that does not fit its syntax, or is relative to a
+    /// font, makes a rule invalid as well. That is not looked for.
+    /// </para>
     /// </remarks>
     private static CustomPropertyRegistration? ReadRegistration(CssDeclarationBlock descriptors)
     {
-        var initialValue = descriptors.Declarations.LastOrDefault(static descriptor =>
-            descriptor.Name.Equals("initial-value", StringComparison.OrdinalIgnoreCase) &&
-            SubstitutionSyntax.Check(descriptor.Value.Text) != Substitutions.Malformed)?.Value.Text;
-        if (ContainsSubstitutionFunction(initialValue))
+        var syntax = ReadDescriptor(descriptors, "syntax", PropertySyntax.Read);
+        var inherits = ReadDescriptor(descriptors, "inherits", static value =>
+            ReadIdentifier(value)?.ToLowerInvariant() is ("true" or "false") and var keyword ? keyword : null);
+        if (syntax is null || inherits is null)
             return null;
 
-        var isUniversal = descriptors.GetPropertyValue("syntax") is not { } syntax ||
-                          syntax.AsSpan().Trim().Trim("\"'").Trim() is "*";
-
-        // All of its initial values are malformed, and only a property with the syntax * can do without one. Browsers
-        // also ignore a rule that declares none at all. That one is still registered here.
-        if (initialValue is null && !isUniversal && descriptors.GetLastDeclaration("initial-value") is not null)
+        var initialValue = ReadDescriptor(descriptors, "initial-value", static value =>
+            SubstitutionSyntax.CheckInitialValue(value) == Substitutions.Malformed ? null : value);
+        var isUniversal = syntax == PropertySyntax.Universal;
+        if (string.IsNullOrWhiteSpace(initialValue) ? !isUniversal : DependsOnElement(initialValue))
             return null;
 
-        var inheritsValue = descriptors.GetPropertyValue("inherits");
+        // Only the syntax * allows a `#var(--x)`, which is no function.
+        if (initialValue is not null && !isUniversal && SubstitutionSyntax.CheckInitialValue(initialValue) == Substitutions.CustomOnly)
+            return null;
+
         return new CustomPropertyRegistration
         {
-            Inherits = inheritsValue is null ||
-                       !inheritsValue.Trim().Equals("false", StringComparison.OrdinalIgnoreCase),
-            InitialValue = string.IsNullOrWhiteSpace(initialValue) ? null : initialValue,
+            Inherits = inherits == "true",
+            InitialValue = initialValue,
             IsUniversal = isUniversal,
         };
+
+        static bool DependsOnElement(string value) =>
+            SubstitutionSyntax.CheckInitialValue(value) == Substitutions.Valid ||
+            (ReadIdentifier(value) is { } word && IsReservedKeyword(word));
     }
+
+    /// <summary>
+    /// What <paramref name="read"/> makes of the last valid descriptor <paramref name="name"/>, or null if there is
+    /// none. An invalid one, for which it gives null, is dropped alone, and so is any with <c>!important</c>.
+    /// </summary>
+    private static string? ReadDescriptor(CssDeclarationBlock descriptors, string name, Func<string, string?> read) =>
+        descriptors.Declarations
+            .Where(descriptor => !descriptor.Important && descriptor.Name.Equals(name, StringComparison.OrdinalIgnoreCase))
+            .Select(descriptor => read(descriptor.Value.Text))
+            .LastOrDefault(static value => value is not null);
 
     // ---- Custom-property resolution ---------------------------------------
 
@@ -726,18 +778,81 @@ public sealed partial class CssStyleEngine
         }
     }
 
+    // ---- What browsers set ---------------------------------------------------
+
+    /// <summary>
+    /// What the style sheet of every browser gives <paramref name="element"/> instead of two of the initial values that are
+    /// found on demand (HTML, Rendering): it keeps the text of a block apart from that around it, and names the root for a
+    /// view transition. A declaration counts more, but for one that goes back to that style sheet.
+    /// </summary>
+    /// <remarks>
+    /// A host need not have that style sheet, and HtmlBridge has none. It takes a root with the name <c>none</c> for one
+    /// that the page leaves out of its view transitions.
+    /// </remarks>
+    /// <param name="computed">What the element declares. <c>all</c> has to be there still.</param>
+    private static KeyValuePair<string, string>[] SetByBrowsers(DomElement element, Dictionary<string, string> computed)
+    {
+        if (!CssSelectorMatcher.IsHtmlElement(element))
+            return [];
+
+        KeyValuePair<string, string>[] bidi = UnicodeBidiOf(element) is { } value && IsLeftToBrowsers("unicode-bidi")
+            ? value == "isolate" ? Isolated : [new("unicode-bidi", value)]
+            : [];
+        return CssSelectorMatcher.IsRoot(element) && IsLeftToBrowsers("view-transition-name")
+            ? [.. bidi, new("view-transition-name", "root")]
+            : bidi;
+
+        bool IsLeftToBrowsers(string property)
+        {
+            var declared = computed.GetValueOrDefault(property) ?? (IsSetByAll(property) ? computed.GetValueOrDefault(All) : null);
+            return declared is null || IsKeyword(declared, "revert") || IsKeyword(declared, "revert-layer");
+        }
+    }
+
+    /// <summary>For the many blocks of a page.</summary>
+    private static readonly KeyValuePair<string, string>[] Isolated = [new("unicode-bidi", "isolate")];
+
+    private static string? UnicodeBidiOf(DomElement element)
+    {
+        var tag = TagLower(element);
+        if (tag == "bdo")
+            return "isolate-override";
+
+        var direction = Attr(element, "dir")?.ToLowerInvariant();
+        if (direction == "auto" && (tag is "pre" or "textarea" ||
+            (tag == "input" && Attr(element, "type")?.ToLowerInvariant() is "email" or "search" or "tel" or "url")))
+        {
+            return "plaintext";
+        }
+
+        return direction is "auto" or "ltr" or "rtl" || IsolatedElements.Contains(tag) ? "isolate" : null;
+    }
+
+    private static readonly FrozenSet<string> IsolatedElements = FrozenSet.Create(
+        "address", "article", "aside", "bdi", "blockquote", "caption", "center", "col", "colgroup", "dd", "dir", "div", "dl",
+        "dt", "figcaption", "figure", "footer", "form", "h1", "h2", "h3", "h4", "h5", "h6", "header", "hgroup", "hr", "legend",
+        "li", "listing", "main", "menu", "nav", "ol", "output", "p", "plaintext", "pre", "search", "section", "summary",
+        "table", "tbody", "td", "tfoot", "th", "thead", "tr", "ul", "xmp");
+
     // ---- Property metadata -------------------------------------------------
 
     // Canonical initial-value and inherited-property tables live in the shared
     // CssComputedDefaults so the engine and bridge/layout consumers cannot drift.
-    // A color that is that of the text, as of a border, is the keyword for it here, as an element inherits that and no
-    // color. The shared table has what it comes to for a text with its initial color.
-    private static readonly Dictionary<string, string> CssInitialValues = CssComputedDefaults.InitialValues.ToDictionary(
-        static entry => entry.Key,
-        static entry => entry.Key.EndsWith("-color", StringComparison.Ordinal) && entry.Value == "rgb(0, 0, 0)"
+    // These are the ones that can be in the map of a style. The rest are only found on demand.
+    private static readonly Dictionary<string, string> CssInitialValues = CssComputedDefaults.InitialValues
+        .Where(static entry => !CssComputedDefaults.OnDemand.ContainsKey(entry.Key))
+        .ToDictionary(static entry => entry.Key, static entry => InitialKeyword(entry.Key, entry.Value), StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// The initial <paramref name="value"/> of <paramref name="property"/> as a style has it. A color that is that of the
+    /// text, as of a border, is the keyword for it, as an element inherits that and no color. The shared table has what it
+    /// comes to for a text with its initial color. Two colors of SVG are black whatever that is.
+    /// </summary>
+    private static string InitialKeyword(string property, string value) =>
+        value == "rgb(0, 0, 0)" && property.EndsWith("-color", StringComparison.Ordinal) &&
+        property is not ("flood-color" or "stop-color")
             ? "currentcolor"
-            : entry.Value,
-        StringComparer.OrdinalIgnoreCase);
+            : value;
 
     private static readonly IReadOnlySet<string> CssInheritedProperties = CssComputedDefaults.InheritedProperties;
 
@@ -762,12 +877,31 @@ public sealed partial class CssStyleEngine
 
     /// <summary>
     /// The initial values that a computed style only finds when it is asked for them. Besides the
-    /// <see cref="RareInitialValues"/> these are the ones of the radii and of the overscroll behavior, which are not
-    /// inherited, and which few elements declare either.
+    /// <see cref="RareInitialValues"/> and the <see cref="CssComputedDefaults.OnDemand"/> ones these are those of the radii
+    /// and of the overscroll behavior, which few elements declare either.
     /// </summary>
-    private static readonly FrozenDictionary<string, string> InitialValuesOnDemand = CssInitialValues
+    /// <remarks>
+    /// Next to a shorthand that is not taken apart, an inherited property has its initial value here all the same: mostly
+    /// the shorthand has reset it. The two names of <c>window-drag</c> are the exception.
+    /// </remarks>
+    private static readonly FrozenDictionary<string, CssInitialValue> InitialValuesOnDemand = CssInitialValues
         .Where(static entry => RareInitialValues.ContainsKey(entry.Key) || IsRadiusProperty(entry.Key) ||
             entry.Key.StartsWith("overscroll-behavior", StringComparison.Ordinal))
+        .Select(static entry => KeyValuePair.Create(entry.Key,
+            new CssInitialValue(entry.Value, entry.Key is "app-region" or "window-drag" ? ShorthandsOf(entry.Key) : [])))
+        .Concat(CssComputedDefaults.OnDemand.Select(static entry => KeyValuePair.Create(entry.Key,
+            new CssInitialValue(InitialKeyword(entry.Key, entry.Value), ShorthandsOf(entry.Key)))))
+        .ToFrozenDictionary(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// The same for an SVG element, without those that an attribute can set there, as in <c>&lt;circle r="5"&gt;</c>. The
+    /// engine does not read it, and cannot say that the element has the initial value.
+    /// </summary>
+    private static readonly FrozenDictionary<string, CssInitialValue> InitialValuesOnDemandInSvg = InitialValuesOnDemand
+        .Where(static entry => entry.Key is not ("alignment-baseline" or "baseline-shift" or "buffered-rendering" or "clip"
+            or "clip-path" or "cx" or "cy" or "d" or "flood-color" or "flood-opacity" or "lighting-color" or "mask-type" or "r"
+            or "rx" or "ry" or "stop-color" or "stop-opacity" or "text-overflow" or "unicode-bidi" or "vector-effect" or "x"
+            or "y"))
         .ToFrozenDictionary(StringComparer.OrdinalIgnoreCase);
 
     /// <summary>The initial values that every computed style has, unless it has others.</summary>

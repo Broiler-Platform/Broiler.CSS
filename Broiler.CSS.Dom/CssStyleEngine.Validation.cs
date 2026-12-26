@@ -19,7 +19,7 @@ public sealed partial class CssStyleEngine
     /// for <c>all</c> and <c>pointer-events</c> with a prefix, and a <c>{}</c> block
     /// (<see cref="CssParser.HasStrayBlock"/>) only for a custom property. A malformed
     /// <c>var()</c> or <c>env()</c> (<see cref="SubstitutionSyntax"/>) is valid for no
-    /// property.
+    /// property, and <c>#var(--x)</c>, which is none, only for a custom one.
     /// The supplied value must already have its <c>!important</c> flag stripped (the
     /// engine tracks importance separately).
     /// </summary>
@@ -74,6 +74,7 @@ public sealed partial class CssStyleEngine
         if (IsKeyword(property, All))
             return false;
 
-        return CssPropertyGrammar.Allows(property, v) ?? true;
+        // A property that is not in the table takes anything but a `#var(--x)`, which only a custom one can have.
+        return CssPropertyGrammar.Allows(property, v) ?? (substitutions == Substitutions.None || IsCustomProperty(property));
     }
 }

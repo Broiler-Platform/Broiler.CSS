@@ -175,6 +175,7 @@ public sealed class CssStyleEngineShadowTreeTests
     [InlineData("::slotted(.note):before", "::before", "note")]
     [InlineData(":host(.wide) .bar ::slotted(*)::after", "::after", "tab")]
     [InlineData("::slotted(p)::marker", "::marker", "note tab")]
+    [InlineData("::slotted(p)::placeholder", "::placeholder", "note tab")]
     [InlineData("::slotted(p)::first-line", "::first-line", "")]
     [InlineData("::slotted(p)::selection", "::selection", "")]
     [InlineData(":host::before", "::before", "host")]
@@ -433,7 +434,7 @@ public sealed class CssStyleEngineShadowTreeTests
     /// two ways in which a component reaches <c>#x</c>: as its host, and in its slot.
     /// </summary>
     [Theory]
-    [InlineData("#x { order: 1 } #x { order: 2 !important }", "$ { order: 3 } $ { order: revert-layer !important }", "")]
+    [InlineData("#x { order: 1 } #x { order: 2 !important }", "$ { order: 3 } $ { order: revert-layer !important }", "0")]
     [InlineData("#x { order: 1 } #x { order: 2 !important }", "@layer a { $ { order: 4 } } $ { order: 3 } $ { order: revert-layer !important }", "4")]
     [InlineData("#x { order: 1 } #x { order: revert-layer !important }", "$ { order: 3 }", "3")]
     [InlineData("@layer a { #x { order: revert-layer !important } } #x { order: 1 }", "$ { order: 3 }", "3")]

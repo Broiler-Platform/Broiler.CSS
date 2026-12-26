@@ -1,6 +1,6 @@
 using System;
+using System.Collections.Frozen;
 using System.Collections.Generic;
-using System.Collections.ObjectModel;
 using System.Linq;
 
 namespace Broiler.CSS.Dom;
@@ -39,9 +39,16 @@ public readonly record struct CssEnvironment(int ViewportWidth, int ViewportHeig
 /// inheritance-applied, shorthand-expanded, and backfilled with initial values.
 /// </summary>
 /// <remarks>
+/// <para>
 /// A flow-relative longhand, such as <c>margin-inline-start</c>, has the value of the physical one that it stands
 /// for on the element, whichever of the two is declared, if any. A color that is <c>currentcolor</c>, as that of a
 /// border is initially, reads as the color of the element.
+/// </para>
+/// <para>
+/// A property that nothing sets has its initial value. It is absent if the engine does not know the value: the cascade
+/// does not take every shorthand apart, and with <c>flex: 1</c> the style has no <c>flex-grow</c>. Nor does it read the
+/// attributes of an SVG element.
+/// </para>
 /// </remarks>
 public sealed class CssComputedStyle(IReadOnlyDictionary<string, string> properties)
 {
@@ -59,11 +66,17 @@ public sealed class CssComputedStyle(IReadOnlyDictionary<string, string> propert
     internal CssFontSize FontSize { get; init; } = CssFontSize.Initial;
 
     /// <summary>
-    /// The initial values of properties that the map leaves out if nothing sets them. These are more than a hundred, and
-    /// styling took 15 % longer with a copy of them in each style.
+    /// The initial values of properties that the map leaves out if nothing sets them. These are hundreds, and styling took
+    /// 15 % longer with a copy of the first hundred in each style.
     /// </summary>
-    internal IReadOnlyDictionary<string, string> InitialValues { private get; init; } =
-        ReadOnlyDictionary<string, string>.Empty;
+    internal FrozenDictionary<string, CssInitialValue> InitialValues { private get; init; } =
+        FrozenDictionary<string, CssInitialValue>.Empty;
+
+    /// <summary>
+    /// What the element has instead of some of them, by the style sheet of every browser or by an <c>inherit</c>. An empty
+    /// value is one that is not known. Mostly these are one or none.
+    /// </summary>
+    internal KeyValuePair<string, string>[] Exceptions { private get; init; } = [];
 
     /// <summary>
     /// Which of these properties the map has, for a child to inherit them. Most styles have none.
@@ -71,10 +84,27 @@ public sealed class CssComputedStyle(IReadOnlyDictionary<string, string> propert
     internal IReadOnlyList<string> RareNames { get; init; } = [];
 
     /// <summary>The property names, each once and with the value that <see cref="GetPropertyValue"/> returns.</summary>
-    public IEnumerable<KeyValuePair<string, string>> Properties =>
-        properties.Concat(InitialValues.Where(entry => !properties.ContainsKey(entry.Key)))
-            .Concat(Flow is null ? [] : FlowRelativeProperties(Flow))
-            .Select(entry => KeyValuePair.Create(entry.Key, Resolve(properties, entry.Key, entry.Value)));
+    public IEnumerable<KeyValuePair<string, string>> Properties
+    {
+        get
+        {
+            foreach (var (property, value) in properties)
+                yield return new(property, Resolve(properties, property, value));
+
+            foreach (var (property, initial) in InitialValues)
+            {
+                if (!properties.ContainsKey(property) && UndeclaredValueOf(property, initial) is { } value)
+                    yield return new(property, Resolve(properties, property, value));
+            }
+
+            // The flow-relative longhands, each with the value of the physical one.
+            foreach (var (logical, physical) in Flow?.Longhands ?? [])
+            {
+                if (ValueOf(physical) is { } value)
+                    yield return new(logical, Resolve(properties, logical, value));
+            }
+        }
+    }
 
     /// <summary>
     /// Returns the computed value of <paramref name="propertyName"/>, or the empty
@@ -89,18 +119,30 @@ public sealed class CssComputedStyle(IReadOnlyDictionary<string, string> propert
         return value is null ? string.Empty : Resolve(properties, propertyName, value);
     }
 
-    /// <summary>What the map has for <paramref name="property"/>, or its initial value.</summary>
-    private string? ValueOf(string property) =>
-        properties.GetValueOrDefault(property) ?? InitialValues.GetValueOrDefault(property);
+    /// <summary>
+    /// What the map has for <paramref name="property"/>, or its initial value. A color can be <c>currentcolor</c>. Null if
+    /// the value is not known.
+    /// </summary>
+    internal string? ValueOf(string property) =>
+        properties.GetValueOrDefault(property) ??
+        (InitialValues.TryGetValue(property, out var initial) ? UndeclaredValueOf(property, initial) : null);
 
-    /// <summary>The flow-relative longhands, each with the value of the physical one.</summary>
-    private IEnumerable<KeyValuePair<string, string>> FlowRelativeProperties(CssFlow flow)
+    /// <summary>
+    /// The value of <paramref name="property"/>, which the map does not have. Null if that has a declaration which can say
+    /// something else about it.
+    /// </summary>
+    private string? UndeclaredValueOf(string property, CssInitialValue initial)
     {
-        foreach (var (logical, physical) in flow.Longhands)
+        if (initial.IsUncertainIn(properties))
+            return null;
+
+        foreach (var (name, value) in Exceptions)
         {
-            if (ValueOf(physical) is { } value)
-                yield return KeyValuePair.Create(logical, value);
+            if (name.Equals(property, StringComparison.OrdinalIgnoreCase))
+                return value.Length > 0 ? value : null;
         }
+
+        return initial.Value;
     }
 
     /// <summary>
@@ -133,4 +175,28 @@ public sealed class CssComputedStyle(IReadOnlyDictionary<string, string> propert
     /// <summary>The empty computed style, returned for missing or detached elements.</summary>
     public static readonly CssComputedStyle Empty = 
         new(new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase));
+}
+
+/// <summary>An initial value that a computed style has no copy of, and finds when it is asked for the property.</summary>
+/// <param name="Value">The value, with <c>currentcolor</c> for the color of the text.</param>
+/// <param name="Setters">
+/// What else can set the property in a declaration that the cascade keeps as it is written: shorthands, such as
+/// <c>flex</c> for <c>flex-grow</c>, and other names of it.
+/// </param>
+internal readonly record struct CssInitialValue(string Value, string[] Setters)
+{
+    /// <summary>
+    /// Whether one of the <see cref="Setters"/> is declared in <paramref name="style"/>, so that the property may have
+    /// another value there. Nothing is a better answer than a wrong one: with <c>flex: 1</c>, <c>flex-grow</c> is not 0.
+    /// </summary>
+    public bool IsUncertainIn(IReadOnlyDictionary<string, string> style)
+    {
+        foreach (var setter in Setters)
+        {
+            if (style.TryGetValue(setter, out var value) && value != CssComputedDefaults.InitialValues.GetValueOrDefault(setter))
+                return true;
+        }
+
+        return false;
+    }
 }

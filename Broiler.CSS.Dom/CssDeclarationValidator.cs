@@ -28,8 +28,9 @@ public static class CssDeclarationValidator
     /// <c>all</c> and <c>pointer-events</c> with a prefix, which Chromium ignores: no value
     /// is accepted for them, so that none is filed under the plain name
     /// (<see cref="CssPropertyNames.StripVendorPrefix"/>).
-    /// Only a custom property may have a <c>{}</c> block, as in <c>red { }</c>. Any other
-    /// accepts one as its whole value, and only while there is a substitution to make in it.
+    /// Only a custom property may have a <c>#var(--x)</c>, which is no <c>var()</c>, or a
+    /// <c>{}</c> block, as in <c>red { }</c>. Any other accepts such a block as its whole
+    /// value, and only while there is a substitution to make in it.
     /// </summary>
     /// <param name="property">The CSS property name (case-insensitive).</param>
     /// <param name="value">

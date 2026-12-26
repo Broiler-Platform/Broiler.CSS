@@ -182,7 +182,9 @@ public sealed class CssStyleEnginePlaceTests
         var computed = engine.GetComputedStyle(element, pseudoElement: pseudoElement);
         var cascaded = engine.GetCascadedStyle(element, pseudoElement, includeInlineStyle: true);
 
-        Assert.Equal(expected, Join(longhands.Select(computed.GetPropertyValue)));
+        var initial = target == "self" ? "auto" : "normal";
+        var expectedComputed = string.Join(' ', expected.Split(' ').Select(value => value == "-" ? initial : value));
+        Assert.Equal(expectedComputed, Join(longhands.Select(computed.GetPropertyValue)));
         Assert.Equal(expected, Join(longhands.Select(longhand => cascaded.GetValueOrDefault(longhand, string.Empty))));
 
         static string Join(IEnumerable<string> values) =>

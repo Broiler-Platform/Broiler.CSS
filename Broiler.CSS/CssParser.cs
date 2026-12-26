@@ -27,14 +27,24 @@ public sealed class CssParser
     // @scope, where selectors stay as they are written. That those of an @scope are relative to its scoping
     // root is left to the cascade, and so it goes for a Parent in one. ParentRule is what the rules in the block
     // are told of that style rule. An @scope in between does not change it.
-    private readonly record struct Nesting(string? Parent, CssParentRule? ParentRule, bool InScope)
+    //
+    // TakesOnlyGroups is whether groups are the only at-rules that are valid in the block (CSS Nesting
+    // §"conditionals"). They are in a style rule, in a group there, and in an @scope there too. But in a group in that
+    // @scope, Chromium 159 takes all at-rules again.
+    private readonly record struct Nesting(string? Parent, CssParentRule? ParentRule, bool InScope, bool TakesOnlyGroups)
     {
         public bool InStyleRule => ParentRule is not null;
 
-        public Nesting InRule(string selector, string selectorAsWritten) =>
-            this with { Parent = selector, ParentRule = new CssParentRule(selectorAsWritten, ParentRule) };
+        public Nesting InRule(string selector, string selectorAsWritten) => this with
+        {
+            Parent = selector,
+            ParentRule = new CssParentRule(selectorAsWritten, ParentRule),
+            TakesOnlyGroups = true,
+        };
 
-        public Nesting InScopeBody() => this with { Parent = null, InScope = true };
+        public Nesting InScopeBody() => this with { Parent = null, InScope = true, TakesOnlyGroups = InStyleRule };
+
+        public Nesting InGroup() => this with { TakesOnlyGroups = Parent is not null };
     }
 
     public CssStyleSheet ParseStyleSheet(string? source)
@@ -224,14 +234,27 @@ public sealed class CssParser
         var name = text[nameStart..position].ToLowerInvariant();
         var delimiter = FindTopLevelDelimiter(text, position, '{', ';');
         var preludeEnd = delimiter.Index < 0 ? text.Length : delimiter.Index;
+        var hasBlock = delimiter.Character == '{';
 
         // A stray closer is valid in no prelude. It makes a rule invalid, but in a list of media queries only the
         // query it is in, and the others still count.
         if (name is not ("media" or "import" or "custom-media") && CssSyntax.HasStrayCloser(text[position..preludeEnd]))
         {
-            var ruleClose = delimiter.Character == '{' ? FindClosingBrace(text, preludeEnd) : preludeEnd;
-            position = ruleClose < 0 ? text.Length : Math.Min(ruleClose + 1, text.Length);
+            position = EndOfAtRule(text, preludeEnd, hasBlock);
             ReportStrayCloser(sourceOffset + start, position - start);
+            return null;
+        }
+
+        // An @import is left to who reads the block, as it can be misplaced elsewhere too.
+        if (name is not "import" && !IsValidIn(nesting, name, hasBlock))
+        {
+            position = EndOfAtRule(text, preludeEnd, hasBlock);
+            AddDiagnostic(
+                "CSS1008",
+                $"@{name} {(hasBlock ? "block" : "statement")} in a style rule was ignored.",
+                CssDiagnosticSeverity.Warning,
+                sourceOffset + start,
+                position - start);
             return null;
         }
 
@@ -304,10 +327,8 @@ public sealed class CssParser
         if (name is "font-face" or "page" or "property" or "counter-style" or "font-palette-values")
             declarations = ParseDeclarationBlock(blockText, sourceOffset + blockStart);
         else if (name is "keyframes" or "-webkit-keyframes")
-            // An @scope around it changes nothing (CSS Cascade 6 §"scope-scope"). In a style rule it is not
-            // valid, and with selectors that are relative to one it has no keyframes.
-            nestedRules = ParseRules(blockText, sourceOffset + blockStart,
-                nesting.InStyleRule ? nesting with { Parent = nesting.Parent ?? ScopingRoot } : default);
+            // An @scope around it changes nothing (CSS Cascade 6 §"scope-scope").
+            nestedRules = ParseRules(blockText, sourceOffset + blockStart, nesting with { InScope = false });
         else if (name is "scope")
         {
             // CSS Cascade 6 §"scoped-declarations": the body of an @scope holds what that of a style rule
@@ -320,7 +341,7 @@ public sealed class CssParser
             // CSS Nesting §"conditionals": a conditional group nested in a style rule holds what a style
             // rule does, declarations included, and carries the parent selector down for all of it.
             nestedRules = nesting.InStyleRule
-                ? ParseStyleRuleBlock(blockText, sourceOffset + blockStart, nesting, isGroup: true).NestedRules
+                ? ParseStyleRuleBlock(blockText, sourceOffset + blockStart, nesting.InGroup(), isGroup: true).NestedRules
                 : ParseRules(blockText, sourceOffset + blockStart, nesting);
 
         position = ruleEnd;
@@ -331,6 +352,13 @@ public sealed class CssParser
             declarations,
             nestedRules,
             new CssSourceRange(sourceOffset + start, position - start)) { ParentRule = nesting.ParentRule };
+    }
+
+    // Where an at-rule ends: behind its block or its `;`, or where the text does.
+    private static int EndOfAtRule(string text, int preludeEnd, bool hasBlock)
+    {
+        var last = hasBlock ? FindClosingBrace(text, preludeEnd) : preludeEnd;
+        return last < 0 ? text.Length : Math.Min(last + 1, text.Length);
     }
 
     private CssDeclarationBlock ParseDeclarationBlock(string text, int sourceOffset)
@@ -425,12 +453,12 @@ public sealed class CssParser
             : text;
         var isOpen = closed != text;
         var valueText = (isOpen && !keepsText ? closed.TrimStart() : trimmed)[(colon + 1)..].Trim();
-        var important = !isOpen && TryRemoveImportant(ref valueText, isCustom);
+        var important = !isOpen && TryRemoveImportant(ref valueText, keepsText);
         // CSS2.1 §4.1.9: `!` may only introduce `important` in a declaration. Anything else
         // (`border: 5em solid red ! error`, one of Acid2's parser tests) makes the whole
         // declaration malformed, so it is dropped and the previously cascaded value stands.
-        // CSS Variables 1 §2: a custom property may be empty, and no other property may.
-        if (!IsValidPropertyName(name) || (valueText.Length == 0 && !isCustom) || HasStrayBang(valueText) ||
+        // CSS Variables 1 §2: a custom property may be empty, and so may its initial value. No other property may.
+        if (!IsValidPropertyName(name) || (valueText.Length == 0 && !keepsText) || HasStrayBang(valueText) ||
             (!keepsText && HasStrayBlock(valueText)))
         {
             AddDiagnostic(
@@ -534,10 +562,8 @@ public sealed class CssParser
                         atRule.Range.Length);
                     continue;
                 }
-                // Any other at-rule, such as `@layer a;` or @font-face, is not valid in a style rule. A browser
-                // drops it, and the declarations around it stay together.
-                if (!nesting.InStyleRule || (atRule.HasBlock && IsGroup(atRule.Name)))
-                    EndRun();
+
+                EndRun();
                 nestedRules.Add(atRule);
                 continue;
             }
@@ -618,8 +644,14 @@ public sealed class CssParser
     }
 
     // The at-rules that hold rules, and in a style rule declarations as well.
-    private static bool IsGroup(string name) =>
+    internal static bool IsGroup(string name) =>
         name is "media" or "supports" or "layer" or "container" or "scope" or "starting-style";
+
+    // Whether an at-rule is valid in a block in <paramref name="nesting"/>. Two that are no groups can be where only
+    // groups should be, as in Chromium 159: an @view-transition, and a layer statement in an @scope.
+    private static bool IsValidIn(Nesting nesting, string name, bool hasBlock) =>
+        !nesting.TakesOnlyGroups ||
+        (hasBlock ? IsGroup(name) || name is "view-transition" : name is "layer" && nesting.Parent is null);
 
     // The selector list of a rule in <paramref name="nesting"/>, or the <scope-start> of an @scope there,
     // without the style rule that it is relative to.
@@ -1014,7 +1046,7 @@ public sealed class CssParser
         return index;
     }
 
-    private static bool TryRemoveImportant(ref string value, bool isCustom)
+    private static bool TryRemoveImportant(ref string value, bool keepsText)
     {
         var bang = value.LastIndexOf('!');
         if (bang < 0)
@@ -1022,7 +1054,7 @@ public sealed class CssParser
         if (!value[(bang + 1)..].Trim().Equals("important", StringComparison.OrdinalIgnoreCase))
             return false;
         // An escaped `!` introduces nothing, and one in a block that is left open is the block's.
-        if (isCustom && FindOutsideBlocks(value, 0, '!') != bang)
+        if (keepsText && FindOutsideBlocks(value, 0, '!') != bang)
             return false;
         value = value[..bang].TrimEnd();
         return true;

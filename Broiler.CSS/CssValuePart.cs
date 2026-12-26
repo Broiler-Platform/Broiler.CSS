@@ -130,6 +130,12 @@ internal readonly record struct CssValuePart(
             case '#':
                 index++;
                 return new CssValuePart(CssValuePartKind.Hash, ReadName(text, ref index));
+
+            // One token with the name behind it, so that there is no function in `@attr(x)`.
+            case '@':
+                index++;
+                ReadName(text, ref index);
+                return Unknown;
         }
 
         var name = ReadName(text, ref index);
