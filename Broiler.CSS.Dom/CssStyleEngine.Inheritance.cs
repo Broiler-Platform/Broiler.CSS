@@ -112,9 +112,6 @@ public sealed partial class CssStyleEngine
         "-webkit-text-stroke-color" or "-webkit-text-stroke-width" => ["-webkit-text-stroke"],
 
         // The others.
-        "align-content" or "justify-content" => ["place-content"],
-        "align-items" or "justify-items" => ["place-items"],
-        "align-self" or "justify-self" => ["place-self"],
         "animation-delay" or "animation-direction" or "animation-fill-mode" or "animation-iteration-count"
             or "animation-name" or "animation-play-state" or "animation-timing-function" => ["animation"],
         "animation-duration" => ["animation", "animation-timeline"],

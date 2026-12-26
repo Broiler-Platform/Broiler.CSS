@@ -48,6 +48,11 @@ public sealed class CssStyleEngineShorthandVariableTests
     [InlineData("container: var(--container)", "container-name: main; container-type: inline-size")]
     [InlineData("overflow: var(--none, hidden scroll)", "overflow-x: hidden; overflow-y: scroll")]
     [InlineData("overscroll-behavior: contain var(--none, none)", "overscroll-behavior-x: contain; overscroll-behavior-y: none")]
+    [InlineData("place-items: var(--none, end start)", "align-items: end; justify-items: start")]
+    [InlineData("place-self: var(--none, safe center)", "align-self: safe center; justify-self: safe center")]
+    [InlineData("place-self: safe var(--none, end left)", "align-self: safe end; justify-self: left")]
+    [InlineData("place-content: var(--none, first) baseline", "align-content: first baseline; justify-content: start")]
+    [InlineData("place-content: baseline var(--none, unsafe) right", "align-content: baseline; justify-content: unsafe right")]
     public void A_Shorthand_Is_Split_Once_Its_Variables_Are_Known(string declarations, string expected) =>
         AssertStyle($"{Variables} div {{ {declarations} }}", expected);
 
@@ -70,6 +75,9 @@ public sealed class CssStyleEngineShorthandVariableTests
     [InlineData("div { font-size: 40px; font: var(--font); }", "font-size: 14px")]
     [InlineData("div { font: var(--font); font-size: 40px; }", "font-size: 40px; font-style: italic")]
     [InlineData("div { background-image: none; background: var(--image); }", "background-image: url(a.png)")]
+    [InlineData("div { align-items: start; place-items: var(--none, end); justify-items: center; }", "align-items: end; justify-items: center")]
+    [InlineData("div { align-self: start !important; place-self: var(--none, end); }", "align-self: start; justify-self: end")]
+    [InlineData("section { place-content: end start; } div { place-content: var(--none, inherit); }", "align-content: end; justify-content: start")]
     public void A_Shorthand_With_A_Variable_Keeps_Its_Place_In_The_Cascade(string css, string expected) =>
         AssertStyle(Variables + css, expected);
 
@@ -87,6 +95,7 @@ public sealed class CssStyleEngineShorthandVariableTests
     [InlineData("font: 30px serif; font: var(--none)", "font-size: 10px; font-family: monospace")]
     [InlineData("outline: 5px solid red; outline: var(--none) solid red", "outline-width: ; outline-style: ; outline-color: ")]
     [InlineData("outline: 5px solid red; outline: dotted var(--c)", "outline-width: ; outline-style: dotted; outline-color: teal")]
+    [InlineData("place-items: end; place-items: center var(--none)", "align-items: ; justify-items: ")]
     public void An_Invalid_Shorthand_Unsets_Its_Longhands(string declarations, string expected) =>
         AssertStyle($"{Variables} section {{ font: 10px monospace; }} div {{ {declarations} }}", expected);
 
@@ -170,6 +179,12 @@ public sealed class CssStyleEngineShorthandVariableTests
     [InlineData("--v: hidden none; overflow: var(--v)")]
     [InlineData("--v: hidden scroll; overflow: var(--v) auto")]
     [InlineData("--v: hidden; overscroll-behavior: var(--v)")]
+    [InlineData("--v: left; place-content: var(--v)")]
+    [InlineData("--v: baseline; place-content: center var(--v)")]
+    [InlineData("--v: auto; place-items: var(--v)")]
+    [InlineData("--v: center; place-items: var(--v) var(--v) var(--v)")]
+    [InlineData("--v: safe; place-self: var(--v)")]
+    [InlineData("--v: 1px; place-self: center var(--v)")]
     [InlineData("--v: square circle; list-style: var(--v)")]
     [InlineData("--v: none; list-style: var(--v) none square")]
     [InlineData("--v: 1px; list-style: var(--v)")]
@@ -185,7 +200,7 @@ public sealed class CssStyleEngineShorthandVariableTests
     private const string Earlier =
         "margin: 9px; padding: 9px; inset: 9px; border: 9px dotted blue; outline: 9px dotted blue; font: 9px Nine; " +
         "background: url(9.png) 9px 9px / 9px round fixed content-box blue; container: nine / size; list-style: url(9.png) inside nine; " +
-        "overflow: auto; overscroll-behavior: contain; " +
+        "overflow: auto; overscroll-behavior: contain; place-content: end; place-items: end; place-self: end; " +
         "scroll-margin-block: 9px; scroll-margin-inline: 9px; scroll-padding-block: 9px; scroll-padding-inline: 9px;";
 
     // A unit or a function that the engine does not know may fit, and the other parts are not lost for it.
@@ -241,6 +256,10 @@ public sealed class CssStyleEngineShorthandVariableTests
     [InlineData("container", "side|main|/|inline-size")]
     [InlineData("list-style", "none|inside|url(a.png)")]
     [InlineData("list-style", "outside|\"a  b\"")]
+    [InlineData("place-content", "first|baseline|unsafe|right")]
+    [InlineData("place-content", "first|baseline")]
+    [InlineData("place-items", "safe|self-end|legacy|left")]
+    [InlineData("place-self", "anchor-center|last|baseline")]
     [InlineData("margin-block", "1px|auto")]
     [InlineData("margin-inline", "-1px|2%")]
     [InlineData("padding-block", "1px|2%")]
