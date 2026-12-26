@@ -30,7 +30,7 @@ public sealed partial class CssStyleEngine
     /// <param name="inline">The element's inline style, if it has any and it is in the cascade.</param>
     [MethodImpl(MethodImplOptions.NoInlining)]
     private List<LogicalName>? FileLogicalDeclarations(
-        DomElement element, string? pseudoElement, string? inline, Dictionary<string, CascadeSlot> winners)
+        DomElement element, string? pseudoElement, string? inline, CascadeWinners winners)
     {
         List<string>? names = null;
         foreach (var name in winners.Keys)
@@ -138,17 +138,13 @@ public sealed partial class CssStyleEngine
         List<DomElement>? chain = null;
         int generation;
         bool inSheets;
-        Dictionary<DomElement, CssFlow>? known;
         lock (_sync)
         {
             generation = _cacheGeneration;
             inSheets = GetOrBuildRuleIndex(mode).DeclaresFlow;
-            if (!_flows.TryGetValue(mode, out known))
-                _flows[mode] = known = [];
-
             for (var current = element; current is not null; current = ParentOf(current))
             {
-                if (known.TryGetValue(current, out var found))
+                if (_flows.TryGetValue((current, mode), out var found))
                 {
                     flow = found;
                     break;
@@ -174,7 +170,7 @@ public sealed partial class CssStyleEngine
                 ? GetCascadedDeclarationMap(current, null, includeInlineStyle: true)
                 : null;
             flow = DeclaredFlow(current, null, declared, flow);
-            StoreIfCurrent(known, current, flow, generation);
+            StoreIfCurrent(_flows, (current, mode), flow, generation);
         }
 
         return flow;

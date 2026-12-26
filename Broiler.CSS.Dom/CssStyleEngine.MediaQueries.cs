@@ -58,11 +58,25 @@ public sealed partial class CssStyleEngine
     private static readonly string[] ReservedMediaTypeIdents =
         ["only", "not", "and", "or", "layer"];
 
+    // Record a dimension read in the evaluator itself, including through @custom-media.
+    // If evaluation stops before reading any dimensions, changing them cannot change that path.
+    private sealed class MediaPageSizeDependency
+    {
+        public bool ReadsDimensions { get; private set; }
+
+        public MediaMatch Record(MediaMatch match)
+        {
+            ReadsDimensions = true;
+            return match;
+        }
+    }
+
     private static bool EvaluateMediaQuery(
         string query,
         int viewportWidth,
         int viewportHeight,
-        CustomMediaRegistry? customMedia = null)
+        CustomMediaRegistry? customMedia = null,
+        MediaPageSizeDependency? pageSize = null)
     {
         // An empty <media-query-list> is equivalent to `all` and always matches:
         // `@media { … }` (whitespace after the at-keyword is optional) and
@@ -72,7 +86,7 @@ public sealed partial class CssStyleEngine
 
         foreach (var q in CssSyntax.SplitTopLevel(query, ','))
         {
-            if (EvaluateSingleMediaQuery(q, viewportWidth, viewportHeight, customMedia) == MediaMatch.Match)
+            if (EvaluateSingleMediaQuery(q, viewportWidth, viewportHeight, customMedia, resolving: null, pageSize) == MediaMatch.Match)
                 return true;
         }
         return false;
@@ -82,8 +96,9 @@ public sealed partial class CssStyleEngine
         string query,
         int viewportWidth,
         int viewportHeight,
-        CustomMediaRegistry? customMedia = null,
-        HashSet<string>? resolving = null)
+        CustomMediaRegistry? customMedia,
+        HashSet<string>? resolving,
+        MediaPageSizeDependency? pageSize)
     {
         var q = query.Trim();
 
@@ -127,7 +142,7 @@ public sealed partial class CssStyleEngine
                 if (i == 0 && requireMediaType)
                     return MediaMatch.Invalid;
                 term = EvaluateMediaCondition(
-                    p[1..^1].Trim(), viewportWidth, viewportHeight, customMedia, resolving);
+                    p[1..^1].Trim(), viewportWidth, viewportHeight, customMedia, resolving, pageSize);
             }
             else if (i == 0)
             {
@@ -220,7 +235,8 @@ public sealed partial class CssStyleEngine
         int viewportWidth,
         int viewportHeight,
         CustomMediaRegistry? customMedia,
-        HashSet<string>? resolving = null)
+        HashSet<string>? resolving,
+        MediaPageSizeDependency? pageSize)
     {
         // Media Queries 5 §3: `(--name)` is a <custom-media-query> reference,
         // substituted by the <media-query-list> its `@custom-media` rule stored.
@@ -228,7 +244,7 @@ public sealed partial class CssStyleEngine
         // <ident> and would otherwise fall through to <general-enclosed>.
         var reference = condition.Trim();
         if (reference.StartsWith("--", StringComparison.Ordinal))
-            return EvaluateCustomMediaReference(reference, viewportWidth, viewportHeight, customMedia, resolving);
+            return EvaluateCustomMediaReference(reference, viewportWidth, viewportHeight, customMedia, resolving, pageSize);
 
         // Media Queries 4 §2.4 range syntax: `(width > 0px)`, `(400px <= width)`,
         // `(400px < width < 800px)`. Tried before the legacy `name: value` split so
@@ -243,7 +259,7 @@ public sealed partial class CssStyleEngine
             foreach (var (boundRange, boundValue) in bounds)
             {
                 var term = EvaluateMediaFeature(
-                    rangeName, boundValue, boundRange, viewportWidth, viewportHeight);
+                    rangeName, boundValue, boundRange, viewportWidth, viewportHeight, pageSize);
                 if (term == MediaMatch.Invalid)
                     return MediaMatch.Invalid;
                 if (term == MediaMatch.NoMatch)
@@ -296,7 +312,7 @@ public sealed partial class CssStyleEngine
         if (webkit && name != "device-pixel-ratio")
             return MediaMatch.Invalid;
 
-        return EvaluateMediaFeature(name, value, range, viewportWidth, viewportHeight);
+        return EvaluateMediaFeature(name, value, range, viewportWidth, viewportHeight, pageSize);
     }
 
     /// <summary>
@@ -310,17 +326,18 @@ public sealed partial class CssStyleEngine
         string? value,
         MediaFeatureRange range,
         int viewportWidth,
-        int viewportHeight)
+        int viewportHeight,
+        MediaPageSizeDependency? pageSize)
     {
         var aspectRatio = viewportHeight > 0 ? (double)viewportWidth / viewportHeight : 0;
 
         return name switch
         {
             // ---- <length> range features ----------------------------------
-            "width" or "device-width" => CompareLength(value, viewportWidth, range, viewportWidth, viewportHeight),
-            "height" or "device-height" => CompareLength(value, viewportHeight, range, viewportWidth, viewportHeight),
+            "width" or "device-width" => DimensionDependent(CompareLength(value, viewportWidth, range, viewportWidth, viewportHeight)),
+            "height" or "device-height" => DimensionDependent(CompareLength(value, viewportHeight, range, viewportWidth, viewportHeight)),
             // ---- <ratio> range features -----------------------------------
-            "aspect-ratio" or "device-aspect-ratio" => CompareRatio(value, aspectRatio, range),
+            "aspect-ratio" or "device-aspect-ratio" => DimensionDependent(CompareRatio(value, aspectRatio, range)),
             // ---- <integer> range features ---------------------------------
             "color" => CompareInteger(value, DeviceColorDepth, range, booleanIsMatch: true),
             "color-index" => CompareInteger(value, 0, range, booleanIsMatch: false),
@@ -330,11 +347,11 @@ public sealed partial class CssStyleEngine
             "resolution" => CompareResolution(value, range),
             "device-pixel-ratio" => CompareNumber(value, DeviceDppx, range),
             // ---- Discrete features ----------------------------------------
-            "orientation" => Discrete(
+            "orientation" => DimensionDependent(Discrete(
                                 value, range,
                                 viewportHeight > viewportWidth ? "portrait" : "landscape",
                                 ["portrait", "landscape"],
-                                booleanContext: MediaMatch.Match),
+                                booleanContext: MediaMatch.Match)),
             "scan" => Discrete(value, range, "progressive", ["interlace", "progressive"], MediaMatch.Match),
             "update" => Discrete(value, range, "fast", ["none", "slow", "fast"], MediaMatch.Match),
             "overflow-block" => Discrete(value, range, "scroll", ["none", "scroll", "paged", "optional-paged"], MediaMatch.Match),
@@ -361,6 +378,8 @@ public sealed partial class CssStyleEngine
             _ => MediaMatch.Invalid,// <general-enclosed>: parses, but its value is unknown — which is
                                     // false, and stays false under `not`.
         };
+
+        MediaMatch DimensionDependent(MediaMatch match) => pageSize?.Record(match) ?? match;
     }
 
     private static MediaMatch Matched(bool matches) => matches ? MediaMatch.Match : MediaMatch.NoMatch;
@@ -562,7 +581,8 @@ public sealed partial class CssStyleEngine
         int viewportWidth,
         int viewportHeight,
         CustomMediaRegistry? customMedia,
-        HashSet<string>? resolving)
+        HashSet<string>? resolving,
+        MediaPageSizeDependency? pageSize)
     {
         if (customMedia is null || !customMedia.TryGet(name, out var query))
             return MediaMatch.Invalid;
@@ -580,7 +600,7 @@ public sealed partial class CssStyleEngine
         {
             foreach (var q in CssSyntax.SplitTopLevel(query, ','))
             {
-                if (EvaluateSingleMediaQuery(q, viewportWidth, viewportHeight, customMedia, resolving)
+                if (EvaluateSingleMediaQuery(q, viewportWidth, viewportHeight, customMedia, resolving, pageSize)
                     == MediaMatch.Match)
                 {
                     return MediaMatch.Match;

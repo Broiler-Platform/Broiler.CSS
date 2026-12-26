@@ -32,7 +32,7 @@ public sealed partial class CssStyleEngine
     /// the stack at every level.
     /// </remarks>
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private static void SpreadAll(Dictionary<string, CascadeSlot> winners)
+    private static void SpreadAll(CascadeWinners winners)
     {
         if (!winners.TryGetValue(All, out var all))
             return;

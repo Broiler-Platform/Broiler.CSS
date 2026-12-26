@@ -21,6 +21,7 @@ public sealed class CssParser
     // and not the style rule that the @scope is nested in (CSS Cascade 6 §"scope-effects" and
     // §"scoped-declarations").
     private const string ScopingRoot = ":where(:scope)";
+    private static readonly CssSelectorList ScopingRootSelectors = CssSelectorParser.Parse(ScopingRoot);
 
     // What a block is nested in. Parent is the selector of the nearest style rule: what `&` stands for, and
     // what the selectors in the block are relative to. It is null at the top level and directly in an
@@ -31,18 +32,19 @@ public sealed class CssParser
     // TakesOnlyGroups is whether groups are the only at-rules that are valid in the block (CSS Nesting
     // §"conditionals"). They are in a style rule, in a group there, and in an @scope there too. But in a group in that
     // @scope, Chromium 159 takes all at-rules again.
-    private readonly record struct Nesting(string? Parent, CssParentRule? ParentRule, bool InScope, bool TakesOnlyGroups)
+    private readonly record struct Nesting(string? Parent, CssSelectorList? ParentSelectors, CssParentRule? ParentRule, bool InScope, bool TakesOnlyGroups)
     {
         public bool InStyleRule => ParentRule is not null;
 
-        public Nesting InRule(string selector, string selectorAsWritten) => this with
+        public Nesting InRule(string selector, CssSelectorList selectors, string selectorAsWritten) => this with
         {
             Parent = selector,
+            ParentSelectors = selectors,
             ParentRule = new CssParentRule(selectorAsWritten, ParentRule),
             TakesOnlyGroups = true,
         };
 
-        public Nesting InScopeBody() => this with { Parent = null, InScope = true, TakesOnlyGroups = InStyleRule };
+        public Nesting InScopeBody() => this with { Parent = null, ParentSelectors = null, InScope = true, TakesOnlyGroups = InStyleRule };
 
         public Nesting InGroup() => this with { TakesOnlyGroups = Parent is not null };
     }
@@ -207,7 +209,7 @@ public sealed class CssParser
 
             var blockStart = Index + 1;
             var (declarations, nestedRules) = ParseStyleRuleBlock(
-                text[blockStart..close], sourceOffset + blockStart, nesting.InRule(effectiveSelector, selectorText));
+                text[blockStart..close], sourceOffset + blockStart, nesting.InRule(effectiveSelector, selectors, selectorText));
             rules.Add(new CssStyleRule(
                 selectors,
                 declarations,
@@ -529,7 +531,7 @@ public sealed class CssParser
                 return;
 
             nestedRules.Add(new CssStyleRule(
-                CssSelectorParser.Parse(nesting.Parent ?? ScopingRoot),
+                nesting.ParentSelectors ?? ScopingRootSelectors,
                 new CssDeclarationBlock(run),
                 new CssSourceRange(sourceOffset + runStart, text.AsSpan(runStart, runEnd - runStart).TrimEnd().Length))
             {
@@ -628,7 +630,7 @@ public sealed class CssParser
 
             var blockStart = delimiterIndex + 1;
             var (childDeclarations, childNested) = ParseStyleRuleBlock(
-                text[blockStart..close], sourceOffset + blockStart, nesting.InRule(nestedSelector, prelude));
+                text[blockStart..close], sourceOffset + blockStart, nesting.InRule(nestedSelector, selectors, prelude));
 
             EndRun();
             nestedRules.Add(new CssStyleRule(
@@ -694,7 +696,7 @@ public sealed class CssParser
     private static string DesugarNestedSelector(string nestedSelectorList, string parentSelector, bool inScope)
     {
         var parent = CssSyntax.TrimPreservingEscapes(parentSelector);
-        var parentIsList = CountTopLevel(parent, ',') > 0;
+        var parentIsList = CssSyntax.FindTopLevelSeparator(parent, ',') >= 0;
         var needsWrapping = parentIsList || CssSelectorParser.NamesPseudoElement(parent);
 
         var builder = new System.Text.StringBuilder();
@@ -824,21 +826,11 @@ public sealed class CssParser
         return compounds.Count == 1 && (startsCompound || compounds[0].TypeSelectorEnd == compounds[0].Start);
     }
 
-    // Counts occurrences of a separator at the top level (outside parens/brackets/quotes),
-    // used to detect a comma-separated parent selector list.
-    private static int CountTopLevel(string text, char separator)
-    {
-        var count = 0;
-        foreach (var _ in CssSyntax.SplitTopLevel(text, separator))
-            count++;
-        return count - 1;
-    }
-
     // Finds the first of the delimiters outside ( ), [ ], strings, escapes and comments. A { } counts only in one
     // of the former. As in FindClosingBrace below, the innermost open bracket ends at its own closer, and any
     // other closer is a stray token: the ) of `width: 1px); color: red` closes nothing, and the ; after it ends
     // the declaration all the same.
-    private static (int Index, char Character) FindTopLevelDelimiter(string text, int start, params char[] delimiters)
+    private static (int Index, char Character) FindTopLevelDelimiter(string text, int start, params ReadOnlySpan<char> delimiters)
     {
         Stack<char>? closers = null;
         char quote = '\0';

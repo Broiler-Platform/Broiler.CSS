@@ -585,6 +585,41 @@ public sealed class CssSelectorMatcherTests
         Assert.False(matcher.Matches(intro, ":nth-child(1 of webkit, fast)"));
     }
 
+    [Theory]
+    [InlineData("nth-child", false)]
+    [InlineData("nth-last-child", true)]
+    public void Reused_Nth_Of_List_Follows_Scope_And_Sibling_Changes(string pseudo, bool fromEnd)
+    {
+        var document = new DomDocument();
+        var parent = document.CreateElement("section");
+        document.AppendChild(parent);
+        var left = document.CreateElement("div");
+        var target = document.CreateElement("div");
+        var right = document.CreateElement("div");
+        left.ClassName = right.ClassName = "pick";
+        parent.AppendChild(left);
+        parent.AppendChild(document.CreateComment("gap"));
+        parent.AppendChild(target);
+        parent.AppendChild(document.CreateTextNode("gap"));
+        parent.AppendChild(right);
+
+        var matcher = new CssSelectorMatcher();
+        var selector = $":{pseudo}(2 of :is(:scope, .pick))";
+        Assert.True(matcher.Matches(target, selector, target));
+        Assert.False(matcher.Matches(target, selector, left));
+
+        var countedSibling = fromEnd ? right : left;
+        countedSibling.ClassName = "other";
+        Assert.False(matcher.Matches(target, selector, target));
+        countedSibling.ClassName = "pick";
+        Assert.True(matcher.Matches(target, selector, target));
+
+        var extra = document.CreateElement("div");
+        extra.ClassName = "pick";
+        parent.InsertBefore(extra, fromEnd ? null : left);
+        Assert.False(matcher.Matches(target, selector, target));
+    }
+
     // Each child-indexed pseudo-class against its definition, from either end, over siblings of several
     // types with text and comments between them.
     [Theory]
@@ -677,6 +712,74 @@ public sealed class CssSelectorMatcherTests
         Assert.True(matcher.Matches(first, "p:has(~ div ~ p)"));
         Assert.False(matcher.Matches(first, "p:has(~ .first)"));
         Assert.False(matcher.Matches(last, "p:has(~ *)"));
+    }
+
+    [Theory]
+    [InlineData(":has(> :hover)", false)]
+    [InlineData(":has(:hover)", true)]
+    public void Has_Keeps_The_Current_Level_Snapshot_When_State_Changes_The_Tree(string selector, bool nested)
+    {
+        var document = new DomDocument();
+        var target = document.CreateElement("div");
+        document.AppendChild(target);
+        var parent = target;
+        if (nested)
+        {
+            parent = document.CreateElement("section");
+            target.AppendChild(parent);
+        }
+
+        var first = document.CreateElement("span");
+        var last = document.CreateElement("span");
+        parent.AppendChild(first);
+        for (var i = 0; i < 10; i++)
+            parent.AppendChild(document.CreateComment("gap"));
+        parent.AppendChild(last);
+
+        var matcher = new CssSelectorMatcher(new CallbackUserActionStateProvider(candidate =>
+        {
+            if (ReferenceEquals(candidate, first))
+                last.Remove();
+
+            return ReferenceEquals(candidate, last) ? CssUserActionState.Hover : CssUserActionState.None;
+        }));
+
+        Assert.True(matcher.Matches(target, selector));
+        Assert.Null(last.ParentNode);
+        Assert.False(matcher.Matches(target, selector));
+    }
+
+    [Fact]
+    public void Has_Following_Sibling_Handles_A_List_That_Shrinks_During_Matching()
+    {
+        var document = new DomDocument();
+        var parent = document.CreateElement("div");
+        document.AppendChild(parent);
+        var target = document.CreateElement("span");
+        var middle = document.CreateElement("span");
+        var last = document.CreateElement("span");
+        parent.AppendChild(target);
+        parent.AppendChild(middle);
+        parent.AppendChild(last);
+
+        var matcher = new CssSelectorMatcher(new CallbackUserActionStateProvider(candidate =>
+        {
+            if (ReferenceEquals(candidate, last))
+            {
+                middle.Remove();
+                last.Remove();
+            }
+
+            return CssUserActionState.None;
+        }));
+
+        Assert.False(matcher.Matches(target, ":has(~ :hover)"));
+    }
+
+    private sealed class CallbackUserActionStateProvider(Func<DomElement, CssUserActionState> read)
+        : ICssSelectorStateProvider
+    {
+        public CssUserActionState GetUserActionState(DomElement element) => read(element);
     }
 
     // Each of these listed all the siblings of the element it was tested on, some twice: styling a table

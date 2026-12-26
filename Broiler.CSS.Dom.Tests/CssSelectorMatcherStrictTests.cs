@@ -321,4 +321,33 @@ public sealed class CssSelectorMatcherStrictTests
         Assert.True(matcher.TryMatch(span, ":scope", out matches, div));
         Assert.False(matches);
     }
+
+    [Fact]
+    public void Reused_Functional_Arguments_Follow_The_Current_Tree_And_Scope()
+    {
+        var (matcher, div, span) = CreateTree();
+        var em = div.OwnerDocument!.CreateElement("em");
+        div.AppendChild(em);
+        const string selector = ":is(:bogus, :scope):where(.item, :defined):not(.hidden):has(> span.note + em)";
+
+        Assert.True(matcher.TryMatch(div, selector, out var matches, div));
+        Assert.True(matches);
+        Assert.True(matcher.TryMatch(div, selector, out matches, span));
+        Assert.False(matches);
+
+        span.ClassName = "other";
+        Assert.True(matcher.TryMatch(div, selector, out matches, div));
+        Assert.False(matches);
+
+        span.ClassName = "note";
+        div.ClassName = "item hidden";
+        Assert.True(matcher.TryMatch(div, selector, out matches, div));
+        Assert.False(matches);
+
+        div.ClassName = "other";
+        Assert.False(matcher.TryMatch(div, selector, out _, div));
+        div.ClassName = "item";
+        Assert.True(matcher.TryMatch(div, selector, out matches, div));
+        Assert.True(matches);
+    }
 }

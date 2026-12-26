@@ -28,7 +28,7 @@ public sealed partial class CssStyleEngine
     /// </summary>
     /// <remarks>Not inlined for the reason in <see cref="SpreadAll"/>.</remarks>
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private static void FileRadius(Dictionary<string, CascadeSlot> winners)
+    private static void FileRadius(CascadeWinners winners)
     {
         if (!winners.TryGetValue("border-radius", out var slot) ||
             !(winners.ContainsKey(All) || winners.Keys.Any(IsCorner)))

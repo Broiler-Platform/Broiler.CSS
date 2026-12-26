@@ -108,7 +108,11 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
     // mean a walk up to the root. Same lifecycle and generation guard as the others, but not sharded, and
     // guarded by _sync: a cascade or a container asks once at most, so that to fill and to clear a
     // ConcurrentDictionary would cost more than the lock does.
-    private readonly Dictionary<RenderMode, Dictionary<DomElement, CssFlow>> _flows = [];
+    private readonly Dictionary<(DomElement Element, RenderMode Mode), CssFlow> _flows = [];
+
+    // Under _sync, track only keys beyond the usual principal box in continuous standards mode.
+    // Targeted invalidation can remove the usual keys directly and look up the rest by element.
+    private readonly Dictionary<DomElement, HashSet<(string? Pseudo, RenderMode Mode)>> _cacheVariants = [];
     // Bumped by InvalidateAll; a declared-cascade computation captures it up front and
     // only memoizes its result if it is unchanged at the end, so a mid-cascade
     // stylesheet re-sync (host callback during selector matching, see the _sheets
@@ -124,12 +128,13 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
     // mutation that could affect a style, so keying the index on that would rebuild it constantly for
     // no reason.
     private int _sheetGeneration;
-    // The cascade rule indexes for _sheetGeneration, one per render mode, each built on first use
-    // (multithreading roadmap item #11). Building evaluates @media and @supports, and both read the
-    // thread's render mode — the paged context directly, quirks mode through @supports declaration
-    // validity — so one index cannot serve every mode. Guarded by _sync; each index is immutable
-    // once built, so a cascade can hold it while the engine re-syncs.
-    private readonly Dictionary<RenderMode, CssCascadeRuleIndex> _ruleIndexes = [];
+    // Rule indexes are immutable after construction and shared under _sync. Screen and
+    // dimension-independent print indexes have one entry per document mode. Only the exact
+    // print-size entries need eviction.
+    private readonly record struct RuleIndexMode(bool QuirksMode, bool Print, int Width, int Height);
+    private const int PrintRuleIndexCapacity = 8;
+    private readonly Dictionary<RuleIndexMode, CssCascadeRuleIndex> _ruleIndexes = [];
+    private Queue<RuleIndexMode>? _printRuleIndexOrder;
     private int _ruleIndexGeneration = -1;
     // The document's @custom-media definitions for _sheetGeneration (Media Queries 5 §3).
     // Collected from every registered sheet rather than resolved in place, because a custom
@@ -411,7 +416,10 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
     /// </summary>
     private static Dictionary<string, string> ResolveColors(CssComputedStyle style)
     {
-        var map = new Dictionary<string, string>(style.AsMap(), StringComparer.OrdinalIgnoreCase);
+        var properties = style.AsMap();
+        var map = properties is ComputedStyleMap shared
+            ? shared.Copy()
+            : new Dictionary<string, string>(properties, StringComparer.OrdinalIgnoreCase);
         foreach (var (property, value) in SnapshotWhere(map, static (_, value) => IsKeyword(value, "currentcolor")))
             map[property] = CssComputedStyle.Resolve(map, property, value);
         return map;
@@ -668,7 +676,7 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
         // 1. Cascade declarations from all registered stylesheets and, when requested,
         // the inline declaration block at author origin with inline specificity.
         // 2. Custom properties: inheritance, registered defaults, var().
-        var computed = CreateStyleMap(element, pseudoElement, includeInlineStyle, hasInitials: true);
+        var computed = CreateStyleMap(element, pseudoElement, includeInlineStyle, hasInitials: true, shareCustomProperties: false, out _);
 
         // 3. Shorthand expansion, for a shorthand with a vendor prefix. The cascade has set the longhands of
         // the others. It fills in every longhand that is missing, so it comes before step 4, which removes
@@ -1089,6 +1097,7 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
         // 1-2. Stylesheet and inline declarations share one origin-aware cascade.
         // 3. Custom properties: resolve inheritance, registered defaults, and var().
         var computed = CreateStyleMap(element, pseudoElement, includeInlineStyle: true, hasInitials: backfillInitials,
+            shareCustomProperties: true, out var sharedCustomProperties,
             room: backfillInitials ? CommonInitialValues.Length : CommonInheritedProperties.Length);
 
         // The `dir` attribute counts where nothing is declared: see DeclaredFlow.
@@ -1180,7 +1189,7 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
         {
             CompleteRadius(computed, cascade.Values);
             CompleteOverflow(computed);
-            return new CssComputedStyle(computed)
+            return new CssComputedStyle(StyleProperties())
             {
                 FontSize = fontSize,
                 Flow = DeclaredFlow(element, pseudoElement, cascade, parent?.Flow ?? CssFlow.Initial),
@@ -1192,7 +1201,10 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
 
         ApplyLogicalSizeAliases(computed);
         AddLogicalNames(computed, cascade.Logical);
-        return new CssComputedStyle(computed) { RareNames = rareNames };
+        return new CssComputedStyle(StyleProperties()) { RareNames = rareNames };
+
+        IReadOnlyDictionary<string, string> StyleProperties() =>
+            sharedCustomProperties is null ? computed : new ComputedStyleMap(computed, sharedCustomProperties);
     }
 
     // ---- Cascade -----------------------------------------------------------
@@ -1211,12 +1223,20 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
         string? pseudoElement,
         bool includeInlineStyle,
         bool hasInitials,
+        bool shareCustomProperties,
+        out IReadOnlyDictionary<string, string>? sharedCustomProperties,
         int room = 0)
     {
         var cascade = GetCascadedDeclarationMap(element, pseudoElement, includeInlineStyle);
         var (declared, pending, slots, _, _) = cascade;
         var customProperties = GetResolvedCustomProperties(element, pseudoElement, cascade);
-        var map = new Dictionary<string, string>(declared.Count + customProperties.Count + room, StringComparer.OrdinalIgnoreCase);
+        // An attr() in a custom property is resolved against this element during computation.
+        sharedCustomProperties = shareCustomProperties &&
+            customProperties is ResolvedCustomProperties { Count: > 0, RequiresAttributeResolution: false }
+            ? customProperties
+            : null;
+        var customPropertyCount = sharedCustomProperties is null ? customProperties.Count : 0;
+        var map = new Dictionary<string, string>(declared.Count + customPropertyCount + room, StringComparer.OrdinalIgnoreCase);
         PendingShorthand? substituted = null;
         string? shorthandValue = null;
         Longhand[] longhands = [];
@@ -1252,8 +1272,11 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
 
         // A custom property is there also when it is invalid. The renderer would look for one that is
         // missing further up the tree.
-        foreach (var kv in customProperties)
-            Add(kv.Key, kv.Value);
+        if (sharedCustomProperties is null)
+        {
+            foreach (var kv in customProperties)
+                Add(kv.Key, kv.Value);
+        }
         return map;
 
         void Add(string name, string value) =>
@@ -1549,6 +1572,25 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
         string? inline,
         RenderMode mode)
     {
+        var winners = _reusableCascadeWinners ?? new CascadeWinners();
+        _reusableCascadeWinners = null;
+        var declared = ComputeCascadedDeclarationMap(element, pseudoElement, inline, mode, winners);
+
+        // A retained slot may still point to any lower tier. Leave this entire scratch set alone
+        // in that case. The declared values and pending shorthands otherwise own everything they need.
+        if (declared.Slots is null && winners.TryReset())
+            _reusableCascadeWinners = winners;
+
+        return declared;
+    }
+
+    private CascadedDeclarations ComputeCascadedDeclarationMap(
+        DomElement element,
+        string? pseudoElement,
+        string? inline,
+        RenderMode mode,
+        CascadeWinners winners)
+    {
         // Snapshot the sheet list under the lock before iterating: selector matching (below) can call
         // back into the host (e.g. the DOM bridge) which may re-sync this engine's stylesheets
         // mid-cascade (ClearStyleSheets + AddStyleSheet) when the document mutated — e.g. while anchor
@@ -1564,7 +1606,6 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
             sheetsSnapshot = ruleIndex is null ? [.. _sheets] : [];
         }
 
-        var winners = new Dictionary<string, CascadeSlot>(StringComparer.OrdinalIgnoreCase);
         var order = 0;
         CssTreeContexts? contexts = null;
         var scopes = new CssCascadeScope.Lookup(_matcher, element);
@@ -1574,6 +1615,8 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
             // Only the rules whose key this element carries, in document order (roadmap item #11).
             var candidates = new List<int>();
             ruleIndex.CollectCandidates(element, candidates);
+            // Recursive cascades resolve their own conditions for their own element or pseudo-element.
+            Dictionary<CssCascadeRuleIndex.ContainerCondition, bool>? containerResults = null;
             foreach (var candidate in candidates)
             {
                 ref readonly var entry = ref ruleIndex[candidate];
@@ -1584,7 +1627,7 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
                     continue;
 
                 if (entry.ContainerConditions is { } conditions &&
-                    !ContainerConditionsHold(conditions, element, pseudoElement))
+                    !ContainerConditionsHold(conditions, element, pseudoElement, containerResults ??= []))
                 {
                     continue;
                 }
@@ -1623,7 +1666,7 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
 
         if (inline is not null)
         {
-            var declarations = CheckDeclarations(new CssParser().ParseDeclarations(inline));
+            var declarations = InlineDeclarations.GetOrCheck(inline);
             var match = new RuleMatch(Specificity: int.MaxValue, Proximity: int.MaxValue);
             AddDeclarations(winners, declarations, pseudoElement, CssRuleSource.WithoutTree(CssOrigin.Author), CssCascadeLayerOrder.UnlayeredIndex, match, ref order);
         }
@@ -1640,7 +1683,7 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
     /// every level.
     /// </summary>
     private static CascadedDeclarations DeclarationsOf(
-        Dictionary<string, CascadeSlot> winners, IReadOnlyList<LogicalName>? logical)
+        CascadeWinners winners, IReadOnlyList<LogicalName>? logical)
     {
         var map = new Dictionary<string, string>(winners.Count, StringComparer.OrdinalIgnoreCase);
         Dictionary<string, PendingShorthand>? pending = null;
@@ -1697,35 +1740,53 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
     /// stylesheets mid-cascade. A cascade that started against one index finishes against it, and
     /// the generation guard at the end refuses to memoize a result that raced the change.
     /// <para>
-    /// There is one index per <paramref name="mode"/>, and <paramref name="mode"/> must be the
-    /// calling thread's current mode: <see cref="CssCascadeRuleIndex.Build"/> runs its media and
-    /// supports callbacks right here, and they read that mode from the thread.
+    /// <paramref name="mode"/> must be the calling thread's current mode: the media and supports
+    /// callbacks read it during the build. Print indexes that never read the page dimensions can
+    /// serve all page sizes in that document mode.
     /// </para>
     /// </remarks>
     private CssCascadeRuleIndex GetOrBuildRuleIndex(RenderMode mode)
     {
-        // Which rules a sheet holds does not depend on whether :visited matches, so the visited
-        // cascade shares the index built for the rest.
-        mode = mode with { VisitedLinks = false };
         if (_ruleIndexGeneration != _sheetGeneration)
         {
             _ruleIndexes.Clear();
+            _printRuleIndexOrder?.Clear();
             _ruleIndexGeneration = _sheetGeneration;
         }
 
-        if (_ruleIndexes.TryGetValue(mode, out var current))
+        // :visited affects matching rather than the set of indexed rules.
+        var print = mode.PageWidth > 0;
+        var sharedMode = new RuleIndexMode(mode.QuirksMode, print, 0, 0);
+        if (_ruleIndexes.TryGetValue(sharedMode, out var current))
+            return current;
+
+        var exactMode = new RuleIndexMode(mode.QuirksMode, print, mode.PageWidth, mode.PageHeight);
+        if (print && _ruleIndexes.TryGetValue(exactMode, out current))
             return current;
 
         var viewportWidth = _environment.ViewportWidth;
         var viewportHeight = _environment.ViewportHeight;
-
         var customMedia = GetOrBuildCustomMedia();
-
+        var pageSize = print ? new MediaPageSizeDependency() : null;
         var index = CssCascadeRuleIndex.Build(
             _sheets,
-            prelude => EvaluateMediaQuery(prelude, viewportWidth, viewportHeight, customMedia),
+            prelude => EvaluateMediaQuery(prelude, viewportWidth, viewportHeight, customMedia, pageSize),
             SupportsApplies);
-        _ruleIndexes[mode] = index;
+
+        if (pageSize is { ReadsDimensions: true })
+        {
+            _printRuleIndexOrder ??= new(PrintRuleIndexCapacity);
+            if (_printRuleIndexOrder.Count == PrintRuleIndexCapacity)
+                _ruleIndexes.Remove(_printRuleIndexOrder.Dequeue());
+
+            _printRuleIndexOrder.Enqueue(exactMode);
+            _ruleIndexes.Add(exactMode, index);
+        }
+        else
+        {
+            _ruleIndexes.Add(sharedMode, index);
+        }
+
         return index;
     }
 
@@ -1803,15 +1864,20 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
     /// These are the conditions the index could not decide at build time, because they depend on
     /// the element's query container rather than on the environment.
     /// </summary>
-    private bool ContainerConditionsHold(CssAtRule[] conditions, DomElement element, string? pseudoElement)
+    private bool ContainerConditionsHold(
+        CssCascadeRuleIndex.ContainerCondition condition,
+        DomElement element,
+        string? pseudoElement,
+        Dictionary<CssCascadeRuleIndex.ContainerCondition, bool> results)
     {
-        foreach (var condition in conditions)
-        {
-            if (!EvaluateContainerQuery(condition.Prelude, element, pseudoElement))
-                return false;
-        }
+        if (results.TryGetValue(condition, out var holds))
+            return holds;
 
-        return true;
+        // Test outer groups first so a failing ancestor also skips evaluation of its inner groups.
+        holds = (condition.Outer is not { } outer || ContainerConditionsHold(outer, element, pseudoElement, results)) &&
+            EvaluateContainerQuery(condition.Prelude, element, pseudoElement);
+        results.Add(condition, holds);
+        return holds;
     }
 
     /// <summary>
@@ -1867,7 +1933,7 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
         CssCascadeScope.Lookup scopes,
         DomElement element,
         string? pseudoElement,
-        Dictionary<string, CascadeSlot> winners,
+        CascadeWinners winners,
         ref int order)
     {
         foreach (var rule in rules)
@@ -1990,6 +2056,8 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
     /// </param>
     internal readonly record struct CheckedDeclaration(CssDeclaration Declaration, string Value, bool IsValid, Longhand[] Others);
 
+    private static readonly CssInlineDeclarationCache InlineDeclarations = new();
+
     /// <summary>The declarations of <paramref name="block"/>, checked for the current document mode.</summary>
     internal static CheckedDeclaration[] CheckDeclarations(CssDeclarationBlock block) =>
         [.. block.Declarations.Select(CheckDeclaration)];
@@ -2026,7 +2094,7 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
     /// each with all that it sets.
     /// </summary>
     private static void AddDeclarations(
-        Dictionary<string, CascadeSlot> winners,
+        CascadeWinners winners,
         CheckedDeclaration[] declarations,
         string? pseudoElement,
         CssRuleSource source,
@@ -2055,7 +2123,7 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
     }
 
     private static void AddSlot(
-        Dictionary<string, CascadeSlot> winners,
+        CascadeWinners winners,
         string property,
         string value,
         PendingShorthand? shorthand,
@@ -2069,7 +2137,7 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
         var isInline = specificity == int.MaxValue;
         if (!winners.TryGetValue(property, out var head))
         {
-            winners[property] = new CascadeSlot(name ?? property, value, shorthand, rank, layerIndex, specificity, proximity, order);
+            winners[property] = winners.NewSlot(name ?? property, value, shorthand, rank, layerIndex, specificity, proximity, order);
             return;
         }
 
@@ -2103,7 +2171,7 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
             return;
         }
 
-        var newSlot = new CascadeSlot(name ?? property, value, shorthand, rank, layerIndex, specificity, proximity, order);
+        var newSlot = winners.NewSlot(name ?? property, value, shorthand, rank, layerIndex, specificity, proximity, order);
         if (newSlot.Beats(head))
         {
             newSlot.NextTier = head;
@@ -2209,17 +2277,73 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
     private static int NormalRankOf(int rank) =>
         rank >= FirstImportantRank ? 2 * FirstImportantRank - 1 - rank : rank;
 
-    private sealed class CascadeSlot(string name, string value, PendingShorthand? shorthand, int rank, int layerIndex, int specificity, int proximity, int order)
+    // One idle scratch set per thread. Taking it out of the slot while a cascade is running
+    // keeps recursive container queries and reentrant host callbacks on their own scratch sets.
+    [ThreadStatic]
+    private static CascadeWinners? _reusableCascadeWinners;
+
+    private sealed class CascadeWinners() : Dictionary<string, CascadeSlot>(StringComparer.OrdinalIgnoreCase)
     {
-        public string Name { get; set; } = name; // By which it is declared. It can be a flow-relative one of the property, or `all`.
-        public string Value { get; set; } = value;
-        public PendingShorthand? Shorthand { get; set; } = shorthand; // What the value is pending on, if it is.
-        public int Rank { get; } = rank;
-        public int LayerIndex { get; } = layerIndex;
-        public int Specificity { get; set; } = specificity;
-        public int Proximity { get; set; } = proximity;
-        public int Order { get; set; } = order;
+        private const int MaxReusableSlots = 128;
+        private readonly List<CascadeSlot> _slots = [];
+        private int _used;
+
+        public CascadeSlot NewSlot(string name, string value, PendingShorthand? shorthand,
+            int rank, int layerIndex, int specificity, int proximity, int order)
+        {
+            if (_used == _slots.Count)
+                _slots.Add(new CascadeSlot());
+
+            var slot = _slots[_used++];
+            slot.Initialize(name, value, shorthand, rank, layerIndex, specificity, proximity, order);
+            return slot;
+        }
+
+        public bool TryReset()
+        {
+            if (_slots.Count > MaxReusableSlots)
+                return false;
+
+            Clear();
+            for (var i = 0; i < _used; i++)
+                _slots[i].ClearReferences();
+            _used = 0;
+            return true;
+        }
+    }
+
+    private sealed class CascadeSlot
+    {
+        public string Name { get; set; } = string.Empty; // Can be a flow-relative name or `all`.
+        public string Value { get; set; } = string.Empty;
+        public PendingShorthand? Shorthand { get; set; }
+        public int Rank { get; private set; }
+        public int LayerIndex { get; private set; }
+        public int Specificity { get; set; }
+        public int Proximity { get; set; }
+        public int Order { get; set; }
         public CascadeSlot? NextTier { get; set; }
+
+        public void Initialize(string name, string value, PendingShorthand? shorthand,
+            int rank, int layerIndex, int specificity, int proximity, int order)
+        {
+            Name = name;
+            Value = value;
+            Shorthand = shorthand;
+            Rank = rank;
+            LayerIndex = layerIndex;
+            Specificity = specificity;
+            Proximity = proximity;
+            Order = order;
+        }
+
+        public void ClearReferences()
+        {
+            Name = string.Empty;
+            Value = string.Empty;
+            Shorthand = null;
+            NextTier = null;
+        }
 
         public bool IsInline => Specificity == int.MaxValue;
 

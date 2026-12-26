@@ -200,6 +200,35 @@ public sealed class CssCascadeRuleIndexTests
             new CssEnvironment(800, 600));
     }
 
+    [Fact]
+    public void Shared_Container_Chains_Agree_With_The_Linear_Cascade()
+    {
+        AssertCascadesAgree(
+            """
+            .leaf, .leaf::before { color: blue; }
+            @container (width > 200px) {
+                @container (width < 400px) {
+                    .leaf, .leaf::before { color: red; }
+                    .leaf, .leaf::before { padding-top: 1px; }
+                }
+                .leaf, .leaf::before { margin-top: 2px; }
+                @container (width > 400px) {
+                    .leaf, .leaf::before { color: green; }
+                }
+            }
+            """,
+            body =>
+            {
+                foreach (var width in new[] { 100, 300, 500 })
+                {
+                    var container = Add(body, "div");
+                    container.SetAttribute("style", $"container-type: inline-size; width: {width}px;");
+                    var leaf = Add(container, "div", className: "leaf");
+                    leaf.SetAttribute("style", "container-type: inline-size; width: 450px;");
+                }
+            });
+    }
+
     // Which scopes an element is in is asked per element, as a container query is. Both of the nested .c are
     // scoping roots, and the inner one has rules of its own.
     [Theory]
@@ -509,5 +538,34 @@ public sealed class CssCascadeRuleIndexTests
         index.CollectCandidates(div, candidates);
 
         Assert.Equal([0, 1, 2, 3], candidates);
+    }
+
+    [Fact]
+    public void Candidate_Merging_Preserves_Order_With_Repeated_Classes_And_Many_Buckets()
+    {
+        var classes = Enumerable.Range(0, 20).Select(number => $"c{number}").ToArray();
+        var css = string.Concat(classes.Select(name => $".{name} {{ color: red; }}"));
+        css += ".c0, .c19 { color: blue; }";
+        var index = CssCascadeRuleIndex.Build(
+            [new(new CssParser().ParseStyleSheet(css), CssOrigin.Author)], _ => true, _ => true);
+        var (_, _, body) = NewDocument();
+        var div = Add(body, "div", className: "\tc19\f" + string.Join("\r\n", classes.Reverse()) + "\tc0 ");
+
+        var candidates = new List<int>();
+        index.CollectCandidates(div, candidates);
+
+        Assert.Equal(Enumerable.Range(0, 21), candidates);
+    }
+
+    [Fact]
+    public void Class_Buckets_And_Matcher_Use_The_Same_ASCII_Whitespace()
+    {
+        AssertCascadesAgree(
+            ".one { color: blue; } .two { margin-left: 1px; } .one\u00a0two { padding-left: 2px; }",
+            body =>
+            {
+                Add(body, "div", className: "one\u00a0two");
+                Add(body, "div", className: "\fone\r\ntwo\t");
+            });
     }
 }

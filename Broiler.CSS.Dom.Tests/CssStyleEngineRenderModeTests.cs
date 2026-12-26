@@ -119,6 +119,26 @@ public sealed class CssStyleEngineRenderModeTests
         }
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Repeated_Inline_Style_Text_Is_Validated_In_Each_Document_Mode(bool quirksFirst)
+    {
+        var (engine, first) = Build("div { width: 7px }");
+        var second = first.OwnerDocument!.CreateElement("div");
+        first.ParentElement!.AppendChild(second);
+        first.SetAttribute("style", "width: 12; margin: 3px");
+        second.SetAttribute("style", "width: 12; margin: 3px");
+
+        string? Width(DomElement element, bool quirks) =>
+            InDocumentMode(quirks, () => engine.GetCascadedStyle(element, includeInlineStyle: true)["width"]);
+
+        Assert.Equal(quirksFirst ? "12" : "7px", Width(first, quirksFirst));
+        Assert.Equal(quirksFirst ? "7px" : "12", Width(second, !quirksFirst));
+        Assert.Equal(quirksFirst ? "7px" : "12", Width(first, !quirksFirst));
+        Assert.Equal(quirksFirst ? "12" : "7px", Width(second, quirksFirst));
+    }
+
     /// <summary>
     /// <c>@supports</c> is decided when the rule index is built, and it validates its declaration in
     /// the thread's document mode — so the index itself has to be per mode, not only the memos.
@@ -142,6 +162,69 @@ public sealed class CssStyleEngineRenderModeTests
             Assert.Equal("blue", Color(quirks: false));
             Assert.Equal("red", Color(quirks: true));
         }
+    }
+
+    [Fact]
+    public void Dimension_Independent_Print_Indexes_Are_Shared_Until_The_Sheets_Change()
+    {
+        var (engine, _) = Build("""
+            @layer base;
+            @custom-media --paper print and (color), (width > 800px);
+            @media (--paper) { @layer paper; }
+            """);
+
+        Assert.Equal(["base"], engine.GetLayerOrder().OrderedLayerNames);
+        var shared = PrintLayers(engine, 200, 300);
+        Assert.Equal(["base", "paper"], shared.OrderedLayerNames);
+        Assert.Same(shared, PrintLayers(engine, 500, 300));
+
+        engine.AddStyleSheet(new CssParser().ParseStyleSheet("@media print and (width > 400px) { @layer wide; }"));
+        Assert.Equal(["base", "paper"], PrintLayers(engine, 200, 300).OrderedLayerNames);
+        Assert.Equal(["base", "paper", "wide"], PrintLayers(engine, 500, 300).OrderedLayerNames);
+    }
+
+    [Theory]
+    [InlineData("(width > 400px)")]
+    [InlineData("(max-height: 400px)")]
+    [InlineData("(device-aspect-ratio > 1/1)")]
+    [InlineData("(orientation: landscape)")]
+    public void Page_Dimension_Dependencies_Are_Tracked_Through_Custom_Media(string query)
+    {
+        var (engine, _) = Build($$"""
+            @layer base;
+            @custom-media --dimension {{query}};
+            @custom-media --paper print and (--dimension);
+            @media (--paper) { @layer landscape; }
+            """);
+
+        Assert.Equal(["base"], PrintLayers(engine, 300, 500).OrderedLayerNames);
+        Assert.Equal(["base", "landscape"], PrintLayers(engine, 500, 300).OrderedLayerNames);
+        Assert.Equal(["base"], PrintLayers(engine, 300, 500).OrderedLayerNames);
+    }
+
+    [Fact]
+    public void Old_Print_Size_Indexes_Are_Evicted_And_Can_Be_Rebuilt()
+    {
+        var (engine, _) = Build("@layer base; @media print and (width > 400px) { @layer wide; }");
+        var screen = engine.GetLayerOrder();
+        var oldest = PrintLayers(engine, 500, 750);
+        Assert.Equal(["base", "wide"], oldest.OrderedLayerNames);
+
+        for (var width = 300; width < 330; width++)
+            Assert.Equal(["base"], PrintLayers(engine, width, 750).OrderedLayerNames);
+
+        var recent = PrintLayers(engine, 329, 750);
+        var rebuilt = PrintLayers(engine, 500, 750);
+        Assert.NotSame(oldest, rebuilt);
+        Assert.Equal(oldest.OrderedLayerNames, rebuilt.OrderedLayerNames);
+        Assert.Same(recent, PrintLayers(engine, 329, 750));
+        Assert.Same(screen, engine.GetLayerOrder());
+    }
+
+    private static CssCascadeLayerOrder PrintLayers(CssStyleEngine engine, int width, int height)
+    {
+        using var print = CssPagedMedia.Pin(width, height);
+        return engine.GetLayerOrder();
     }
 
     /// <summary>

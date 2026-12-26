@@ -1,16 +1,19 @@
 using System;
+using System.Buffers;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
+using System.Runtime.CompilerServices;
 using System.Text;
 using System.Text.RegularExpressions;
+using System.Threading;
 using Broiler.Dom;
 
 namespace Broiler.CSS.Dom;
 
 public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateProvider = null)
 {
-    private static readonly char[] AsciiWhitespace = [' ', '\t', '\n', '\r', '\f'];
+    private static readonly SearchValues<char> AsciiWhitespace = SearchValues.Create(" \t\n\r\f");
     private static readonly Regex AttributePattern = AttributeRegex();
 
     // Set by any step that answers from leniency rather than from knowledge, and read by TryMatch
@@ -220,17 +223,25 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
         bool ScannedLeniently);
 
     /// <param name="Nth">Its argument read as <c>An+B [of S]</c>, for an <c>:nth-*()</c> with a valid one.</param>
-    private readonly record struct PseudoClass(string Name, string? Argument, NthArgument? Nth);
+    private readonly record struct PseudoClass(string Name, string? Argument, NthArgument? Nth)
+    {
+        public ParsedSelectorList? ParsedArguments { get; } =
+            Argument is not null && Name is ("is" or "where" or "not" or "has" or "-webkit-any")
+                ? new ParsedSelectorList(Argument, relative: Name == "has")
+                : null;
+    }
 
     /// <summary>An <c>An+B</c>, and the selector list that may follow it: <c>An+B of S</c>.</summary>
-    private sealed record NthArgument(int A, int B, string? Of)
+    private sealed class NthArgument(int a, int b, string? selector)
     {
+        public ParsedSelectorList? Of { get; } = selector is null ? null : new ParsedSelectorList(selector, relative: false);
+
         /// <summary>Whether <paramref name="position"/> is <c>An+B</c> for some <c>n</c> from 0 up.</summary>
         public bool Includes(int position)
         {
             // In 64 bits: an author's -n-2147483647 overflows in 32.
-            var offset = (long)position - B;
-            return A == 0 ? offset == 0 : offset % A == 0 && offset / A >= 0;
+            var offset = (long)position - b;
+            return a == 0 ? offset == 0 : offset % a == 0 && offset / a >= 0;
         }
     }
 
@@ -583,23 +594,31 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
     /// <summary>Whether <paramref name="wanted"/> is one of the whitespace-separated tokens of <paramref name="text"/>.</summary>
     private static bool HasToken(string text, string wanted, StringComparison comparison)
     {
-        var rest = text.AsSpan();
-        while (true)
+        var remaining = text.AsSpan();
+        while (TryReadWhitespaceToken(ref remaining, out var token))
         {
-            var start = rest.IndexOfAnyExcept(AsciiWhitespace);
-            if (start < 0)
-                return false;
-
-            rest = rest[start..];
-            var end = rest.IndexOfAny(AsciiWhitespace);
-            var token = end < 0 ? rest : rest[..end];
             if (token.Equals(wanted, comparison))
                 return true;
-            if (end < 0)
-                return false;
-
-            rest = rest[end..];
         }
+
+        return false;
+    }
+
+    // Class selectors and ~= use CSS ASCII whitespace, including form feed.
+    internal static bool TryReadWhitespaceToken(ref ReadOnlySpan<char> remaining, out ReadOnlySpan<char> token)
+    {
+        var start = remaining.IndexOfAnyExcept(AsciiWhitespace);
+        if (start < 0)
+        {
+            token = default;
+            return false;
+        }
+
+        remaining = remaining[start..];
+        var end = remaining.IndexOfAny(AsciiWhitespace);
+        token = end < 0 ? remaining : remaining[..end];
+        remaining = end < 0 ? default : remaining[end..];
+        return true;
     }
 
     /// <summary>
@@ -620,9 +639,9 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
             "host" => pseudo.Argument is null || MatchesText(host, pseudo.Argument, default),
             "host-context" => pseudo.Argument is not null && MatchesAround(host, pseudo.Argument),
             "scope" => context.IsScope(host),
-            "has" => MatchesHas(host, pseudo.Argument!, context),
-            "not" => !MatchesAny(host, pseudo.Argument!, context),
-            _ => MatchesAny(host, pseudo.Argument!, context),
+            "has" => MatchesHas(host, pseudo.ParsedArguments!, context),
+            "not" => !MatchesAny(host, pseudo.ParsedArguments!, context),
+            _ => MatchesAny(host, pseudo.ParsedArguments!, context),
         });
 
     /// <summary>What a compound selector in a style sheet of a shadow tree has to do with the host of the tree.</summary>
@@ -666,8 +685,8 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
             {
                 { Name: "host" or "host-context" or "scope" } => HostRelevance.About,
                 { Name: "has", Argument: not null } => HostRelevance.Beside,
-                { Name: "is" or "where" or "not" or "-webkit-any", Argument: { } list } when depth < MaxFollowedDepth =>
-                    SplitList(list).Select(OfSelector).DefaultIfEmpty(HostRelevance.None).Max(),
+                { Name: "is" or "where" or "not" or "-webkit-any", ParsedArguments: { } list } when depth < MaxFollowedDepth =>
+                    OfArguments(list),
                 _ => HostRelevance.None,
             };
             if (relevance == HostRelevance.None)
@@ -679,8 +698,20 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
 
         return ofAll;
 
-        HostRelevance OfSelector(string selector) =>
-            SplitParts(CssSyntax.TrimPreservingEscapes(selector)) is [var only] ? RelevanceToHost(only, depth + 1) : HostRelevance.None;
+        HostRelevance OfArguments(ParsedSelectorList arguments)
+        {
+            var result = HostRelevance.None;
+            foreach (var parts in arguments.Parts)
+            {
+                if (parts is not [var only])
+                    continue;
+
+                var relevance = RelevanceToHost(only, depth + 1);
+                if (relevance > result)
+                    result = relevance;
+            }
+            return result;
+        }
     }
 
     /// <summary>
@@ -719,8 +750,8 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
                 "empty" => IsEmpty(element),
                 "root" => IsRoot(element),
                 "scope" => context.IsScope(element),
-                "not" => argument is null || !MatchesAny(element, argument, context),
-                "is" or "where" => argument is not null && MatchesAny(element, argument, context),
+                "not" => pseudo.ParsedArguments is not { } excluded || !MatchesAny(element, excluded, context),
+                "is" or "where" => pseudo.ParsedArguments is { } choices && MatchesAny(element, choices, context),
                 // The historical spellings of :is(). Only the -webkit- one is still accepted by a
                 // browser, and it behaves exactly like :is(); :matches(), :any() and :-moz-any()
                 // were removed, so they are invalid selectors whose rule is dropped and which match
@@ -728,9 +759,9 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
                 // EVERY element — `:-webkit-any(h1) { color: red }` painted the whole page, and the
                 // cascade goes through this same matcher, so it was a rendering bug and not only a
                 // querySelector one. Measured against a browser.
-                "-webkit-any" => argument is not null && MatchesAny(element, argument, context),
+                "-webkit-any" => pseudo.ParsedArguments is { } legacyChoices && MatchesAny(element, legacyChoices, context),
                 "matches" or "any" or "-moz-any" => false,
-                "has" => argument is not null && MatchesHas(element, argument, context),
+                "has" => pseudo.ParsedArguments is { } relatives && MatchesHas(element, relatives, context),
                 // For the host itself MatchesHost answers, in a sheet that came with its shadow tree. One that
                 // came without may be that of a component, so for what is in a shadow tree this stays a guess.
                 // On anything else it matches nothing, as in the sheet of a page. It used to match every
@@ -951,30 +982,26 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
         name.StartsWith("-moz-", StringComparison.OrdinalIgnoreCase) ||
         name.StartsWith("-ms-", StringComparison.OrdinalIgnoreCase);
 
-    private bool MatchesAny(DomElement element, string selectorList, Context context)
+    private bool MatchesAny(DomElement element, ParsedSelectorList selectors, Context context)
     {
-        foreach (var selector in SplitList(selectorList))
+        foreach (var parts in selectors.Parts)
         {
-            if (MatchesText(element, selector, context))
+            if (MatchesParts(element, parts, context))
                 return true;
         }
+
         return false;
     }
 
     // The selectors are relative to the element, but :scope in one is the scoping root and not the element.
-    private bool MatchesHas(DomElement element, string selectorList, Context context)
+    private bool MatchesHas(DomElement element, ParsedSelectorList selectors, Context context)
     {
-        foreach (var selector in SplitList(selectorList))
+        foreach (var parts in selectors.Parts)
         {
-            var parts = SplitParts(selector);
-            if (parts.Length == 0)
-                continue;
-            foreach (var candidate in RelativeCandidates(element, parts[0], context))
-            {
-                if (MatchRelative(parts, 1, candidate, context))
-                    return true;
-            }
+            if (parts.Length > 0 && MatchRelative(parts, 0, element, context))
+                return true;
         }
+
         return false;
     }
 
@@ -982,42 +1009,119 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
     {
         if (index >= parts.Length)
             return true;
-        foreach (var candidate in RelativeCandidates(current, parts[index], context))
+
+        var combinator = parts[index].Combinator;
+        var isHost = context.IsHost(current);
+        if (combinator is '\0' or ' ' or '>')
         {
-            if (MatchRelative(parts, index + 1, candidate, context))
-                return true;
+            // A host seen from its own shadow tree has that tree as its children.
+            var root = isHost ? context.Tree! : current;
+            return MatchRelativeTree(parts, index, root, descendants: combinator != '>', context);
         }
+
+        // Nothing is beside the host when it is seen from within its own shadow tree.
+        if (isHost)
+            return false;
+
+        if (combinator == '+')
+            return current.NextElementSibling is { } next && MatchesRelativeCandidate(parts, index, next, context);
+
+        if (combinator == '~' && current.ParentNode?.ChildNodes is { } siblings)
+        {
+            // Keep the existing last-to-first order, without the sibling iterator.
+            for (var i = siblings.Count - 1; i >= 0 && i < siblings.Count; i--)
+            {
+                var node = siblings[i];
+                if (ReferenceEquals(node, current))
+                    break;
+                if (node is DomElement sibling && MatchesRelativeCandidate(parts, index, sibling, context))
+                    return true;
+            }
+        }
+
         return false;
     }
 
-    private IEnumerable<DomElement> RelativeCandidates(
-        DomElement element,
-        SelectorPart part,
-        Context context)
+    private bool MatchesRelativeCandidate(SelectorPart[] parts, int index, DomElement candidate, Context context) =>
+        MatchesCompound(candidate, parts[index], context) && MatchRelative(parts, index + 1, candidate, context);
+
+    [InlineArray(8)]
+    private struct InlineRelativeNodes
     {
-        var combinator = part.Combinator == '\0' ? ' ' : part.Combinator;
-        IEnumerable<DomElement> candidates = combinator switch
+        private DomNode _first;
+    }
+
+    private bool MatchRelativeTree(SelectorPart[] parts, int index, DomNode root, bool descendants, Context context)
+    {
+        InlineRelativeNodes inline = default;
+        Span<DomNode> pending = inline;
+        DomNode[]? rented = null;
+        var count = 0;
+        try
         {
-            // Seen from its own shadow tree, that tree is what is in the host, and nothing is beside it.
-            _ when context.IsHost(element) => combinator switch
+            PushRelativeChildren(root, ref pending, ref rented, ref count);
+            while (count > 0)
             {
-                ' ' => context.Tree!.Descendants().OfType<DomElement>(),
-                '>' => context.Tree!.ChildNodes.OfType<DomElement>(),
-                _ => [],
-            },
-            ' ' => element.Descendants().OfType<DomElement>(),
-            '>' => element.ChildElements,
-            '+' => element.NextElementSibling is { } next ? [next] : [],
-            '~' => SiblingsBefore(element, fromEnd: true),
-            _ => [],
-        };
-        return candidates.Where(candidate => MatchesCompound(candidate, part, context));
+                var node = pending[--count];
+                if (node is DomElement candidate && MatchesRelativeCandidate(parts, index, candidate, context))
+                    return true;
+
+                if (descendants)
+                    PushRelativeChildren(node, ref pending, ref rented, ref count);
+            }
+
+            return false;
+        }
+        finally
+        {
+            if (rented is not null)
+                ArrayPool<DomNode>.Shared.Return(rented, clearArray: true);
+        }
+    }
+
+    private static void PushRelativeChildren(DomNode parent, scoped ref Span<DomNode> pending,
+        ref DomNode[]? rented, ref int count)
+    {
+        if (parent.FirstChild is not { } first)
+            return;
+
+        if (ReferenceEquals(first, parent.LastChild))
+        {
+            EnsureRelativeCapacity(count + 1, count, ref pending, ref rented);
+            pending[count++] = first;
+            return;
+        }
+
+        // Snapshot each level before matching against it. A state-provider callback can mutate
+        // the live children mid-match. Pushing in reverse visits them in tree order.
+        var children = parent.ChildNodes;
+        var childCount = children.Count;
+        EnsureRelativeCapacity(count + childCount, count, ref pending, ref rented);
+        for (var i = childCount - 1; i >= 0; i--)
+            pending[count++] = children[i];
+    }
+
+    private static void EnsureRelativeCapacity(int required, int count, scoped ref Span<DomNode> pending, ref DomNode[]? rented)
+    {
+        if (required <= pending.Length)
+            return;
+
+        var larger = ArrayPool<DomNode>.Shared.Rent(Math.Max(required, pending.Length * 2));
+        pending[..count].CopyTo(larger);
+        if (rented is not null)
+            ArrayPool<DomNode>.Shared.Return(rented, clearArray: true);
+        rented = larger;
+        pending = larger;
     }
 
     private bool MatchesNth(DomElement element, NthArgument? nth, bool fromEnd, bool ofType, Context context)
     {
+        if (nth is null || SiblingParent(element) is null)
+            return false;
+
         // `:nth-child(An+B of S)` only matches elements that themselves match S.
-        if (nth is null || SiblingParent(element) is null || !IsCounted(element))
+        var of = nth.Of;
+        if (!IsCounted(element))
             return false;
 
         var position = 1;
@@ -1029,7 +1133,7 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
 
         return nth.Includes(position);
 
-        bool IsCounted(DomElement candidate) => nth.Of is null || MatchesAny(candidate, nth.Of, context);
+        bool IsCounted(DomElement candidate) => of is null || MatchesAny(candidate, of, context);
     }
 
     private static bool MatchesAttribute(DomElement element, AttributeFilter filter)
@@ -1584,17 +1688,37 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
     /// <see cref="DomNode.NextElementSibling"/> search those nodes for their own on every call, so that
     /// a walk along them costs the square of the number of siblings, for each element it starts from.
     /// </remarks>
-    private static IEnumerable<DomElement> SiblingsBefore(DomElement element, bool fromEnd)
-    {
-        if (element.ParentNode?.ChildNodes is not { } nodes)
-            yield break;
+    private static SiblingTraversal SiblingsBefore(DomElement element, bool fromEnd) =>
+        new(element.ParentNode?.ChildNodes, element, fromEnd);
 
-        for (var index = fromEnd ? nodes.Count - 1 : 0; index >= 0 && index < nodes.Count; index += fromEnd ? -1 : 1)
+    private struct SiblingTraversal(IReadOnlyList<DomNode>? nodes, DomElement target, bool fromEnd)
+    {
+        private readonly int _step = fromEnd ? -1 : 1;
+        private int _index = fromEnd ? (nodes?.Count ?? 0) - 1 : 0;
+
+        public DomElement Current { get; private set; } = null!;
+
+        public SiblingTraversal GetEnumerator() => this;
+
+        public bool MoveNext()
         {
-            if (ReferenceEquals(nodes[index], element))
-                yield break;
-            if (nodes[index] is DomElement sibling)
-                yield return sibling;
+            // The view is live: a state-provider callback can change its count between steps.
+            while (nodes is not null && _index >= 0 && _index < nodes.Count)
+            {
+                var node = nodes[_index];
+                _index += _step;
+                if (ReferenceEquals(node, target))
+                    break;
+
+                if (node is DomElement element)
+                {
+                    Current = element;
+                    return true;
+                }
+            }
+
+            _index = -1;
+            return false;
         }
     }
 
@@ -1892,6 +2016,24 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
         "-webkit-full-screen-ancestor", "-webkit-full-page-media", "-webkit-drag",
         "-internal-autofill-selected", "-internal-autofill-previewed",
     };
+
+    // Split each argument list once, after its enclosing compound has been parsed and validated.
+    // The parts still defer parsing their compounds, so building a list never expands nested pseudos.
+    private sealed class ParsedSelectorList(string selectorList, bool relative)
+    {
+        private SelectorPart[][]? _parts;
+
+        public SelectorPart[][] Parts => Volatile.Read(ref _parts) ?? ReadParts();
+
+        private SelectorPart[][] ReadParts()
+        {
+            var parts = SplitList(selectorList)
+                .Where(selector => relative || !string.IsNullOrWhiteSpace(selector))
+                .Select(SplitParts)
+                .ToArray();
+            return Interlocked.CompareExchange(ref _parts, parts, null) ?? parts;
+        }
+    }
 
     /// <summary>A compound of a selector, and the combinator before it.</summary>
     private sealed class SelectorPart(char combinator, string compound)

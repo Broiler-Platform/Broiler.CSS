@@ -1,6 +1,8 @@
 using System;
+using System.Buffers;
 using System.Collections.Generic;
 using System.Linq;
+using System.Runtime.CompilerServices;
 using Broiler.Dom;
 
 namespace Broiler.CSS.Dom;
@@ -62,9 +64,16 @@ internal sealed class CssCascadeRuleIndex
         CssStyleRule Rule,
         CssOrigin Origin,
         DomNode? Tree,
-        CssAtRule[]? ContainerConditions,
+        ContainerCondition? ContainerConditions,
         int LayerIndex,
         CssCascadeScope? Scope);
+
+    /// <summary>A container group and its enclosing chain, shared by all rules in the group.</summary>
+    internal sealed class ContainerCondition(string prelude, ContainerCondition? outer)
+    {
+        public string Prelude { get; } = prelude;
+        public ContainerCondition? Outer { get; } = outer;
+    }
 
     private static readonly CssCascadeLayerOrder EmptyLayerOrder = new();
 
@@ -244,7 +253,7 @@ internal sealed class CssCascadeRuleIndex
             CssOrigin origin,
             DomNode? tree,
             DomElement? owner,
-            List<CssAtRule>? containerConditions,
+            ContainerCondition? containerConditions,
             int layerIndex,
             CssCascadeScope? scope)
         {
@@ -257,7 +266,7 @@ internal sealed class CssCascadeRuleIndex
                             styleRule,
                             origin,
                             tree,
-                            containerConditions is { Count: > 0 } ? [.. containerConditions] : null,
+                            containerConditions,
                             layerIndex,
                             scope));
                         File(entries.Count - 1, styleRule, scope);
@@ -276,9 +285,7 @@ internal sealed class CssCascadeRuleIndex
                     case CssAtRule atRule when atRule.Name.Equals("container", StringComparison.OrdinalIgnoreCase):
                     {
                         // Element-dependent: kept, not decided.
-                        var nested = containerConditions is null
-                            ? [atRule]
-                            : new List<CssAtRule>(containerConditions) { atRule };
+                        var nested = new ContainerCondition(atRule.Prelude, containerConditions);
                         Walk(atRule.Rules, origin, tree, owner, nested, layerIndex, scope);
                         break;
                     }
@@ -325,81 +332,113 @@ internal sealed class CssCascadeRuleIndex
     {
         candidates.Clear();
 
-        // At most: universal + type + id + one per class.
-        var lists = new List<List<int>>(4);
-
-        if (_universal.Count > 0)
-            lists.Add(_universal);
-
-        if (_byType.Count > 0 && _byType.TryGetValue(element.LocalName, out var typeBucket))
-            lists.Add(typeBucket);
-
-        if (_byId.Count > 0 &&
-            element.GetAttribute("id") is { Length: > 0 } id &&
-            _byId.TryGetValue(id, out var idBucket))
+        InlineBuckets inline = default;
+        Span<BucketCursor> buckets = inline;
+        BucketCursor[]? rented = null;
+        var count = 0;
+        try
         {
-            lists.Add(idBucket);
-        }
+            if (_universal.Count > 0)
+                AddBucket(_universal, ref buckets, ref rented, ref count);
 
-        if (_byClass.Count > 0 && element.GetAttribute("class") is { Length: > 0 } classAttribute)
-        {
-            foreach (var className in classAttribute.Split(
-                         (char[]?)null,
-                         StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+            if (_byType.Count > 0 && _byType.TryGetValue(element.LocalName, out var typeBucket))
+                AddBucket(typeBucket, ref buckets, ref rented, ref count);
+
+            if (_byId.Count > 0 &&
+                element.GetAttribute("id") is { Length: > 0 } id &&
+                _byId.TryGetValue(id, out var idBucket))
             {
-                if (_byClass.TryGetValue(className, out var classBucket))
-                    lists.Add(classBucket);
+                AddBucket(idBucket, ref buckets, ref rented, ref count);
             }
-        }
 
-        switch (lists.Count)
-        {
-            case 0:
-                return;
-
-            case 1:
-                candidates.AddRange(lists[0]);
-                return;
-        }
-
-        // Room for every candidate up front: growing the list as the merge went was a tenth of a
-        // restyle on a page whose universal bucket holds a few hundred rules.
-        var total = 0;
-        foreach (var list in lists)
-            total += list.Count;
-        candidates.EnsureCapacity(total);
-
-        Merge(lists, candidates);
-    }
-
-    /// <summary>Merges ascending index lists into one ascending list, dropping duplicates.</summary>
-    private static void Merge(List<List<int>> lists, List<int> candidates)
-    {
-        var cursors = new int[lists.Count];
-        var previous = -1;
-
-        while (true)
-        {
-            var smallest = int.MaxValue;
-            var from = -1;
-
-            for (var i = 0; i < lists.Count; i++)
+            if (_byClass.Count > 0 && element.GetAttribute("class") is { Length: > 0 } classAttribute)
             {
-                var cursor = cursors[i];
-                if (cursor < lists[i].Count && lists[i][cursor] < smallest)
+                var lookup = _byClass.GetAlternateLookup<ReadOnlySpan<char>>();
+                var remaining = classAttribute.AsSpan();
+                while (CssSelectorMatcher.TryReadWhitespaceToken(ref remaining, out var token))
                 {
-                    smallest = lists[i][cursor];
-                    from = i;
+                    if (lookup.TryGetValue(token, out var classBucket))
+                        AddBucket(classBucket, ref buckets, ref rented, ref count);
                 }
             }
 
-            if (from < 0)
-                return;
+            if (count == 1)
+                candidates.AddRange(buckets[0].Entries);
+            else if (count > 1)
+                Merge(buckets[..count], candidates);
+        }
+        finally
+        {
+            if (rented is not null)
+                ArrayPool<BucketCursor>.Shared.Return(rented, clearArray: true);
+        }
+    }
 
-            cursors[from]++;
+    [InlineArray(8)]
+    private struct InlineBuckets
+    {
+        private BucketCursor _first;
+    }
 
-            // A rule reachable through two keys (`.a.b` on an element with both) must be visited
-            // once, exactly as the linear scan visited it once.
+    private struct BucketCursor(List<int> entries)
+    {
+        public readonly List<int> Entries = entries;
+        public int Offset;
+        public int Head = entries[0];
+    }
+
+    private static void AddBucket(List<int> entries, scoped ref Span<BucketCursor> buckets,
+        ref BucketCursor[]? rented, ref int count)
+    {
+        if (count == buckets.Length)
+        {
+            var larger = ArrayPool<BucketCursor>.Shared.Rent(count * 2);
+            buckets.CopyTo(larger);
+            if (rented is not null)
+                ArrayPool<BucketCursor>.Shared.Return(rented, clearArray: true);
+            rented = larger;
+            buckets = larger;
+        }
+
+        buckets[count++] = new BucketCursor(entries);
+    }
+
+    /// <summary>Merges ascending buckets into document order, dropping duplicates.</summary>
+    private static void Merge(Span<BucketCursor> buckets, List<int> candidates)
+    {
+        // Reserve room once. Most candidates occur in just one bucket.
+        var total = 0;
+        foreach (ref readonly var bucket in buckets)
+            total += bucket.Entries.Count;
+        candidates.EnsureCapacity(total);
+
+        var previous = -1;
+        while (!buckets.IsEmpty)
+        {
+            var from = 0;
+            var smallest = buckets[0].Head;
+            for (var i = 1; i < buckets.Length; i++)
+            {
+                if (buckets[i].Head < smallest)
+                {
+                    from = i;
+                    smallest = buckets[i].Head;
+                }
+            }
+
+            ref var cursor = ref buckets[from];
+            if (++cursor.Offset < cursor.Entries.Count)
+            {
+                cursor.Head = cursor.Entries[cursor.Offset];
+            }
+            else
+            {
+                // All remaining heads are searched each time, so an exhausted bucket can be
+                // removed by swapping in the last one.
+                cursor = buckets[^1];
+                buckets = buckets[..^1];
+            }
+
             if (smallest != previous)
             {
                 candidates.Add(smallest);

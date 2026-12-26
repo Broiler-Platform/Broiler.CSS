@@ -1,5 +1,4 @@
 using System;
-using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Linq;
 using Broiler.Dom;
@@ -42,31 +41,35 @@ public sealed partial class CssStyleEngine
         lock (_sync)
         {
             _cacheGeneration++;
-            Remove(_cache, elements, static key => key.Element);
-            Remove(_sparseCache, elements, static key => key.Element);
-            Remove(_declaredCascadeCache, elements, static key => key.Element);
-            Remove(_cascadedStyleCache, elements, static key => key.Element);
-            Remove(_customPropertyCache, elements, static key => key.Element);
-            Remove(_textColorCache, elements, static key => key.Element);
-            Remove(_darkSchemeCache, elements, static key => key.Element);
-            Remove(_fontSizeCache, elements, static key => key.Element);
-            foreach (var flows in _flows.Values)
+            foreach (var element in elements)
             {
-                foreach (var element in elements)
-                    flows.Remove(element);
-            }
-        }
+                RemoveCachedResults(element, pseudo: null, mode: default);
+                if (!_cacheVariants.Remove(element, out var variants))
+                    continue;
 
-        static void Remove<TKey, TValue>(ConcurrentDictionary<TKey, TValue> cache, IReadOnlySet<DomElement> elements,
-            Func<TKey, DomElement> elementOf)
-            where TKey : notnull
-        {
-            foreach (var entry in cache)
-            {
-                if (elements.Contains(elementOf(entry.Key)))
-                    cache.TryRemove(entry.Key, out _);
+                foreach (var (pseudo, mode) in variants)
+                    RemoveCachedResults(element, pseudo, mode);
             }
         }
+    }
+
+    private void RemoveCachedResults(DomElement element, string? pseudo, RenderMode mode)
+    {
+        _cache.TryRemove((element, pseudo, mode), out _);
+        _sparseCache.TryRemove((element, pseudo, mode), out _);
+        _declaredCascadeCache.TryRemove((element, pseudo, false, mode), out _);
+        _declaredCascadeCache.TryRemove((element, pseudo, true, mode), out _);
+        _cascadedStyleCache.TryRemove((element, pseudo, false, mode), out _);
+        _cascadedStyleCache.TryRemove((element, pseudo, true, mode), out _);
+
+        if (pseudo is not null)
+            return;
+
+        _customPropertyCache.TryRemove((element, mode), out _);
+        _textColorCache.TryRemove((element, mode), out _);
+        _darkSchemeCache.TryRemove((element, mode), out _);
+        _fontSizeCache.TryRemove((element, mode), out _);
+        _flows.Remove((element, mode));
     }
 
     // ---- Mutation-driven invalidation -------------------------------------
@@ -271,8 +274,8 @@ public sealed partial class CssStyleEngine
             _textColorCache.Clear();
             _darkSchemeCache.Clear();
             _fontSizeCache.Clear();
-            foreach (var flows in _flows.Values)
-                flows.Clear();
+            _flows.Clear();
+            _cacheVariants.Clear();
         }
     }
 
@@ -289,13 +292,37 @@ public sealed partial class CssStyleEngine
             return _cacheGeneration;
     }
 
-    private void StoreIfCurrent<TKey, TValue>(IDictionary<TKey, TValue> cache, TKey key, TValue value, int generation)
+    private void StoreIfCurrent<TValue>(
+        IDictionary<(DomElement Element, string? Pseudo, RenderMode Mode), TValue> cache,
+        (DomElement Element, string? Pseudo, RenderMode Mode) key, TValue value, int generation) =>
+        StoreIfCurrent(cache, key, value, generation, key.Element, key.Pseudo, key.Mode);
+
+    private void StoreIfCurrent<TValue>(
+        IDictionary<(DomElement Element, string? Pseudo, bool IncludeInline, RenderMode Mode), TValue> cache,
+        (DomElement Element, string? Pseudo, bool IncludeInline, RenderMode Mode) key, TValue value, int generation) =>
+        StoreIfCurrent(cache, key, value, generation, key.Element, key.Pseudo, key.Mode);
+
+    private void StoreIfCurrent<TValue>(
+        IDictionary<(DomElement Element, RenderMode Mode), TValue> cache,
+        (DomElement Element, RenderMode Mode) key, TValue value, int generation) =>
+        StoreIfCurrent(cache, key, value, generation, key.Element, null, key.Mode);
+
+    private void StoreIfCurrent<TKey, TValue>(IDictionary<TKey, TValue> cache, TKey key, TValue value,
+        int generation, DomElement element, string? pseudo, RenderMode mode)
         where TKey : notnull
     {
         lock (_sync)
         {
             if (generation != _cacheGeneration)
                 return;
+
+            if (pseudo is not null || mode != default)
+            {
+                if (!_cacheVariants.TryGetValue(element, out var variants))
+                    _cacheVariants[element] = variants = [];
+
+                variants.Add((pseudo, mode));
+            }
 
             cache[key] = value;
             _hasMemoizedResults = true;

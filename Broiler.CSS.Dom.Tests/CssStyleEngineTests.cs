@@ -480,6 +480,73 @@ public sealed class CssStyleEngineTests
         Assert.Same(untouchedCascade, engine.GetCascadedStyle(rows[2].Cell));
     }
 
+    [Fact]
+    public void Targeted_Invalidation_Clears_Pseudo_And_Print_Variants()
+    {
+        var (document, _, body) = NewDocument();
+        var target = document.CreateElement("div");
+        var other = document.CreateElement("div");
+        body.AppendChild(target);
+        body.AppendChild(other);
+
+        var state = new MutableUserActionState { Hovered = target };
+        var engine = EngineWith("""
+            div, div::before { color: blue; }
+            div:hover, div:hover::before { color: red; }
+            @media print {
+                div, div::before { color: black; }
+                div:hover, div:hover::before { color: green; }
+            }
+            """, state);
+
+        var otherScreen = engine.GetComputedStyle(other, pseudoElement: "::before");
+        AssertColors("red");
+        CssComputedStyle otherPrint;
+        using (CssPagedMedia.Pin(480, 288))
+        {
+            otherPrint = engine.GetComputedStyle(other, pseudoElement: "::before");
+            AssertColors("green");
+        }
+
+        state.Hovered = null;
+        engine.InvalidateComputedStyleCaches(new HashSet<DomElement> { target });
+
+        AssertColors("blue");
+        Assert.Same(otherScreen, engine.GetComputedStyle(other, pseudoElement: "::before"));
+        using (CssPagedMedia.Pin(480, 288))
+        {
+            AssertColors("black");
+            Assert.Same(otherPrint, engine.GetComputedStyle(other, pseudoElement: "::before"));
+        }
+
+        void AssertColors(string color)
+        {
+            Assert.Equal(color, engine.GetComputedStyle(target).GetPropertyValue("color"));
+            Assert.Equal(color, engine.GetComputedStyle(target, pseudoElement: "::before").GetPropertyValue("color"));
+        }
+    }
+
+    [Fact]
+    public void Cached_Rollback_Slots_Survive_Later_Cascades()
+    {
+        var (document, _, body) = NewDocument();
+        var first = document.CreateElement("div");
+        var second = document.CreateElement("div");
+        first.ClassName = "first";
+        second.ClassName = "second";
+        body.AppendChild(first);
+        body.AppendChild(second);
+        var engine = EngineWith("""
+            @layer base { .first { width: 17px } }
+            .first { width: var(--missing, revert-layer) }
+            .second { width: 51px }
+            """);
+
+        Assert.Equal("var(--missing, revert-layer)", engine.GetCascadedDeclaredValues(first)["width"]);
+        Assert.Equal("51px", engine.GetCascadedStyle(second)["width"]);
+        Assert.Equal("17px", engine.GetComputedStyle(first).GetPropertyValue("width"));
+    }
+
     // Only a link gets the style of one, in the older spelling as in the standard one. The older was guessed
     // to match, so `:-webkit-any-link { color: green }` coloured every element of the page.
     [Theory]
@@ -3594,6 +3661,57 @@ public sealed class CssStyleEngineTests
         }
 
         Assert.Single(rejected, ("position", "wobble-once"));
+    }
+
+    [Fact]
+    public void Cached_Inline_Declarations_Still_Report_Rejections()
+    {
+        var (_, _, body) = NewDocument();
+        var first = body.OwnerDocument!.CreateElement("div");
+        var second = body.OwnerDocument.CreateElement("div");
+        first.SetAttribute("style", "position: wobble-inline-cache; color: red");
+        second.SetAttribute("style", "position: wobble-inline-cache; color: red");
+        body.AppendChild(first);
+        body.AppendChild(second);
+
+        var engine = EngineWith("");
+        engine.GetComputedStyle(first);
+
+        var rejected = new System.Collections.Concurrent.ConcurrentQueue<(string Property, string Value)>();
+        CssEngineDiagnostics.DeclarationRejected = (p, v) => rejected.Enqueue((p, v));
+        try
+        {
+            Assert.Equal("red", engine.GetComputedStyle(second).GetPropertyValue("color"));
+        }
+        finally
+        {
+            CssEngineDiagnostics.DeclarationRejected = null;
+        }
+
+        Assert.Single(rejected, ("position", "wobble-inline-cache"));
+    }
+
+    [Fact]
+    public void Repeated_Provider_Style_Text_Resolves_Per_Element_And_Follows_Updates()
+    {
+        var (_, _, body) = NewDocument();
+        var first = body.OwnerDocument!.CreateElement("div");
+        var second = body.OwnerDocument.CreateElement("div");
+        first.ClassName = "first";
+        second.ClassName = "second";
+        body.AppendChild(first);
+        body.AppendChild(second);
+        var engine = EngineWith(".first { --gap: 1px } .second { --gap: 2px }");
+        var inline = "margin: var(--gap)";
+        engine.SetInlineStyleSource(element => element == first || element == second ? inline : null);
+
+        Assert.Equal("1px", engine.GetComputedStyle(first).GetPropertyValue("margin-left"));
+        Assert.Equal("2px", engine.GetComputedStyle(second).GetPropertyValue("margin-left"));
+
+        inline = "margin: 5px";
+        engine.InvalidateComputedStyleCaches(new HashSet<DomElement> { second });
+        Assert.Equal("5px", engine.GetComputedStyle(second).GetPropertyValue("margin-left"));
+        Assert.Equal("1px", engine.GetComputedStyle(first).GetPropertyValue("margin-left"));
     }
 
     // ── @supports condition validity ───────────────────────────────────────

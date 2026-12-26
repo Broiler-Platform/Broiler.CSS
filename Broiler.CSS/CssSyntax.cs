@@ -132,10 +132,23 @@ public static class CssSyntax
     public static IEnumerable<string> SplitTopLevel(string text, char separator)
     {
         var start = 0;
+        for (var index = FindTopLevelSeparator(text, separator, start);
+             index >= 0;
+             index = FindTopLevelSeparator(text, separator, start))
+        {
+            yield return text[start..index];
+            start = index + 1;
+        }
+
+        yield return text[start..];
+    }
+
+    internal static int FindTopLevelSeparator(string text, char separator, int start = 0)
+    {
         Stack<char>? closers = null;
         char quote = '\0';
 
-        for (var index = 0; index < text.Length; index++)
+        for (var index = start; index < text.Length; index++)
         {
             var character = text[index];
             if (quote != '\0')
@@ -173,13 +186,10 @@ public static class CssSyntax
             }
 
             if (character == separator && closers is not { Count: > 0 })
-            {
-                yield return text[start..index];
-                start = index + 1;
-            }
+                return index;
         }
 
-        yield return text[start..];
+        return -1;
     }
 
     /// <summary>

@@ -289,7 +289,7 @@ public sealed partial class CssStyleEngine
             return parentResolved;
 
         // First what each property is without a declaration: inherited, or its initial value.
-        var resolved = new Dictionary<string, string>(parentResolved.Count, StringComparer.OrdinalIgnoreCase);
+        var resolved = new ResolvedCustomProperties(parentResolved.Count);
         foreach (var kv in parentResolved)
         {
             resolved[kv.Key] = registrations.TryGetValue(kv.Key, out var registration) && !registration.Inherits
@@ -325,7 +325,14 @@ public sealed partial class CssStyleEngine
         if (pending is not null)
             SubstituteCustomProperties(pending, resolved, parentResolved, registrations);
 
+        resolved.RequiresAttributeResolution = resolved.Values.Any(UsesLengthAttr);
         return resolved;
+    }
+
+    private sealed class ResolvedCustomProperties(int capacity)
+        : Dictionary<string, string>(capacity, StringComparer.OrdinalIgnoreCase)
+    {
+        public bool RequiresAttributeResolution { get; set; }
     }
 
     /// <summary>
@@ -523,11 +530,14 @@ public sealed partial class CssStyleEngine
         ConcurrentDictionary<string, bool>? read)
     {
         foreach (var (key, value) in SnapshotWhere(computed, static (_, value) =>
-            value is not null && value.Contains("attr(", StringComparison.OrdinalIgnoreCase)))
+            UsesLengthAttr(value)))
         {
             computed[key] = ResolveLengthAttrFunctions(value, element, read);
         }
     }
+
+    private static bool UsesLengthAttr(string value) =>
+        value is not null && value.Contains("attr(", StringComparison.OrdinalIgnoreCase);
 
     private static string ResolveLengthAttrFunctions(string value, DomElement element, ConcurrentDictionary<string, bool>? read) =>
         LengthAttrFunctionPattern.Replace(
