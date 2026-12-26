@@ -9,6 +9,12 @@ internal enum Substitutions
     /// <summary>There are none.</summary>
     None,
 
+    /// <summary>
+    /// There are none, but the name of one has a <c>#</c> or an <c>@</c> right in front of it, as in
+    /// <c>#var(--x)</c>. Only a custom property can have that.
+    /// </summary>
+    CustomOnly,
+
     /// <summary>All are written as they have to be. Whether the value is valid shows when they are substituted.</summary>
     Valid,
 
@@ -37,6 +43,10 @@ internal enum Substitutions
 /// <para>
 /// The text of a function in a string is none, and nor is the end of a longer name, as in <c>myvar(--x)</c>. A name
 /// is what its escapes stand for, so that <c>v\61r(--x)</c> is a <c>var()</c>.
+/// </para>
+/// <para>
+/// With a <c>#</c> or an <c>@</c> right in front of it, a name is one token with that (CSS Syntax 3 §4.3.1). So
+/// <c>#var(--x)</c> is a hash and a block in parentheses, while <c># var(--x)</c> has a function.
 /// </para>
 /// <para>
 /// Browsers substitute more functions (CSS Values 5, CSS Mixins 1). They are only looked for in the initial value of
@@ -72,7 +82,8 @@ internal static class SubstitutionSyntax
     /// <summary>The first function in <paramref name="value"/> from <paramref name="start"/> on, or null.</summary>
     /// <remarks>
     /// This is for a value that is declared. The parser has taken the comments out of it, which one that a script
-    /// has <see cref="Check"/> look at may still have.
+    /// has <see cref="Check"/> look at may still have. It leaves <c>#var(--x)</c> of <c>#/**/var(--x)</c> as well,
+    /// where a browser has a function to substitute.
     /// </remarks>
     public static Function? Find(string value, int start)
     {
@@ -175,13 +186,16 @@ internal static class SubstitutionSyntax
                         return Substitutions.Malformed;
                     continue;
 
-                case '/' when IsCommentStart(value, index):
-                    index = ConsumeComment(value, index);
+                case '#' or '@':
+                    // One token with the name behind it, so that this is not the name of a function.
+                    var start = index + 1;
+                    index = ConsumeName(value, start);
+                    if (result == Substitutions.None && IsFunction(value, start, index, out _))
+                        result = Substitutions.CustomOnly;
                     continue;
 
-                // The name behind it is that of a hash or an at-keyword, and of no function.
-                case '#' or '@' when isInitialValue:
-                    index = ConsumeName(value, index + 1);
+                case '/' when IsCommentStart(value, index):
+                    index = ConsumeComment(value, index);
                     continue;
 
                 // An argument of a custom function may be a {} block as a whole. Beside something else it is invalid.
@@ -449,8 +463,8 @@ internal static class SubstitutionSyntax
     // ---- The text around them ----------------------------------------------
 
     /// <summary>
-    /// Finds the next name from <paramref name="index"/> on that is not in a string, and goes on to its end. False if
-    /// there is none.
+    /// Finds the next name from <paramref name="index"/> on that is not in a string and has no <c>#</c> or <c>@</c> right in
+    /// front of it, and goes on to its end. False if there is none.
     /// </summary>
     private static bool TryFindName(string text, ref int index, out int start)
     {
@@ -462,7 +476,12 @@ internal static class SubstitutionSyntax
                 return true;
             }
 
-            index = text[start] is '"' or '\'' ? ConsumeString(text, start, out _) : start + 1;
+            index = text[start] switch
+            {
+                '"' or '\'' => ConsumeString(text, start, out _),
+                '#' or '@' => ConsumeName(text, start + 1),
+                _ => start + 1,
+            };
         }
 
         return false;

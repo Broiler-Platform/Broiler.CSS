@@ -150,6 +150,10 @@ public sealed partial class CssStyleEngine
         if (string.IsNullOrWhiteSpace(initialValue) ? !isUniversal : DependsOnElement(initialValue))
             return null;
 
+        // Only the syntax * allows a `#var(--x)`, which is no function.
+        if (initialValue is not null && !isUniversal && SubstitutionSyntax.CheckInitialValue(initialValue) == Substitutions.CustomOnly)
+            return null;
+
         return new CustomPropertyRegistration
         {
             Inherits = inherits == "true",

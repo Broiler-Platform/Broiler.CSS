@@ -401,6 +401,9 @@ public sealed class CssStyleEngineRegisteredPropertyTests
     [InlineData("f(1, [env(x)])")]
     [InlineData("{ a: var(--y) }")]
     [InlineData("url(\"a\" var(--y))")]
+    [InlineData("# var(--y)")]
+    [InlineData("#a env(x)")]
+    [InlineData("#var(var(--y))")]
     // Browsers substitute these as well.
     [InlineData("attr(x)")]
     [InlineData("ATTR( \\--x )")]
@@ -571,6 +574,10 @@ public sealed class CssStyleEngineRegisteredPropertyTests
     [InlineData("var-x(--y)")]
     [InlineData("var (--y)")]
     [InlineData("var")]
+    [InlineData("#var(--y)")]
+    [InlineData("#var(y)")]
+    [InlineData("@env(x, 1)")]
+    [InlineData(@"#\76 ar(--y)")]
     [InlineData("\"attr(x)\"")]
     [InlineData("'--f(,)'")]
     [InlineData("url(\"if(else: 1)\")")]
@@ -588,7 +595,6 @@ public sealed class CssStyleEngineRegisteredPropertyTests
     [InlineData("--f")]
     // The name of a hash or an at-keyword is not that of a function.
     [InlineData("#--f()")]
-    [InlineData("#var(--y)")]
     [InlineData("@--f()")]
     [InlineData("@attr()")]
     public void The_Mere_Text_Of_A_Function_Is_An_Initial_Value(string value)
@@ -596,6 +602,28 @@ public sealed class CssStyleEngineRegisteredPropertyTests
         AssertProperty($"{value} {value}", Rule($"initial-value: {value}"));
         AssertProperty($"{value} {value}", Rule("initial-value: 5") + Rule($"initial-value: 1; initial-value: {value}"));
     }
+
+    // One with a # or an @ in front of it is of no type, so only the syntax * allows it.
+    [Theory]
+    [InlineData("#var(--y)")]
+    [InlineData("#var(y)")]
+    [InlineData("@env(x, 1)")]
+    [InlineData("f(1, [#var(--y)])")]
+    public void What_Is_No_Function_Behind_A_Hash_Is_Of_No_Type(string value)
+    {
+        var untyped = $"initial-value: {value};";
+        AssertProperty(Ignored, Rule(untyped, "<integer>"));
+        AssertProperty(Ignored, Rule(untyped, "<color>"));
+        AssertProperty(Ignored, Rule("initial-value: 1;" + untyped, "<integer>"));
+        AssertProperty("1 1", Rule(untyped + "initial-value: 1", "<integer>"));
+        AssertProperty("5 5", Rule("initial-value: 5", "<integer>") + Rule(untyped, "<integer>", "true"));
+    }
+
+    // The hash of a color is of one, also beside the mere text of a function.
+    [Fact]
+    public void A_Rule_With_A_Type_Can_Have_A_Hash() =>
+        Assert.NotEqual("7", ValueOf("--b", "",
+            Rule("initial-value: linear-gradient(#00f, red), url(\"var(x).png\")", "<image>#") + "p { --b: var(--r, 7) }"));
 
     /// <summary>All of this is for an initial value alone. A declaration is read for what the engine substitutes.</summary>
     [Fact]
@@ -605,7 +633,7 @@ public sealed class CssStyleEngineRegisteredPropertyTests
             Assert.Equal(Substitutions.None, SubstitutionSyntax.Check(value));
 
         Assert.Equal(Substitutions.Valid, SubstitutionSyntax.Check("var(--y) attr()"));
-        Assert.Equal(Substitutions.Valid, SubstitutionSyntax.Check("#var(--y)"));
+        Assert.Equal(Substitutions.CustomOnly, SubstitutionSyntax.Check("#var(--y)"));
     }
 
     // The text of the function became the color, in place of what is inherited and of the fallback.
