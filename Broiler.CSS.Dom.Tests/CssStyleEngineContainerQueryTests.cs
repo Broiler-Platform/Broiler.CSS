@@ -890,8 +890,8 @@ public sealed class CssStyleEngineContainerQueryTests
         }
     }
 
-    // A computed style has the longhands as well. One that a keyword resets is not there, like one that is
-    // not declared, and does not come back from the shorthand.
+    // A computed style has the longhands as well. One that a keyword resets does not come back from the
+    // shorthand. It has its initial value, and is not in the cascaded style, like one that is not declared.
     [Theory]
     [InlineData("container: main;", "main", "normal")]
     [InlineData("container: side main / size;", "side main", "size")]
@@ -907,7 +907,8 @@ public sealed class CssStyleEngineContainerQueryTests
         element.SetAttribute("style", container);
 
         var computed = engine.GetComputedStyle(element);
-        Assert.Equal((name, type), (computed.GetPropertyValue("container-name"), computed.GetPropertyValue("container-type")));
+        Assert.Equal((name.Length > 0 ? name : "none", type.Length > 0 ? type : "normal"),
+            (computed.GetPropertyValue("container-name"), computed.GetPropertyValue("container-type")));
 
         var cascaded = engine.GetCascadedStyle(element, includeInlineStyle: true);
         Assert.Equal((name, type), (cascaded.GetValueOrDefault("container-name", ""), cascaded.GetValueOrDefault("container-type", "")));

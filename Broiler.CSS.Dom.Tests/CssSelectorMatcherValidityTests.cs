@@ -236,6 +236,55 @@ public sealed class CssSelectorMatcherValidityTests
         Assert.Equal("-I-O", State(matcher, target));
     }
 
+    /// <summary>A <c>pattern</c> applies to the six text types, and to an input whose type is missing
+    /// or unknown, which is a text input. The reference browser ignores it on every other type.
+    /// </summary>
+    /// <remarks>Each value is one its type can read. One it cannot read is no value, which is valid
+    /// whether the pattern counts or not.</remarks>
+    [Theory]
+    [InlineData("text", "abc", "-I-O")]
+    [InlineData("search", "abc", "-I-O")]
+    [InlineData("url", "https://example.com/", "-I-O")]
+    [InlineData("tel", "123", "-I-O")]
+    [InlineData("email", "a@b.com", "-I-O")]
+    [InlineData("password", "abc", "-I-O")]
+    [InlineData(null, "abc", "-I-O")]
+    [InlineData("", "abc", "-I-O")]
+    [InlineData("bogus", "abc", "-I-O")]
+    [InlineData("number", "5", "V--O")]
+    [InlineData("range", "5", "V--O")]
+    [InlineData("date", "2026-01-05", "V--O")]
+    [InlineData("month", "2026-01", "V--O")]
+    [InlineData("week", "2026-W01", "V--O")]
+    [InlineData("time", "10:00", "V--O")]
+    [InlineData("datetime-local", "2026-01-05T10:00", "V--O")]
+    [InlineData("color", "#ff0000", "V--O")]
+    [InlineData("checkbox", "abc", "V--O")]
+    [InlineData("radio", "abc", "V--O")]
+    [InlineData("file", "photo.png", "V--O")]
+    [InlineData("submit", "abc", "V--O")]
+    public void Pattern_AppliesOnlyToTextInputs(string? type, string value, string expected)
+    {
+        var (matcher, target, _) = Build((d, b) =>
+        {
+            var input = Add(d, b, "input", id: "x", attributes: [("pattern", "zz"), ("value", value)]);
+            if (type is not null)
+                input.SetAttribute("type", type);
+        });
+
+        Assert.Equal(expected, State(matcher, target));
+    }
+
+    /// <summary>Nor does a <c>pattern</c> apply to a <c>&lt;textarea&gt;</c>.</summary>
+    [Fact]
+    public void Pattern_DoesNotApplyToATextarea()
+    {
+        var (matcher, target, _) = Build((d, b) =>
+            Add(d, b, "textarea", id: "x", text: "abc", attributes: [("pattern", "zz")]));
+
+        Assert.Equal("V--O", State(matcher, target));
+    }
+
     /// <summary><c>min</c>/<c>max</c> bound a numeric input; <c>maxlength</c> does not invalidate,
     /// for the same user-edit reason as <c>minlength</c>.</summary>
     [Theory]

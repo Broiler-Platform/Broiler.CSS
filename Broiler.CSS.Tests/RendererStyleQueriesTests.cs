@@ -34,6 +34,24 @@ public sealed class RendererStyleQueriesTests
     }
 
     /// <summary>
+    /// An <c>@font-face</c> is not valid in a style rule, and browsers do not load the font. The font of the
+    /// <c>@media</c> is there, and that in a style rule was so too. What is written has no more fonts than that.
+    /// </summary>
+    [Theory]
+    [InlineData("a { @font-face { font-family: Nested; src: url(a.woff2) } }")]
+    [InlineData("a { @media all { @font-face { font-family: Nested; src: url(a.woff2) } } }")]
+    [InlineData("a { @scope { @font-face { font-family: Nested; src: url(a.woff2) } } }")]
+    public void A_Font_In_A_Style_Rule_Is_Not_There(string nested)
+    {
+        var sheet = new CssParser().ParseStyleSheet(
+            nested + " @media all { @font-face { font-family: Valid; src: url(b.woff2) } }");
+        var written = new CssParser().ParseStyleSheet(CssSerializer.Serialize(sheet));
+
+        Assert.Equal("Valid", Assert.Single(RendererStyleQueries.GetFontFaces(sheet)).Family);
+        Assert.Equal("Valid", Assert.Single(RendererStyleQueries.GetFontFaces(written)).Family);
+    }
+
+    /// <summary>
     /// The end of the sheet closes the last block of <c>@font-feature-values</c>, which was left out. So was
     /// one with a brace in a comment, and all behind it.
     /// </summary>

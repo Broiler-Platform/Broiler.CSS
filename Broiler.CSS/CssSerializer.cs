@@ -75,7 +75,9 @@ public static class CssSerializer
                         builder.AppendLine();
                     }
                 }
-                else if (!string.IsNullOrWhiteSpace(atRule.BlockText))
+                // For a block that the parser does not read. It reads that of a group, and the text has what it left out
+                // there as well. That could be valid here: a nested group stands without the style rule around it.
+                else if (!string.IsNullOrWhiteSpace(atRule.BlockText) && !CssParser.IsGroup(atRule.Name))
                 {
                     builder.Append(new string(' ', indent + 2));
                     builder.AppendLine(atRule.BlockText.Trim());

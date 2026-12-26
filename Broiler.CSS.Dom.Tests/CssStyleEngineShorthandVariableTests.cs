@@ -85,8 +85,8 @@ public sealed class CssStyleEngineShorthandVariableTests
     [InlineData("background: red; background: var(--none) url(a.png)", "background-color: rgba(0, 0, 0, 0); background-image: none")]
     [InlineData("background: red; background: var(--colors)", "background-color: rgba(0, 0, 0, 0); background-image: none")]
     [InlineData("font: 30px serif; font: var(--none)", "font-size: 10px; font-family: monospace")]
-    [InlineData("outline: 3px solid red; outline: var(--none) solid red", "outline-width: ; outline-style: ; outline-color: ")]
-    [InlineData("outline: 3px solid red; outline: dotted var(--c)", "outline-width: ; outline-style: dotted; outline-color: teal")]
+    [InlineData("outline: 5px solid red; outline: var(--none) solid red", "outline-width: ; outline-style: ; outline-color: ")]
+    [InlineData("outline: 5px solid red; outline: dotted var(--c)", "outline-width: ; outline-style: dotted; outline-color: teal")]
     public void An_Invalid_Shorthand_Unsets_Its_Longhands(string declarations, string expected) =>
         AssertStyle($"{Variables} section {{ font: 10px monospace; }} div {{ {declarations} }}", expected);
 
@@ -314,23 +314,41 @@ public sealed class CssStyleEngineShorthandVariableTests
         Assert.Equal("2px", engine.GetCascadedStyle(div, "::before")["margin-left"]);
     }
 
-    /// <summary>The declared values are as written: a consumer asks them what a page has set, and not to what.</summary>
-    [Fact]
-    public void Declared_Values_Are_Not_Substituted()
+    /// <summary>
+    /// The declared values are as written: a consumer asks them what a page has set, and not to what. What a
+    /// shorthand with a <c>var()</c> gives a longhand is not written anywhere, so the longhand is left out, where
+    /// the CSSOM has an empty string.
+    /// </summary>
+    [Theory]
+    [InlineData("div { margin: 0 var(--w); }", "margin: 0 var(--w)")]
+    [InlineData("div { border: var(--w) solid var(--c); }", "border: var(--w) solid var(--c)")]
+    [InlineData("div { border-left: 5px solid var(--c); }", "border-left: 5px solid var(--c)")]
+    [InlineData("div { background: env(--none, red) no-repeat; }", "background: env(--none, red) no-repeat")]
+    [InlineData("div { margin-inline: var(--two); }", "margin-inline: var(--two)")]
+    [InlineData("div { margin-top: var(--w); }", "margin-top: var(--w)")]
+    // It still sets the longhands, so what it has won over is not there either.
+    [InlineData("div { font-size: 40px; font: var(--font); }", "font: var(--font)")]
+    [InlineData("div { margin-inline-start: 5px; margin: var(--w); }", "margin: var(--w)")]
+    [InlineData("@layer a { div { padding: var(--w); } } div { padding-top: revert-layer; }", "padding: var(--w)")]
+    // A longhand that another declaration has won is.
+    [InlineData("div { padding: 0 var(--w); padding-top: 5px; }", "padding: 0 var(--w); padding-top: 5px")]
+    [InlineData("div { padding-top: 5px !important; padding: 0 var(--w); }", "padding: 0 var(--w); padding-top: 5px")]
+    [InlineData("div { margin: var(--w); margin-inline-start: 5px; }", "margin: var(--w); margin-inline-start: 5px; margin-left: 5px")]
+    [InlineData("div { inset: 0 var(--w); inset: 5px; }", "bottom: 5px; inset: 5px; left: 5px; right: 5px; top: 5px")]
+    // What `all` gives a property is no part of its value but all of it, and the CSSOM has that too.
+    [InlineData("div { color: red; all: var(--c); }", "all: var(--c); color: var(--c)")]
+    public void Declared_Values_Are_Not_Substituted(string css, string expected)
     {
-        var declared = EngineWith(Variables + "div { margin: 0 var(--w); font-size: 40px; font: var(--font); }")
-            .GetCascadedDeclaredValues(Box());
+        var declared = EngineWith(Variables + css).GetCascadedDeclaredValues(Box());
 
-        Assert.Equal("0 var(--w)", declared["margin"]);
-        Assert.Equal("0", declared["margin-top"]);
-        Assert.Equal("var(--w)", declared["margin-left"]);
-        Assert.Equal("var(--font)", declared["font"]);
-        Assert.False(declared.ContainsKey("font-size"));
+        Assert.Equal(expected, string.Join("; ", declared.OrderBy(static property => property.Key, StringComparer.Ordinal)
+            .Select(static property => $"{property.Key}: {property.Value}")));
     }
 
     /// <summary>
     /// Asserts <paramref name="expected"/>, both for the computed style and for the renderer's cascade. In that the
-    /// color of a border that has none is <c>currentcolor</c>.
+    /// color of a border that has none is <c>currentcolor</c>. A property with an empty value is not in it, and has the
+    /// initial value in the computed style.
     /// </summary>
     private static void AssertStyle(string css, string expected)
     {
@@ -341,7 +359,7 @@ public sealed class CssStyleEngineShorthandVariableTests
         foreach (var part in expected.Split("; "))
         {
             var (property, value) = (part[..part.IndexOf(':')], part[(part.IndexOf(':') + 2)..]);
-            Assert.Equal(value, computed.GetPropertyValue(property));
+            Assert.Equal(value.Length > 0 ? value : CssComputedDefaults.InitialValues[property], computed.GetPropertyValue(property));
             Assert.Equal(value, CssComputedStyle.Resolve(cascaded, property, cascaded.GetValueOrDefault(property, string.Empty)));
         }
     }

@@ -620,18 +620,179 @@ public sealed class CssKernelTests
     [InlineData(
         ".x { .y { width: 1px } color: red; @layer a b { @media all { width: 2px } } width: 3px }",
         ".x { } .x .y { width: 1px; } .x { color: red; width: 3px; }")]
-    public void Parser_Diagnoses_And_Ignores_A_Layer_Block_With_An_Invalid_Name(string css, string expected)
+    public void Parser_Diagnoses_And_Ignores_A_Layer_Block_With_An_Invalid_Name(string css, string expected) =>
+        AssertDiagnosedAndIgnored("CSS1006", css, expected);
+
+    /// <summary>
+    /// A layer statement holds no rules, and so it cannot be in a style rule (CSS Nesting 1 §"conditionals"), nor in
+    /// a group in one. Nothing is left of it, and the declarations around it stay together.
+    /// </summary>
+    [Theory]
+    [InlineData(".btn { @layer base; color: red }", ".btn { color: red; }")]
+    [InlineData(".btn { color: red; @layer a, b.c; margin: 0 }", ".btn { color: red; margin: 0; }")]
+    [InlineData(".btn { color: red; @layer; margin: 0 }", ".btn { color: red; margin: 0; }")]
+    [InlineData(
+        ".btn { .y { width: 1px } color: red; @layer base; margin: 0 }",
+        ".btn { } .btn .y { width: 1px; } .btn { color: red; margin: 0; }")]
+    [InlineData(".btn { .y { @layer a; width: 1px } }", ".btn { } .btn .y { width: 1px; }")]
+    [InlineData(
+        ".btn { @media all { color: red; @layer a; margin: 0 } }",
+        ".btn { } @media all { .btn { color: red; margin: 0; } }")]
+    [InlineData(".btn { @layer a { @layer b; color: red } }", ".btn { } @layer a { .btn { color: red; } }")]
+    [InlineData(".btn { @media all { @layer a, b; } }", ".btn { } @media all { }")]
+    [InlineData("@media all { .btn { @layer a; color: red } }", "@media all { .btn { color: red; } }")]
+    [InlineData("@scope (.x) { .btn { @layer a; color: red } }", "@scope (.x) { .btn { color: red; } }")]
+    [InlineData(
+        ".btn { @scope (.x) { .y { @layer a; color: red } } }",
+        ".btn { } @scope (.btn .x) { .y { color: red; } }")]
+    public void Parser_Diagnoses_And_Ignores_A_Layer_Statement_In_A_Style_Rule(string css, string expected) =>
+        AssertDiagnosedAndIgnored("CSS1008", css, expected);
+
+    [Fact]
+    public void A_Layer_Statement_In_A_Style_Rule_Is_Ignored_Without_A_Semicolon_As_Well()
+    {
+        const string css = ".btn { color: red; @layer a }";
+        var sheet = new CssParser().ParseStyleSheet(css);
+
+        Assert.Equal(".btn { color: red; }", OneLine(sheet));
+        Assert.Equal([("CSS1008", new CssSourceRange(css.IndexOf('@'), "@layer a ".Length))], CodesAndRanges(sheet));
+    }
+
+    /// <summary>
+    /// Of the at-rules only those that hold rules can be in a style rule (CSS Nesting 1 §"conditionals"). Nothing is
+    /// left of any other, be it in a style rule, in a group there or directly in an <c>@scope</c> there, and the
+    /// declarations around it stay together. The places are the ones where Chromium 159 drops it.
+    /// </summary>
+    [Theory]
+    [InlineData("@font-face { font-family: F; src: url(x) }")]
+    [InlineData("@keyframes k { to { top: 0 } }")]
+    [InlineData("@-webkit-keyframes k { to { top: 0 } }")]
+    [InlineData("@property --x { syntax: \"*\"; inherits: false }")]
+    [InlineData("@counter-style c { system: cyclic; symbols: \"x\" }")]
+    [InlineData("@font-palette-values --p { font-family: F }")]
+    [InlineData("@font-feature-values F { @styleset { a: 1 } }")]
+    [InlineData("@page { margin: 0 }")]
+    [InlineData("@position-try --t { top: 0 }")]
+    [InlineData("@custom-media --m all;")]
+    [InlineData("@foo { a: b }")]
+    [InlineData("@foo bar;")]
+    // One that holds rules does so in its block.
+    [InlineData("@media all;")]
+    [InlineData("@scope (.x);")]
+    // What is wrong in it is not reported as well.
+    [InlineData("@font-face { nonsense; @foo; }")]
+    [InlineData("@keyframes k { color: red }")]
+    public void Parser_Diagnoses_And_Ignores_What_Is_Not_Valid_In_A_Style_Rule(string atRule)
+    {
+        // The at-rule stands for the *.
+        foreach (var (css, expected) in new[]
+                 {
+                     (".a { top: 0; * left: 0 }", ".a { top: 0; left: 0; }"),
+                     (".a { .b { top: 0; * left: 0 } }", ".a { } .a .b { top: 0; left: 0; }"),
+                     (".a { @media all { top: 0; * left: 0 } }", ".a { } @media all { .a { top: 0; left: 0; } }"),
+                     (".a { @layer l { @media all { * } } }", ".a { } @layer l { @media all { } }"),
+                     (".a { @scope (.b) { top: 0; * left: 0 } }", ".a { } @scope (.a .b) { :where(:scope) { top: 0; left: 0; } }"),
+                     (".a { @scope { @media all { @scope (.b) { * } } } }", ".a { } @scope { @media all { @scope (.b) { } } }"),
+                     (".a { @scope { @media all { .b { * } } } }", ".a { } @scope { @media all { .b { } } }"),
+                     ("@scope (.b) { .a { top: 0; * left: 0 } }", "@scope (.b) { .a { top: 0; left: 0; } }"),
+                 })
+        {
+            AssertDiagnosedAndIgnored("CSS1008", css.Replace("*", atRule), expected);
+        }
+    }
+
+    /// <summary>
+    /// The same at-rules are valid outside of style rules, and with Chromium 159 also in a group in an <c>@scope</c>
+    /// that is in a style rule. The selectors of keyframes are not relative to what is around them, wherever that is.
+    /// </summary>
+    [Theory]
+    [InlineData("@font-face { src: url(x); }")]
+    [InlineData("@keyframes k { from { top: 0; } 50% { top: 1px; } & { top: 2px; } }")]
+    [InlineData("@property --x { syntax: \"*\"; inherits: false; }")]
+    [InlineData("@foo { a: b }")]
+    [InlineData("@layer a, b;")]
+    public void Parser_Keeps_An_At_Rule_Where_It_Is_Valid(string atRule)
+    {
+        foreach (var (css, expected) in new[]
+                 {
+                     ("*", "*"),
+                     ("@media all { * }", "@media all { * }"),
+                     ("@scope (.x) { * }", "@scope (.x) { * }"),
+                     ("@scope (.x) { @media all { * } }", "@scope (.x) { @media all { * } }"),
+                     (".a { @scope (.x) { @media all { * } } }", ".a { } @scope (.a .x) { @media all { * } }"),
+                     (".a { @media all { @scope (.x) { @layer l { @media all { * } } } } }",
+                         ".a { } @media all { @scope (.a .x) { @layer l { @media all { * } } } }"),
+                 })
+        {
+            var sheet = new CssParser().ParseStyleSheet(css.Replace("*", atRule));
+
+            Assert.Equal(expected.Replace("*", atRule), OneLine(sheet));
+            Assert.Empty(sheet.Diagnostics);
+        }
+    }
+
+    /// <summary>
+    /// The text of a block is written if the parser does not read the block. That of a group has what the parser has
+    /// left out as well. In <c>a { @media all { @layer b; } }</c> that came back, as the group is written on its own.
+    /// </summary>
+    [Theory]
+    [InlineData("@media all { nonsense }", "@media all { }")]
+    [InlineData("@layer a { /* c */ }", "@layer a { }")]
+    [InlineData("@supports (top: 0) { , { top: 0 } }", "@supports (top: 0) { }")]
+    [InlineData("@font-feature-values F { @styleset { a: 1 } }", "@font-feature-values F { @styleset { a: 1 } }")]
+    [InlineData("@position-try --t { top: 0 }", "@position-try --t { top: 0 }")]
+    [InlineData("@foo { a: b }", "@foo { a: b }")]
+    public void The_Text_Of_A_Block_Is_Written_Only_If_It_Is_Not_Read(string css, string expected) =>
+        Assert.Equal(expected, OneLine(new CssParser().ParseStyleSheet(css)));
+
+    /// <summary>Chromium 159 takes an <c>@view-transition</c> in a style rule, although it holds no rules.</summary>
+    [Fact]
+    public void Parser_Keeps_A_View_Transition_In_A_Style_Rule()
+    {
+        var sheet = new CssParser().ParseStyleSheet(".a { top: 0; @view-transition { navigation: auto } left: 0 }");
+
+        Assert.Equal(".a { top: 0; } @view-transition { navigation: auto } .a { left: 0; }", OneLine(sheet));
+        Assert.Empty(sheet.Diagnostics);
+    }
+
+    /// <summary>
+    /// Directly in an <c>@scope</c> a layer statement is valid, also if that is in a style rule. Chromium 159 takes it
+    /// for such, and it has its place among the declarations.
+    /// </summary>
+    [Theory]
+    [InlineData(
+        "@scope (.x) { top: 0; @layer a, b; left: 0 }",
+        "@scope (.x) { :where(:scope) { top: 0; } @layer a, b; :where(:scope) { left: 0; } }")]
+    [InlineData(
+        ".btn { @scope (.x) { top: 0; @layer a, b; left: 0 } }",
+        ".btn { } @scope (.btn .x) { :where(:scope) { top: 0; } @layer a, b; :where(:scope) { left: 0; } }")]
+    [InlineData(".btn { @scope (.x) { @media all { @layer a; } } }", ".btn { } @scope (.btn .x) { @media all { @layer a; } }")]
+    [InlineData(".btn { @media all { @scope (.x) { @layer a; } } }", ".btn { } @media all { @scope (.btn .x) { @layer a; } }")]
+    public void Parser_Keeps_A_Layer_Statement_In_A_Scope(string css, string expected)
+    {
+        var sheet = new CssParser().ParseStyleSheet(css);
+
+        Assert.Equal(expected, OneLine(sheet));
+        Assert.Empty(sheet.Diagnostics);
+    }
+
+    /// <summary>Asserts that one thing in <paramref name="css"/> is reported, and that the rest is parsed as without it.</summary>
+    private static void AssertDiagnosedAndIgnored(string code, string css, string expected)
     {
         var sheet = new CssParser().ParseStyleSheet(css);
 
         Assert.Equal(expected, OneLine(sheet));
         var diagnostic = Assert.Single(sheet.Diagnostics);
-        Assert.Equal("CSS1006", diagnostic.Code);
+        Assert.Equal(code, diagnostic.Code);
         Assert.Equal(CssDiagnosticSeverity.Warning, diagnostic.Severity);
 
         var without = new CssParser().ParseStyleSheet(css.Remove(diagnostic.Range.Start, diagnostic.Range.Length));
         Assert.Equal(expected, OneLine(without));
         Assert.Empty(without.Diagnostics);
+
+        var readAgain = new CssParser().ParseStyleSheet(CssSerializer.Serialize(sheet));
+        Assert.Equal(expected, OneLine(readAgain));
+        Assert.Empty(readAgain.Diagnostics);
     }
 
     [Theory]
@@ -708,11 +869,7 @@ public sealed class CssKernelTests
         ".btn { color: blue; } .btn { color: red; } .btn { color: green; margin: 0; } .btn .y { } .btn .y .z { width: 1px; } .btn .y { height: 1px; } .btn { height: 2px; }")]
     [InlineData(".btn { .y { } color: red }", ".btn { } .btn .y { } .btn { color: red; }")]
     [InlineData(".btn { @media all { } color: red }", ".btn { } @media all { } .btn { color: red; }")]
-    // Only a style rule or a group comes between declarations. Other at-rules are not valid here, nor is a
-    // block without a selector.
-    [InlineData(".btn { .y { width: 1px } color: red; @layer base; margin: 0 }", ".btn { } .btn .y { width: 1px; } @layer base; .btn { color: red; margin: 0; }")]
-    [InlineData(".btn { color: blue; @font-face { src: url(x) } color: red }", ".btn { color: blue; color: red; } @font-face { src: url(x); }")]
-    [InlineData(".btn { @layer base; color: red }", ".btn { color: red; } @layer base;")]
+    // Only a style rule or a group comes between declarations. A block without a selector is not valid.
     [InlineData(".btn { color: blue; { top: 0 } color: red }", ".btn { color: blue; color: red; }")]
     [InlineData(".btn { color: blue; { top: 0 }; color: red }", ".btn { color: blue; color: red; }")]
     [InlineData(".btn { .y { } color: blue; { top: 0 } color: red }", ".btn { } .btn .y { } .btn { color: blue; color: red; }")]
@@ -1034,6 +1191,33 @@ public sealed class CssKernelTests
     }
 
     /// <summary>
+    /// It may also be empty, which is not the same as none, and an escaped <c>!</c> is a part of it. The other
+    /// descriptors may not be empty.
+    /// </summary>
+    [Theory]
+    [InlineData("", "")]
+    [InlineData(" /* c */ ", "")]
+    [InlineData("a\\!important", "a\\!important")]
+    [InlineData("a !important", "a", true)]
+    [InlineData("a\\! !important", "a\\!", true)]
+    [InlineData("!important", "", true)]
+    public void An_Initial_Value_Is_Read_Like_That_Of_A_Custom_Property(string value, string expected, bool important = false)
+    {
+        var sheet = new CssParser().ParseStyleSheet(
+            $"@property --x {{ syntax:; initial-value: 1px; initial-value:{value}; --x:{value}; inherits: /* c */ }}");
+
+        var declarations = Assert.IsType<CssAtRule>(Assert.Single(sheet.Rules)).Declarations!;
+        Assert.Equal(["initial-value", "initial-value", "--x"], declarations.Declarations.Select(static declaration => declaration.Name));
+        foreach (var declaration in declarations.Declarations.Skip(1))
+        {
+            Assert.Equal(expected, declaration.Value.Text);
+            Assert.Equal(important, declaration.Important);
+        }
+
+        Assert.Equal(["CSS2002", "CSS2002"], sheet.Diagnostics.Select(static diagnostic => diagnostic.Code));
+    }
+
+    /// <summary>
     /// What reads like a declaration in front of a block is no selector: there is a space, or something else that is
     /// no name, behind a colon. The rule is dropped with all that is in it, and in a style rule the declarations
     /// around it stay together. It was kept for one that matches nothing. But in a list, the selectors behind the
@@ -1254,7 +1438,9 @@ public sealed class CssKernelTests
     [InlineData("@media all { color: red; .b { width: 2px } .c { width: 3px } }", "@media all { .c { width: 3px; } }")]
     [InlineData("@media all { .b { width: 2px } color: red } .c { width: 3px }", "@media all { .b { width: 2px; } } .c { width: 3px; }")]
     [InlineData("@keyframes k { color: red; from { width: 2px } to { width: 3px } }", "@keyframes k { to { width: 3px; } }")]
-    [InlineData(".a { @keyframes k { color: red } }", ".a { } @keyframes k { color: red }")]
+    [InlineData(
+        ".a { @scope { @media all { @keyframes k { color: red } } } }",
+        ".a { } @scope { @media all { @keyframes k { color: red } } }")]
     // A group in an @scope is a list of rules too, if there is no style rule around them.
     [InlineData(
         "@scope (.a) { @media all { color: red; .b { width: 2px } .c { width: 3px } } }",
@@ -1537,10 +1723,6 @@ public sealed class CssKernelTests
     [InlineData(
         "@scope (.x) { @layer a, b; @keyframes k { from { width: 1px } 50% { width: 2px } } }",
         "@scope (.x) { @layer a, b; @keyframes k { from { width: 1px; } 50% { width: 2px; } } }")]
-    // In a style rule @keyframes is not valid, and does not become so by an @scope in between.
-    [InlineData(
-        ".a { @scope (&) { @keyframes k { from { width: 1px } } } }",
-        ".a { } @scope (.a) { @keyframes k { :where(:scope) from { width: 1px; } } }")]
     public void A_Scope_Holds_What_A_Style_Rule_Does(string css, string expected)
     {
         var sheet = new CssParser().ParseStyleSheet(css);
@@ -1628,13 +1810,11 @@ public sealed class CssKernelTests
         var sheet = new CssParser().ParseStyleSheet("""
             .a/*,*/, :b {
                 .y & { @media all { top: 0; > .z { top: 1px } } left: 0 }
-                @layer l;
-                @scope (.s) { bottom: 0; .t { &-u { .v { } } } }
-                @keyframes k { to { } }
+                @scope (.s) { bottom: 0; @layer l; .t { &-u { .v { } } } @media all { @keyframes k { to { } } } }
             }
             @media all { .w { } }
             @scope (.x) { > .y { & { } } }
-            .p { @layer q
+            .p { @scope (.r) { @layer q
             """);
 
         Assert.Equal(
@@ -1645,20 +1825,22 @@ public sealed class CssKernelTests
                 ".y :is(.a, :b) < .y & < .a, :b",
                 ".y :is(.a, :b) > .z < .y & < .a, :b",
                 ".y :is(.a, :b) < .y & < .a, :b",
-                "@layer l < .a, :b",
                 "@scope (:is(.a, :b) .s) < .a, :b",
                 ":where(:scope) < .a, :b",
+                "@layer l < .a, :b",
                 ".t < .a, :b",
                 ":is() < .t < .a, :b",
                 ":is() .v < &-u < .t < .a, :b",
+                "@media all < .a, :b",
                 "@keyframes k < .a, :b",
-                ":is(.a, :b) to < .a, :b",
+                "to < .a, :b",
                 "@media all",
                 ".w",
                 "@scope (.x)",
                 "> .y",
                 "> .y < > .y",
                 ".p",
+                "@scope (.p .r) < .p",
                 "@layer q < .p",
             ],
             Describe(sheet.Rules));
