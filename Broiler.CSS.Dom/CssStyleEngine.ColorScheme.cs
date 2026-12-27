@@ -55,12 +55,14 @@ public sealed partial class CssStyleEngine
     /// </remarks>
     private bool IsDark(DomElement? element)
     {
-        var mode = RenderMode.Current;
+        var renderMode = RenderMode.Current;
+        var memos = StyleMemosFor(renderMode);
+        var mode = renderMode.CacheMode;
         var generation = CaptureCacheGeneration();
         var isDark = false;
         List<DomElement>? asked = null;
         for (;
-             element is not null && !_darkSchemeCache.TryGetValue((element, mode), out isDark);
+             element is not null && !memos.DarkSchemes.TryGetValue((element, mode), out isDark);
              element = ParentOf(element))
         {
             (asked ??= []).Add(element);
@@ -73,7 +75,7 @@ public sealed partial class CssStyleEngine
         }
 
         foreach (var known in asked ?? [])
-            StoreIfCurrent(_darkSchemeCache, (known, mode), isDark, generation);
+            StoreIfCurrent(memos, memos.DarkSchemes, (known, mode), isDark, generation);
 
         return isDark;
     }

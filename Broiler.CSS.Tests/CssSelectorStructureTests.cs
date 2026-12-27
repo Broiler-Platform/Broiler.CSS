@@ -14,6 +14,14 @@ public sealed class CssSelectorStructureTests
     private static string[] CompoundTexts(CssSelector selector) =>
         selector.Compounds.Select(compound => selector.Text[compound.Start..compound.End]).ToArray();
 
+    [Fact]
+    public void List_Entry_Specificity_Uses_Trimmed_Url_Context()
+    {
+        var selector = Parse("\u00a0url(a[b), #id");
+        Assert.Equal("url(a[b), #id", selector.Text);
+        Assert.Equal(new CssSpecificity(1, 0, 0), selector.Specificity);
+    }
+
     [Theory]
     [InlineData("div", "div")]
     [InlineData("#main .row > td.cell", "#main;.row;td.cell")]

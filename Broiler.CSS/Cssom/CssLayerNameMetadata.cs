@@ -108,7 +108,7 @@ public static class CssLayerNameMetadata
         return result.ToArray();
     }
 
-    internal static bool TryConsumeIdent(string text, ref int i)
+    internal static bool TryConsumeIdent(ReadOnlySpan<char> text, ref int i)
     {
         if (i >= text.Length)
             return false;
@@ -150,7 +150,7 @@ public static class CssLayerNameMetadata
         return true;
     }
 
-    private static void ConsumeEscape(string text, ref int i)
+    private static void ConsumeEscape(ReadOnlySpan<char> text, ref int i)
     {
         i++; // skip '\'
         if (i >= text.Length)
@@ -175,7 +175,7 @@ public static class CssLayerNameMetadata
         }
     }
 
-    private static bool StartsName(string text, int i) =>
+    private static bool StartsName(ReadOnlySpan<char> text, int i) =>
         i < text.Length && (CssSyntax.IsNameStart(text[i]) || CssSyntax.IsValidEscape(text, i));
 
     /// <summary>

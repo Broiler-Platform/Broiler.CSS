@@ -27,6 +27,16 @@ public static class CssSyntax
     /// </summary>
     public static bool IsWhitespace(char character) => character is ' ' or '\t' or '\n' or '\r' or '\f';
 
+    internal static bool IsOnlyWhitespace(ReadOnlySpan<char> text)
+    {
+        foreach (var character in text)
+        {
+            if (!IsWhitespace(character))
+                return false;
+        }
+        return true;
+    }
+
     /// <summary>
     /// CSS Syntax §4.3.8 "check if two code points are a valid escape": a <c>\</c> that is
     /// not followed by a newline starts an escape, and the code point after it is part of
@@ -39,7 +49,9 @@ public static class CssSyntax
     /// every rule after it — the whole tail of the stylesheet was silently dropped.
     /// Escapes inside a string are handled by the callers' own quote state.
     /// </remarks>
-    public static bool IsValidEscape(string text, int index)
+    public static bool IsValidEscape(string text, int index) => IsValidEscape(text.AsSpan(), index);
+
+    internal static bool IsValidEscape(ReadOnlySpan<char> text, int index)
     {
         if (index < 0 || index >= text.Length || text[index] != '\\')
             return false;
@@ -54,12 +66,14 @@ public static class CssSyntax
     /// the one whitespace character that may terminate them, or else the single escaped character.
     /// </summary>
     /// <remarks>
-    /// Whether the backslash starts an escape at all is <see cref="IsValidEscape"/>'s question; this
+    /// Whether the backslash starts an escape at all is <see cref="IsValidEscape(string, int)"/>'s question; this
     /// only measures one. A scanner that splits or trims selector text copies an escape whole with
     /// it, so that the space of <c>#a\ b</c> or the terminator of <c>#\20 x</c> is never read as a
     /// combinator or as trailing whitespace.
     /// </remarks>
-    public static int ConsumeEscape(string text, int index)
+    public static int ConsumeEscape(string text, int index) => ConsumeEscape(text.AsSpan(), index);
+
+    internal static int ConsumeEscape(ReadOnlySpan<char> text, int index)
     {
         index++;
         var digits = 0;
@@ -92,7 +106,13 @@ public static class CssSyntax
     /// </remarks>
     public static string TrimPreservingEscapes(string text)
     {
-        if (text.IndexOf('\\') < 0)
+        var trimmed = TrimWhitespacePreservingEscapes(text.AsSpan());
+        return trimmed.Length == text.Length ? text : trimmed.ToString();
+    }
+
+    internal static ReadOnlySpan<char> TrimWhitespacePreservingEscapes(ReadOnlySpan<char> text)
+    {
+        if (!text.Contains('\\'))
             return text.Trim();
 
         var start = 0;
@@ -117,7 +137,7 @@ public static class CssSyntax
         while (end > escapedEnd && char.IsWhiteSpace(text[end - 1]))
             end--;
 
-        return start == 0 && end == text.Length ? text : text[start..end];
+        return text[start..end];
     }
 
     /// <summary>
@@ -143,7 +163,13 @@ public static class CssSyntax
         yield return text[start..];
     }
 
-    internal static int FindTopLevelSeparator(string text, char separator, int start = 0)
+    internal static int FindCommentEnd(ReadOnlySpan<char> text, int contentStart)
+    {
+        var offset = text[contentStart..].IndexOf("*/", StringComparison.Ordinal);
+        return offset < 0 ? -1 : contentStart + offset;
+    }
+
+    internal static int FindTopLevelSeparator(ReadOnlySpan<char> text, char separator, int start = 0)
     {
         Stack<char>? closers = null;
         char quote = '\0';
@@ -172,7 +198,7 @@ public static class CssSyntax
             }
             if (character == '/' && index + 1 < text.Length && text[index + 1] == '*')
             {
-                var close = text.IndexOf("*/", index + 2, StringComparison.Ordinal);
+                var close = FindCommentEnd(text, index + 2);
                 index = close < 0 ? text.Length : close + 1;
                 continue;
             }
@@ -202,9 +228,9 @@ public static class CssSyntax
     /// else (CSS Syntax 3 §8.2, <c>&lt;declaration-value&gt;</c>). The brace of a rule is one too where a function in
     /// front of it is left open, as in <c>a { width: calc(1px }</c>, and takes it in.
     /// </remarks>
-    internal static bool HasStrayCloser(string text)
+    internal static bool HasStrayCloser(ReadOnlySpan<char> text)
     {
-        if (!text.AsSpan().ContainsAny(')', ']', '}'))
+        if (!text.ContainsAny(')', ']', '}'))
             return false;
 
         var closers = new Stack<char>();
@@ -226,7 +252,7 @@ public static class CssSyntax
                 case '"' or '\'': quote = character; break;
                 case '\\' when IsValidEscape(text, index): index++; break;
                 case '/' when index + 1 < text.Length && text[index + 1] == '*':
-                    var commentEnd = text.IndexOf("*/", index + 2, StringComparison.Ordinal);
+                    var commentEnd = FindCommentEnd(text, index + 2);
                     if (commentEnd < 0)
                         return false;
                     index = commentEnd + 1;
@@ -255,7 +281,10 @@ public static class CssSyntax
     /// The four private copies of this scan in this repository all answered <c>-1</c>; this one now
     /// agrees with them.
     /// </remarks>
-    public static int FindMatching(string text, int openingIndex, char open, char close)
+    public static int FindMatching(string text, int openingIndex, char open, char close) =>
+        FindMatchingDelimiter(text.AsSpan(0, text.Length), openingIndex, open, close);
+
+    internal static int FindMatchingDelimiter(ReadOnlySpan<char> text, int openingIndex, char open, char close)
     {
         var depth = 0;
         char quote = '\0';
@@ -283,7 +312,7 @@ public static class CssSyntax
             }
             if (character == '/' && index + 1 < text.Length && text[index + 1] == '*')
             {
-                var commentEnd = text.IndexOf("*/", index + 2, StringComparison.Ordinal);
+                var commentEnd = FindCommentEnd(text, index + 2);
                 if (commentEnd < 0)
                     return -1;
                 index = commentEnd + 1;
@@ -368,7 +397,7 @@ public static class CssSyntax
     /// <c>u\72l(…)</c> is not recognised.
     /// </para>
     /// </remarks>
-    internal static int SkipUrlAddress(string text, int open)
+    internal static int SkipUrlAddress(ReadOnlySpan<char> text, int open)
     {
         // A url left open ends where the text does.
         var isUrl = TryReadUrl(text, open, out var end, out var close)
@@ -381,10 +410,10 @@ public static class CssSyntax
     /// ends at <paramref name="end"/>, and the white space behind it at <paramref name="close"/>. The url is
     /// invalid if anything but a <c>)</c> is there.
     /// </summary>
-    internal static bool TryReadUrl(string text, int open, out int end, out int close)
+    internal static bool TryReadUrl(ReadOnlySpan<char> text, int open, out int end, out int close)
     {
         end = close = open;
-        if (open < 3 || string.Compare(text, open - 3, "url", 0, 3, StringComparison.OrdinalIgnoreCase) != 0)
+        if (open < 3 || !text.Slice(open - 3, 3).Equals("url", StringComparison.OrdinalIgnoreCase))
             return false;
         // The end of a longer name: `-url(`, or `\:url(`, where a backslash makes the colon part of it.
         if (open > 3 && (IsNameCharacter(text[open - 4]) || IsValidEscape(text, open - 5)))

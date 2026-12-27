@@ -361,6 +361,11 @@ public sealed partial class CssStyleEngine
     private static void ExpandBoxShorthand(IDictionary<string, string> computed, string value,
         string topProp, string rightProp, string bottomProp, string leftProp)
     {
+        // The cascade usually supplies all four longhands before this expansion pass.
+        if (computed.ContainsKey(topProp) && computed.ContainsKey(rightProp) &&
+            computed.ContainsKey(bottomProp) && computed.ContainsKey(leftProp))
+            return;
+
         var parts = SplitCssValues(value);
         if (parts.Length == 0) return;
 

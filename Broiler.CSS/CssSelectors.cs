@@ -127,10 +127,21 @@ public sealed class CssSelectorList
 {
     private readonly ReadOnlyCollection<CssSelector> _selectors;
 
+    internal static CssSelectorList Empty { get; } = new(Array.AsReadOnly(Array.Empty<CssSelector>()));
+
+    internal static CssSelectorList FromSingle(CssSelector selector) => new(Array.AsReadOnly(new[] { selector }));
+
+    internal static CssSelectorList FromOwnedList(List<CssSelector> selectors) => new(selectors.AsReadOnly());
+
+    private CssSelectorList(ReadOnlyCollection<CssSelector> selectors)
+    {
+        _selectors = selectors;
+    }
+
     /// <summary>
     /// Wraps selectors into a list. Public so that a caller that has rewritten a rule's selectors
     /// can hand them back, which the public <see cref="CssStyleRule"/> constructor asks for and
-    /// only <see cref="CssSelectorParser.Parse"/> could supply.
+    /// only <see cref="CssSelectorParser.Parse(string)"/> could supply.
     /// </summary>
     public CssSelectorList(IEnumerable<CssSelector> selectors)
     {

@@ -117,13 +117,29 @@ public sealed partial class CssStyleEngine
     /// first is returned, so that the caller can change the map. Most maps have none, which costs no list.
     /// </summary>
     private static IEnumerable<KeyValuePair<string, string>> SnapshotWhere(
-        IDictionary<string, string> map, Func<string, string, bool> test)
+        IDictionary<string, string> map, Func<string, string, bool> test) =>
+        map is Dictionary<string, string> dictionary
+            ? CollectMatches(dictionary.GetEnumerator(), test)
+            : CollectMatches(map.GetEnumerator(), test);
+
+    // Keep Dictionary's struct enumerator unboxed and still support other dictionary implementations.
+    private static IEnumerable<KeyValuePair<string, string>> CollectMatches<TEnumerator>(
+        TEnumerator entries, Func<string, string, bool> test)
+        where TEnumerator : IEnumerator<KeyValuePair<string, string>>
     {
         List<KeyValuePair<string, string>>? found = null;
-        foreach (var entry in map)
+        try
         {
-            if (test(entry.Key, entry.Value))
-                (found ??= []).Add(entry);
+            while (entries.MoveNext())
+            {
+                var entry = entries.Current;
+                if (test(entry.Key, entry.Value))
+                    (found ??= []).Add(entry);
+            }
+        }
+        finally
+        {
+            entries.Dispose();
         }
 
         return found ?? (IEnumerable<KeyValuePair<string, string>>)[];

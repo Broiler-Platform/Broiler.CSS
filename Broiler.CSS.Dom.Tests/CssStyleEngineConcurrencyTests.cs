@@ -237,6 +237,36 @@ public sealed class CssStyleEngineConcurrencyTests
         GC.KeepAlive(document);
     }
 
+    [Fact]
+    public void Renderer_Uses_The_Same_Cascade_For_Values_And_Corner_Metadata()
+    {
+        var document = new DomDocument();
+        var element = document.CreateElement("div");
+        document.AppendChild(element);
+
+        var engine = new CssStyleEngine();
+        const string replacement = "border-radius: 9px; border-top-left-radius: 3px";
+        var inline = "border-radius: 7px";
+        engine.SetInlineStyleSource(_ =>
+        {
+            var current = inline;
+            if (current != replacement)
+            {
+                inline = replacement;
+                engine.InvalidateComputedStyleCaches();
+            }
+
+            return current;
+        });
+
+        var first = engine.GetCascadedStyle(element, includeInlineStyle: true);
+        Assert.Equal("7px", first["border-radius"]);
+        Assert.False(first.ContainsKey("border-top-left-radius"));
+
+        var next = engine.GetCascadedStyle(element, includeInlineStyle: true);
+        Assert.Equal("3px", next["border-top-left-radius"]);
+    }
+
     private static (DomDocument Document, List<DomElement> Elements) BuildDocument()
     {
         var document = new DomDocument();

@@ -43,33 +43,11 @@ public sealed partial class CssStyleEngine
             _cacheGeneration++;
             foreach (var element in elements)
             {
-                RemoveCachedResults(element, pseudo: null, mode: default);
-                if (!_cacheVariants.Remove(element, out var variants))
-                    continue;
-
-                foreach (var (pseudo, mode) in variants)
-                    RemoveCachedResults(element, pseudo, mode);
+                _screenStyleMemos.Invalidate(element);
+                foreach (var node in _printStyleMemos.Values)
+                    node.Value.Invalidate(element);
             }
         }
-    }
-
-    private void RemoveCachedResults(DomElement element, string? pseudo, RenderMode mode)
-    {
-        _cache.TryRemove((element, pseudo, mode), out _);
-        _sparseCache.TryRemove((element, pseudo, mode), out _);
-        _declaredCascadeCache.TryRemove((element, pseudo, false, mode), out _);
-        _declaredCascadeCache.TryRemove((element, pseudo, true, mode), out _);
-        _cascadedStyleCache.TryRemove((element, pseudo, false, mode), out _);
-        _cascadedStyleCache.TryRemove((element, pseudo, true, mode), out _);
-
-        if (pseudo is not null)
-            return;
-
-        _customPropertyCache.TryRemove((element, mode), out _);
-        _textColorCache.TryRemove((element, mode), out _);
-        _darkSchemeCache.TryRemove((element, mode), out _);
-        _fontSizeCache.TryRemove((element, mode), out _);
-        _flows.Remove((element, mode));
     }
 
     // ---- Mutation-driven invalidation -------------------------------------
@@ -266,16 +244,9 @@ public sealed partial class CssStyleEngine
                 return;
 
             _hasMemoizedResults = false;
-            _cache.Clear();
-            _declaredCascadeCache.Clear();
-            _cascadedStyleCache.Clear();
-            _sparseCache.Clear();
-            _customPropertyCache.Clear();
-            _textColorCache.Clear();
-            _darkSchemeCache.Clear();
-            _fontSizeCache.Clear();
-            _flows.Clear();
-            _cacheVariants.Clear();
+            _screenStyleMemos.ClearResults();
+            foreach (var node in _printStyleMemos.Values)
+                node.Value.ClearResults();
         }
     }
 
@@ -293,33 +264,36 @@ public sealed partial class CssStyleEngine
     }
 
     private void StoreIfCurrent<TValue>(
-        IDictionary<(DomElement Element, string? Pseudo, RenderMode Mode), TValue> cache,
-        (DomElement Element, string? Pseudo, RenderMode Mode) key, TValue value, int generation) =>
-        StoreIfCurrent(cache, key, value, generation, key.Element, key.Pseudo, key.Mode);
+        StyleMemos memos,
+        IDictionary<(DomElement Element, string? Pseudo, StyleCacheMode Mode), TValue> cache,
+        (DomElement Element, string? Pseudo, StyleCacheMode Mode) key, TValue value, int generation) =>
+        StoreIfCurrent(memos, cache, key, value, generation, key.Element, key.Pseudo, key.Mode);
 
     private void StoreIfCurrent<TValue>(
-        IDictionary<(DomElement Element, string? Pseudo, bool IncludeInline, RenderMode Mode), TValue> cache,
-        (DomElement Element, string? Pseudo, bool IncludeInline, RenderMode Mode) key, TValue value, int generation) =>
-        StoreIfCurrent(cache, key, value, generation, key.Element, key.Pseudo, key.Mode);
+        StyleMemos memos,
+        IDictionary<(DomElement Element, string? Pseudo, bool IncludeInline, StyleCacheMode Mode), TValue> cache,
+        (DomElement Element, string? Pseudo, bool IncludeInline, StyleCacheMode Mode) key, TValue value, int generation) =>
+        StoreIfCurrent(memos, cache, key, value, generation, key.Element, key.Pseudo, key.Mode);
 
     private void StoreIfCurrent<TValue>(
-        IDictionary<(DomElement Element, RenderMode Mode), TValue> cache,
-        (DomElement Element, RenderMode Mode) key, TValue value, int generation) =>
-        StoreIfCurrent(cache, key, value, generation, key.Element, null, key.Mode);
+        StyleMemos memos,
+        IDictionary<(DomElement Element, StyleCacheMode Mode), TValue> cache,
+        (DomElement Element, StyleCacheMode Mode) key, TValue value, int generation) =>
+        StoreIfCurrent(memos, cache, key, value, generation, key.Element, null, key.Mode);
 
-    private void StoreIfCurrent<TKey, TValue>(IDictionary<TKey, TValue> cache, TKey key, TValue value,
-        int generation, DomElement element, string? pseudo, RenderMode mode)
+    private void StoreIfCurrent<TKey, TValue>(StyleMemos memos, IDictionary<TKey, TValue> cache, TKey key, TValue value,
+        int generation, DomElement element, string? pseudo, StyleCacheMode mode)
         where TKey : notnull
     {
         lock (_sync)
         {
-            if (generation != _cacheGeneration)
+            if (generation != _cacheGeneration || memos.Evicted)
                 return;
 
             if (pseudo is not null || mode != default)
             {
-                if (!_cacheVariants.TryGetValue(element, out var variants))
-                    _cacheVariants[element] = variants = [];
+                if (!memos.Variants.TryGetValue(element, out var variants))
+                    memos.Variants[element] = variants = [];
 
                 variants.Add((pseudo, mode));
             }

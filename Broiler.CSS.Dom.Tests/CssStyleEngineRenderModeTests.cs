@@ -221,6 +221,109 @@ public sealed class CssStyleEngineRenderModeTests
         Assert.Same(screen, engine.GetLayerOrder());
     }
 
+    [Fact]
+    public void Print_Style_Memos_Evict_Old_Sizes_And_Keep_Screen_Snapshots()
+    {
+        var (engine, div) = Build("""
+            div { color: var(--ink, blue) }
+            @media print and (height > 700px) {
+                @property --ink { syntax: "<color>"; inherits: false; initial-value: red; }
+            }
+            """);
+
+        var screen = engine.GetComputedStyle(div);
+        var screenCount = engine.MemoizedComputedStyleCount;
+        var oldest = Print(750, "red");
+        var perSize = engine.MemoizedComputedStyleCount - screenCount;
+
+        for (var height = 600; height < 615; height++)
+            Print(height, "blue");
+
+        Assert.Equal(screenCount + 8 * perSize, engine.MemoizedComputedStyleCount);
+        var recent = Print(614, "blue");
+        var rebuilt = Print(750, "red");
+        Assert.NotSame(oldest.Computed, rebuilt.Computed);
+        Assert.NotSame(oldest.Renderer, rebuilt.Renderer);
+        var revisited = Print(614, "blue");
+        Assert.Same(recent.Computed, revisited.Computed);
+        Assert.Same(recent.Renderer, revisited.Renderer);
+        Assert.Same(screen, engine.GetComputedStyle(div));
+
+        engine.InvalidateComputedStyleCaches(new HashSet<DomElement> { div });
+        Print(800, "red");
+        Assert.NotSame(rebuilt.Computed, Print(750, "red").Computed);
+
+        (CssComputedStyle Computed, IReadOnlyDictionary<string, string> Renderer) Print(int height, string color)
+        {
+            using var print = CssPagedMedia.Pin(500, height);
+            var style = engine.GetComputedStyle(div);
+            var renderer = engine.GetCascadedStyle(div);
+            Assert.Equal(color, style.GetPropertyValue("color"));
+            Assert.Equal(color, renderer["color"]);
+            Assert.Equal(color, engine.GetSparseComputedStyle(div, sparseInheritance: true)["color"]);
+            return (style, renderer);
+        }
+    }
+
+    [Fact]
+    public void Recently_Read_Print_Sizes_Survive_A_Stream_Of_One_Off_Sizes()
+    {
+        var (engine, div) = Build("div { color: blue } @media print and (width > 550px) { div { color: red } }");
+        var screen = engine.GetComputedStyle(div);
+        var screenCount = engine.MemoizedComputedStyleCount;
+        var hot = Print(500);
+        var perSize = engine.MemoizedComputedStyleCount - screenCount;
+        var oldestOneOff = Print(600);
+
+        for (var width = 601; width < 640; width++)
+        {
+            Assert.Equal("red", Print(width).GetPropertyValue("color"));
+            Assert.Same(hot, Print(500));
+        }
+
+        Assert.Equal(screenCount + 8 * perSize, engine.MemoizedComputedStyleCount);
+        Assert.NotSame(oldestOneOff, Print(600));
+        Assert.Same(screen, engine.GetComputedStyle(div));
+
+        CssComputedStyle Print(int width)
+        {
+            using var print = CssPagedMedia.Pin(width, 750);
+            return engine.GetComputedStyle(div);
+        }
+    }
+
+    [Fact]
+    public void An_In_Flight_Cascade_Does_Not_Publish_Into_A_Rebuilt_Print_Group()
+    {
+        var (engine, div) = Build("div { color: red }");
+        var other = div.OwnerDocument!.CreateElement("div");
+        div.ParentElement!.AppendChild(other);
+        var churned = false;
+        engine.SetInlineStyleSource(element =>
+        {
+            if (ReferenceEquals(element, div) && !churned)
+            {
+                churned = true;
+                for (var width = 600; width < 610; width++)
+                {
+                    using var otherPrint = CssPagedMedia.Pin(width, 750);
+                    engine.GetComputedStyle(other);
+                }
+            }
+
+            return null;
+        });
+
+        using var print = CssPagedMedia.Pin(500, 750);
+        var first = engine.GetComputedStyle(div);
+        var rebuilt = engine.GetComputedStyle(div);
+        Assert.True(churned);
+        Assert.Equal("red", first.GetPropertyValue("color"));
+        Assert.Equal("red", rebuilt.GetPropertyValue("color"));
+        Assert.NotSame(first, rebuilt);
+        Assert.Same(rebuilt, engine.GetComputedStyle(div));
+    }
+
     private static CssCascadeLayerOrder PrintLayers(CssStyleEngine engine, int width, int height)
     {
         using var print = CssPagedMedia.Pin(width, height);

@@ -1,5 +1,4 @@
 using System;
-using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
@@ -28,7 +27,7 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
 {
     private readonly CssSelectorMatcher _matcher = new(stateProvider);
     // Guards the fields that are read-modify-written as a unit — _sheets, _observedDocuments,
-    // _registrations, _cacheGeneration, _hasMemoizedResults, _sheetGeneration, and the rule index. The engine is
+    // the style memo groups, _cacheGeneration, _hasMemoizedResults, _sheetGeneration, and the rule index. The engine is
     // re-entered concurrently: the HtmlBridge's GetComputedProps routes through this engine's
     // sparse projection, and JS continuations dispatched on ThreadPool threads run that
     // computed-style/geometry work concurrently with the main-thread layout pass — a plain
@@ -41,7 +40,7 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
     // Stylesheet snapshots + the cache-store generation guard make the lock-free compute window
     // self-consistent.
     //
-    // The four memo caches below are NOT under this lock any more (multithreading item #12,
+    // The style memo lookups are NOT under this lock any more (multithreading item #12,
     // "shard the caches"). They were, and that made every cache probe on the cascade's hot path a
     // Monitor acquire — tolerable when one thread cascades, and the whole cost of the exercise once
     // N threads do, because a probe is the shortest possible critical section and therefore the one
@@ -61,58 +60,18 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
     // would otherwise keep reading each other's results between invalidations.
     // A visited link's visited style is a cascade of its own (CssVisitedLinkMatching), keyed apart like
     // the others; the rule index does not depend on it, so it is built without it.
+    private readonly record struct PrintPageSize(int Width, int Height);
+
     private readonly record struct RenderMode(bool QuirksMode, int PageWidth, int PageHeight, bool VisitedLinks)
     {
+        public PrintPageSize? PrintSize => PageWidth > 0 ? new(PageWidth, PageHeight) : null;
+        public StyleCacheMode CacheMode => new(QuirksMode, VisitedLinks);
+
         public static RenderMode Current => CssPagedMedia.Active
             ? new RenderMode(CssDocumentMode.QuirksMode, CssPagedMedia.Width, CssPagedMedia.Height, CssVisitedLinkMatching.Active)
             : new RenderMode(CssDocumentMode.QuirksMode, 0, 0, CssVisitedLinkMatching.Active);
     }
 
-    private readonly ConcurrentDictionary<(DomElement Element, string? Pseudo, RenderMode Mode), CssComputedStyle> _cache = new();
-    // Sparse computed-style memo: the specified + sparse-inheritance projection (no
-    // initial-value backfill) that the HtmlBridge's GetComputedProps consumes. Keyed by
-    // element (principal box; pseudo-elements are not on this recursion). Cleared with
-    // _cache in InvalidateAll, so it shares the exact same correctness lifecycle.
-    private readonly ConcurrentDictionary<(DomElement Element, string? Pseudo, RenderMode Mode), CssComputedStyle> _sparseCache = new();
-    // Memoizes the declared cascade winners (stylesheets + optional inline) per
-    // (element, pseudo, includeInline). The declared cascade is the hot inner step
-    // shared by every GetComputedStyle/GetCascadedStyle/GetCascadedDeclaredValues
-    // query — for a single box projection it is re-derived many times over — and,
-    // unlike the computed-style _cache, was previously recomputed from scratch each
-    // time (linear selector scan of every UA + author rule). Cleared alongside
-    // _cache in InvalidateAll, so it shares the exact same correctness lifecycle.
-    private readonly ConcurrentDictionary<(DomElement Element, string? Pseudo, bool IncludeInline, RenderMode Mode), CascadedDeclarations> _declaredCascadeCache = [];
-    // Memoizes the renderer-facing cascade projection — GetCascadedStyle's whole result, not just
-    // the declared winners _declaredCascadeCache holds. Everything between the two (custom-property
-    // and var() resolution, CSS-wide keywords, shorthand expansion, attr() substitution, relative
-    // font-weight) was recomputed on every call, and one render calls it once per box, so within a
-    // single render this memo saves nothing by itself. It exists as the *store* item #12's warm pass
-    // writes into: the renderer resolves every element's cascade on N threads before the box walk,
-    // and the box walk then reads results instead of computing them. Same lifecycle and same
-    // generation guard as the sibling caches. The returned map is shared and read-only to callers.
-    private readonly ConcurrentDictionary<(DomElement Element, string? Pseudo, bool IncludeInline, RenderMode Mode), IReadOnlyDictionary<string, string>> _cascadedStyleCache = [];
-    // Each element's resolved custom properties (GetResolvedCustomProperties): its parent's map and its
-    // own cascade, finalized. Every descendant's map starts from it, so without the memo each element's
-    // styles rebuilt the maps of all its ancestors. Same lifecycle and generation guard as the others.
-    private readonly ConcurrentDictionary<(DomElement Element, RenderMode Mode), IReadOnlyDictionary<string, string>> _customPropertyCache = new();
-    // The color of the text of the elements that one inside them has asked for (DeclaredTextColor). Without
-    // the memo each would look for it up to the nearest ancestor that declares one. Same lifecycle and
-    // generation guard as the others.
-    private readonly ConcurrentDictionary<(DomElement Element, RenderMode Mode), string?> _textColorCache = new();
-    // Whether their color scheme is a dark one (IsDark), for the same reason.
-    private readonly ConcurrentDictionary<(DomElement Element, RenderMode Mode), bool> _darkSchemeCache = new();
-    // And their font size in the renderer (RendererFontSizeOf), for the same reason.
-    private readonly ConcurrentDictionary<(DomElement Element, RenderMode Mode), CssFontSize> _fontSizeCache = new();
-    // The flow that elements pass down to their children (FlowOf), by render mode. Most documents declare
-    // none, and without the memo each element with a flow-relative property and each size container would
-    // mean a walk up to the root. Same lifecycle and generation guard as the others, but not sharded, and
-    // guarded by _sync: a cascade or a container asks once at most, so that to fill and to clear a
-    // ConcurrentDictionary would cost more than the lock does.
-    private readonly Dictionary<(DomElement Element, RenderMode Mode), CssFlow> _flows = [];
-
-    // Under _sync, track only keys beyond the usual principal box in continuous standards mode.
-    // Targeted invalidation can remove the usual keys directly and look up the rest by element.
-    private readonly Dictionary<DomElement, HashSet<(string? Pseudo, RenderMode Mode)>> _cacheVariants = [];
     // Bumped by InvalidateAll; a declared-cascade computation captures it up front and
     // only memoizes its result if it is unchanged at the end, so a mid-cascade
     // stylesheet re-sync (host callback during selector matching, see the _sheets
@@ -334,8 +293,10 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
         ObserveDocument(element);
 
         var normalizedPseudo = NormalizePseudoElement(pseudoElement);
-        var key = (element, normalizedPseudo, RenderMode.Current);
-        if (_cache.TryGetValue(key, out var cached))
+        var mode = RenderMode.Current;
+        var memos = StyleMemosFor(mode);
+        var key = (element, normalizedPseudo, mode.CacheMode);
+        if (memos.Computed.TryGetValue(key, out var cached))
             return cached;
 
         // Computed outside any lock: ComputeStyle re-enters the host (selector matching → DOM
@@ -345,7 +306,7 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
         // stored, it would outlive the InvalidateAll that should have discarded it.
         var generation = CaptureCacheGeneration();
         var snapshot = ComputeStyle(element, normalizedPseudo, []);
-        StoreIfCurrent(_cache, key, snapshot, generation);
+        StoreIfCurrent(memos, memos.Computed, key, snapshot, generation);
         return snapshot;
     }
 
@@ -452,7 +413,9 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
         var declared = GetCascadedDeclarationMap(element, NormalizePseudoElement(pseudoElement), includeInlineStyle: false);
         // A copy, as the memoized map is shared, without the longhands of a shorthand with a var(). Only the
         // shorthand itself has a value while it is pending: its text.
-        var values = new Dictionary<string, string>(declared.Values, StringComparer.OrdinalIgnoreCase);
+        var values = declared.Values is SmallPropertyMap small
+            ? small.Copy()
+            : new Dictionary<string, string>(declared.Values, StringComparer.OrdinalIgnoreCase);
         foreach (var longhand in declared.Pending?.Keys ?? [])
         {
             if (values[longhand].Length == 0)
@@ -535,27 +498,19 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
 
         ObserveDocument(element);
 
-        var key = (element, NormalizePseudoElement(pseudoElement), includeInlineStyle, RenderMode.Current);
-        if (_cascadedStyleCache.TryGetValue(key, out var cached))
+        var mode = RenderMode.Current;
+        var memos = StyleMemosFor(mode);
+        var key = (element, NormalizePseudoElement(pseudoElement), includeInlineStyle, mode.CacheMode);
+        if (memos.Cascaded.TryGetValue(key, out var cached))
             return cached;
 
         var generation = CaptureCacheGeneration();
-        var computed = ComputeCascadedStyle(key.element, key.Item2, [], key.includeInlineStyle);
-
-        // A visited link, and what is inside it, take their colours from the visited style.
-        if (!CssVisitedLinkMatching.Active && IsInsideVisitedLink(element))
-        {
-            Dictionary<string, string> visited;
-            using (CssVisitedLinkMatching.Enter())
-                visited = ComputeCascadedStyle(key.element, key.Item2, [], key.includeInlineStyle);
-
-            TakeVisitedColors(computed, visited);
-        }
+        var computed = CreateRendererSnapshot(key.element, key.Item2, key.includeInlineStyle);
 
         // Same guard as GetCascadedDeclarationMap, and for the same reason: selector matching can
         // call back into the host mid-cascade and re-sync the stylesheets, so a result derived from
         // the pre-re-sync sheets must not be published.
-        StoreIfCurrent(_cascadedStyleCache, key, computed, generation);
+        StoreIfCurrent(memos, memos.Cascaded, key, computed, generation);
         return computed;
     }
 
@@ -660,11 +615,12 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
     private static readonly IReadOnlyDictionary<string, string> EmptyReadOnlyMap =
         new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
 
-    private Dictionary<string, string> ComputeCascadedStyle(
+    private void ComputeCascadedStyle(
         DomElement element,
         string? pseudoElement,
         HashSet<DomElement> ancestorsInProgress,
-        bool includeInlineStyle)
+        bool includeInlineStyle,
+        Dictionary<string, string> scratch)
     {
         // Parent computed style — used only to resolve the CSS-wide keywords and a relative
         // font-weight, never to backfill inherited properties (the renderer's own InheritStyle
@@ -675,8 +631,10 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
 
         // 1. Cascade declarations from all registered stylesheets and, when requested,
         // the inline declaration block at author origin with inline specificity.
+        var cascade = GetCascadedDeclarationMap(element, pseudoElement, includeInlineStyle);
+
         // 2. Custom properties: inheritance, registered defaults, var().
-        var computed = CreateStyleMap(element, pseudoElement, includeInlineStyle, hasInitials: true, shareCustomProperties: false, out _);
+        var computed = CreateStyleMap(element, pseudoElement, cascade, hasInitials: true, shareCustomProperties: false, out _, scratch: scratch);
 
         // 3. Shorthand expansion, for a shorthand with a vendor prefix. The cascade has set the longhands of
         // the others. It fills in every longhand that is missing, so it comes before step 4, which removes
@@ -709,7 +667,6 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
         GiveListStyleOnce(computed);
 
         // 7. Last, as what a size inherits is that of the same physical name.
-        var cascade = GetCascadedDeclarationMap(element, pseudoElement, includeInlineStyle);
         NameForRenderer(computed, cascade);
         ResolveCurrentColorForRenderer(computed, element, pseudoElement);
         FitFontSizeToFamily(computed, declaredFontSize, element, pseudoElement);
@@ -718,8 +675,6 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
         {
             ResolveFontRelativeLengths(computed, fontSize);
         }
-
-        return computed;
     }
 
     /// <summary>
@@ -1039,13 +994,15 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
 
     private CssComputedStyle GetComputedStyleInternal(DomElement element, HashSet<DomElement> ancestorsInProgress)
     {
-        var key = (element, (string?)null, RenderMode.Current);
-        if (_cache.TryGetValue(key, out var cached))
+        var mode = RenderMode.Current;
+        var memos = StyleMemosFor(mode);
+        var key = (element, (string?)null, mode.CacheMode);
+        if (memos.Computed.TryGetValue(key, out var cached))
             return cached;
 
         var generation = CaptureCacheGeneration();
         var snapshot = ComputeStyle(element, pseudoElement: null, ancestorsInProgress);
-        StoreIfCurrent(_cache, key, snapshot, generation);
+        StoreIfCurrent(memos, memos.Computed, key, snapshot, generation);
         return snapshot;
     }
 
@@ -1055,15 +1012,17 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
     private CssComputedStyle GetSparseComputedStyleInternal(
         DomElement element, HashSet<DomElement> ancestorsInProgress)
     {
-        var key = (element, (string?)null, RenderMode.Current);
-        if (_sparseCache.TryGetValue(key, out var cached))
+        var mode = RenderMode.Current;
+        var memos = StyleMemosFor(mode);
+        var key = (element, (string?)null, mode.CacheMode);
+        if (memos.Sparse.TryGetValue(key, out var cached))
             return cached;
 
         var generation = CaptureCacheGeneration();
         var computed = ComputeStyle(
             element, pseudoElement: null, ancestorsInProgress,
             backfillInitials: false, sparseInheritance: true);
-        StoreIfCurrent(_sparseCache, key, computed, generation);
+        StoreIfCurrent(memos, memos.Sparse, key, computed, generation);
         return computed;
     }
 
@@ -1095,8 +1054,10 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
         var parentStyle = new Lazy<IReadOnlyDictionary<string, string>?>(parentProps);
 
         // 1-2. Stylesheet and inline declarations share one origin-aware cascade.
+        var cascade = GetCascadedDeclarationMap(element, pseudoElement, includeInlineStyle: true);
+
         // 3. Custom properties: resolve inheritance, registered defaults, and var().
-        var computed = CreateStyleMap(element, pseudoElement, includeInlineStyle: true, hasInitials: backfillInitials,
+        var computed = CreateStyleMap(element, pseudoElement, cascade, hasInitials: backfillInitials,
             shareCustomProperties: true, out var sharedCustomProperties,
             room: backfillInitials ? CommonInitialValues.Length : CommonInheritedProperties.Length);
 
@@ -1115,7 +1076,6 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
         ExpandAll(computed, pseudoElement, parentStyle);
 
         // 4b. Inheritance of the properties that few elements declare.
-        var cascade = GetCascadedDeclarationMap(element, pseudoElement, includeInlineStyle: true);
         var rareNames = InheritRareProperties(computed, cascade.RareNames, reset, parent,
             leavesAttributes: sparseInheritance && element.NamespaceUri == DomNamespaces.Svg);
 
@@ -1221,13 +1181,13 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
     private Dictionary<string, string> CreateStyleMap(
         DomElement element,
         string? pseudoElement,
-        bool includeInlineStyle,
+        CascadedDeclarations cascade,
         bool hasInitials,
         bool shareCustomProperties,
         out IReadOnlyDictionary<string, string>? sharedCustomProperties,
-        int room = 0)
+        int room = 0,
+        Dictionary<string, string>? scratch = null)
     {
-        var cascade = GetCascadedDeclarationMap(element, pseudoElement, includeInlineStyle);
         var (declared, pending, slots, _, _) = cascade;
         var customProperties = GetResolvedCustomProperties(element, pseudoElement, cascade);
         // An attr() in a custom property is resolved against this element during computation.
@@ -1236,7 +1196,9 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
             ? customProperties
             : null;
         var customPropertyCount = sharedCustomProperties is null ? customProperties.Count : 0;
-        var map = new Dictionary<string, string>(declared.Count + customPropertyCount + room, StringComparer.OrdinalIgnoreCase);
+        var capacity = declared.Count + customPropertyCount + room;
+        var map = scratch ?? new Dictionary<string, string>(capacity, StringComparer.OrdinalIgnoreCase);
+        scratch?.EnsureCapacity(capacity);
         PendingShorthand? substituted = null;
         string? shorthandValue = null;
         Longhand[] longhands = [];
@@ -1526,7 +1488,7 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
     /// engine's current cache generation. The returned map is shared and must be treated
     /// as read-only by callers. The memo is cleared by <see cref="InvalidateAll"/> on any
     /// stylesheet / environment / document-mutation change — the same lifecycle that
-    /// governs the computed-style <see cref="_cache"/> — and a generation guard skips
+    /// governs the computed-style <see cref="StyleMemos.Computed"/> — and a generation guard skips
     /// caching a result whose computation raced an invalidation.
     /// </summary>
     private CascadedDeclarations GetCascadedDeclarationMap(
@@ -1536,8 +1498,9 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
     {
         // The mode is captured once: it keys the memo, and it selects the rule index built under it.
         var mode = RenderMode.Current;
-        var key = (element, pseudoElement, includeInlineStyle, mode);
-        if (_declaredCascadeCache.TryGetValue(key, out var cached))
+        var memos = StyleMemosFor(mode);
+        var key = (element, pseudoElement, includeInlineStyle, mode.CacheMode);
+        if (memos.Declared.TryGetValue(key, out var cached))
             return cached;
 
         // Captured before the inline style and the sheets are read, so that the store below can
@@ -1555,7 +1518,7 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
         // Only memoize when no invalidation occurred while this cascade was computed: a host
         // re-sync (see the snapshot note in ComputeCascadedDeclarationMap) bumps the generation and
         // clears the cache, so a result derived from the pre-re-sync sheet snapshot is stale.
-        StoreIfCurrent(_declaredCascadeCache, key, map, generation);
+        StoreIfCurrent(memos, memos.Declared, key, map, generation);
         return map;
     }
 
@@ -1613,7 +1576,7 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
         if (ruleIndex is not null)
         {
             // Only the rules whose key this element carries, in document order (roadmap item #11).
-            var candidates = new List<int>();
+            var candidates = winners.Candidates;
             ruleIndex.CollectCandidates(element, candidates);
             // Recursive cascades resolve their own conditions for their own element or pseudo-element.
             Dictionary<CssCascadeRuleIndex.ContainerCondition, bool>? containerResults = null;
@@ -1685,7 +1648,14 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
     private static CascadedDeclarations DeclarationsOf(
         CascadeWinners winners, IReadOnlyList<LogicalName>? logical)
     {
-        var map = new Dictionary<string, string>(winners.Count, StringComparer.OrdinalIgnoreCase);
+        if (winners.Count == 0)
+            return new CascadedDeclarations(SmallPropertyMap.Empty, null, null, logical, DeclaresAll: false);
+
+        var entries = winners.Count <= SmallPropertyMap.MaxCount
+            ? new KeyValuePair<string, string>[winners.Count]
+            : null;
+        var map = entries is null ? new Dictionary<string, string>(winners.Count, StringComparer.OrdinalIgnoreCase) : null;
+        var index = 0;
         Dictionary<string, PendingShorthand>? pending = null;
         Dictionary<string, CascadeSlot>? slots = null;
         List<string>? rareNames = null;
@@ -1693,7 +1663,11 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
         foreach (var (prop, head) in winners)
         {
             var current = head.RollBack();
-            map[prop] = current.Value;
+            if (entries is not null)
+                entries[index++] = new(prop, current.Value);
+            else
+                map!.Add(prop, current.Value);
+
             if (RareInitialValues.ContainsKey(prop))
                 (rareNames ??= []).Add(prop);
             if (current.Shorthand is { } shorthand)
@@ -1702,7 +1676,8 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
                 (slots ??= new(StringComparer.OrdinalIgnoreCase)).Add(prop, current);
         }
 
-        return new CascadedDeclarations(map, pending, slots, logical, declaresAll) { RareNames = rareNames ?? (IReadOnlyList<string>)[] };
+        IReadOnlyDictionary<string, string> values = entries is null ? map! : new SmallPropertyMap(entries);
+        return new CascadedDeclarations(values, pending, slots, logical, declaresAll) { RareNames = rareNames ?? (IReadOnlyList<string>)[] };
     }
 
     /// <summary>
@@ -2285,8 +2260,11 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
     private sealed class CascadeWinners() : Dictionary<string, CascadeSlot>(StringComparer.OrdinalIgnoreCase)
     {
         private const int MaxReusableSlots = 128;
+        private const int MaxReusableCandidateCapacity = 512;
         private readonly List<CascadeSlot> _slots = [];
         private int _used;
+
+        public List<int> Candidates { get; } = [];
 
         public CascadeSlot NewSlot(string name, string value, PendingShorthand? shorthand,
             int rank, int layerIndex, int specificity, int proximity, int order)
@@ -2303,6 +2281,10 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
         {
             if (_slots.Count > MaxReusableSlots)
                 return false;
+
+            Candidates.Clear();
+            if (Candidates.Capacity > MaxReusableCandidateCapacity)
+                Candidates.Capacity = 0;
 
             Clear();
             for (var i = 0; i < _used; i++)

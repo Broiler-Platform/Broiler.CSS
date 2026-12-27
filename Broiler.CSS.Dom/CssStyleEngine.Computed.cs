@@ -31,13 +31,6 @@ public sealed partial class CssStyleEngine
     private readonly record struct PropertyRule(
         string Name, CustomPropertyRegistration Registration, CssOrigin Origin, int LayerIndex);
 
-    // The @property registrations for _sheetGeneration, one set per render mode, like the rule indexes and for
-    // the same reason: one in an @media or @supports group counts only where the group applies, and so does a layer
-    // that is named there. A change to a document leaves them alone. Guarded by _sync; a set does not change once
-    // it is built.
-    private readonly Dictionary<RenderMode, Dictionary<string, CustomPropertyRegistration>> _registrations = [];
-    private int _registrationsGeneration = -1;
-
     private static readonly Regex LengthAttrFunctionPattern = LengthAttrRegex();
 
     // ---- @property registrations ------------------------------------------
@@ -51,13 +44,14 @@ public sealed partial class CssStyleEngine
         // here calls back into the host.
         lock (_sync)
         {
-            if (_registrationsGeneration != _sheetGeneration)
+            var memos = StyleMemosFor(mode);
+            if (memos.RegistrationsGeneration != _sheetGeneration)
             {
-                _registrations.Clear();
-                _registrationsGeneration = _sheetGeneration;
+                memos.Registrations.Clear();
+                memos.RegistrationsGeneration = _sheetGeneration;
             }
 
-            if (_registrations.TryGetValue(mode, out var current))
+            if (memos.Registrations.TryGetValue(mode.QuirksMode, out var current))
                 return current;
 
             var ruleIndex = GetOrBuildRuleIndex(mode);
@@ -78,7 +72,7 @@ public sealed partial class CssStyleEngine
             foreach (var rule in rules.OrderBy(static rule => rule.Origin).ThenBy(static rule => rule.LayerIndex))
                 registrations[rule.Name] = rule.Registration;
 
-            _registrations[mode] = registrations;
+            memos.Registrations[mode.QuirksMode] = registrations;
             return registrations;
         }
     }
@@ -228,20 +222,30 @@ public sealed partial class CssStyleEngine
     private IReadOnlyDictionary<string, string> GetResolvedCustomProperties(DomElement element,
         Dictionary<string, CustomPropertyRegistration> registrations)
     {
-        var mode = RenderMode.Current;
-        if (_customPropertyCache.TryGetValue((element, mode), out var cached))
+        var renderMode = RenderMode.Current;
+        var memos = StyleMemosFor(renderMode);
+        var mode = renderMode.CacheMode;
+        if (memos.CustomProperties.TryGetValue((element, mode), out var cached))
             return cached;
 
         // Captured before any ancestor's map is read, so that a map derived from one an invalidation
         // made stale is returned but never stored.
         var generation = CaptureCacheGeneration();
 
+        var parent = ParentOf(element);
+        if (parent is null)
+            return ResolveAndStore(element, EmptyReadOnlyMap);
+
+        // A parent styled earlier already supplies the complete inherited map.
+        if (memos.CustomProperties.TryGetValue((parent, mode), out var parentMap))
+            return ResolveAndStore(element, parentMap);
+
         var chain = new List<DomElement>();
         var seen = new HashSet<DomElement>(ReferenceEqualityComparer.Instance);
         IReadOnlyDictionary<string, string>? inherited = null;
         for (var current = element; current is not null && seen.Add(current); current = ParentOf(current))
         {
-            if (_customPropertyCache.TryGetValue((current, mode), out var known))
+            if (memos.CustomProperties.TryGetValue((current, mode), out var known))
             {
                 inherited = known;
                 break;
@@ -252,14 +256,18 @@ public sealed partial class CssStyleEngine
 
         var resolved = inherited ?? EmptyReadOnlyMap;
         for (var index = chain.Count - 1; index >= 0; index--)
-        {
-            Interlocked.Increment(ref _customPropertyResolutionCount);
-            var declared = GetCascadedDeclarationMap(chain[index], pseudoElement: null, includeInlineStyle: true);
-            resolved = ResolveCustomProperties(declared, resolved, registrations);
-            StoreIfCurrent(_customPropertyCache, (chain[index], mode), resolved, generation);
-        }
+            resolved = ResolveAndStore(chain[index], resolved);
 
         return resolved;
+
+        IReadOnlyDictionary<string, string> ResolveAndStore(DomElement current, IReadOnlyDictionary<string, string> inherited)
+        {
+            Interlocked.Increment(ref _customPropertyResolutionCount);
+            var declared = GetCascadedDeclarationMap(current, pseudoElement: null, includeInlineStyle: true);
+            var result = ResolveCustomProperties(declared, inherited, registrations);
+            StoreIfCurrent(memos, memos.CustomProperties, (current, mode), result, generation);
+            return result;
+        }
     }
 
     /// <summary>How many elements' custom properties have been resolved: a test's measure of the memo.</summary>
@@ -268,11 +276,26 @@ public sealed partial class CssStyleEngine
     private int _customPropertyResolutionCount;
 
     /// <summary>How many different custom-property maps are memoized: a test's measure of their sharing.</summary>
-    internal int DistinctCustomPropertyMapCount =>
-        _customPropertyCache.Values.Distinct(ReferenceEqualityComparer.Instance).Count();
+    internal int DistinctCustomPropertyMapCount
+    {
+        get
+        {
+            lock (_sync)
+                return _screenStyleMemos.CustomProperties.Values
+                    .Concat(_printStyleMemos.Values.SelectMany(static node => node.Value.CustomProperties.Values))
+                    .Distinct(ReferenceEqualityComparer.Instance).Count();
+        }
+    }
 
     /// <summary>How many computed styles are memoized: a test's measure of which ones a query needed.</summary>
-    internal int MemoizedComputedStyleCount => _cache.Count;
+    internal int MemoizedComputedStyleCount
+    {
+        get
+        {
+            lock (_sync)
+                return _screenStyleMemos.Computed.Count + _printStyleMemos.Values.Sum(static node => node.Value.Computed.Count);
+        }
+    }
 
     /// <summary>
     /// The resolved custom properties of an element or a pseudo-element: <paramref name="parentResolved"/>,

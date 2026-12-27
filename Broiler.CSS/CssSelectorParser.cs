@@ -1,19 +1,59 @@
 using System;
 using System.Buffers;
 using System.Collections.Generic;
-using System.Linq;
 
 namespace Broiler.CSS;
 
 public static class CssSelectorParser
 {
-    public static CssSelectorList Parse(string? source)
+    public static CssSelectorList Parse(string? source) => Parse(source, out _);
+
+    internal static CssSelectorList Parse(string? source, out bool hasEmptyEntry)
     {
-        var selectors = CssSyntax.SplitTopLevel(source ?? string.Empty, ',')
-            .Select(static selector => CssSyntax.TrimPreservingEscapes(selector))
-            .Where(static selector => selector.Length > 0)
-            .Select(static selector => new CssSelector(selector, CalculateSpecificity(selector)));
-        return new CssSelectorList(selectors);
+        hasEmptyEntry = false;
+        source ??= string.Empty;
+        if (!source.Contains(','))
+        {
+            var selector = CssSyntax.TrimPreservingEscapes(source);
+            if (selector.Length == 0)
+            {
+                hasEmptyEntry = CssSyntax.IsOnlyWhitespace(source);
+                return CssSelectorList.Empty;
+            }
+
+            return CssSelectorList.FromSingle(new CssSelector(selector, CalculateComplexSpecificity(selector, out _)));
+        }
+
+        CssSelector? first = null;
+        List<CssSelector>? selectors = null;
+        var position = 0;
+        while (position <= source.Length)
+        {
+            var entry = ReadListEntry(source, ref position);
+            var text = CssSyntax.TrimWhitespacePreservingEscapes(entry);
+            if (text.IsEmpty)
+            {
+                hasEmptyEntry |= CssSyntax.IsOnlyWhitespace(entry);
+                continue;
+            }
+
+            // ReadListEntry has already found the top-level boundary. Commas belonging to a
+            // functional pseudo-class are handled when calculating that argument's specificity.
+            // URL recognition looks behind the name, so an entry beginning with url( can tokenize
+            // differently after it is detached from the preceding source.
+            var specificity = text.StartsWith("url(", StringComparison.OrdinalIgnoreCase)
+                ? CalculateListSpecificity(text, isForgiving: false, out _)
+                : CalculateComplexSpecificity(text, out _);
+            var selector = new CssSelector(text.ToString(), specificity);
+            if (first is null)
+                first = selector;
+            else
+                (selectors ??= [first]).Add(selector);
+        }
+
+        if (selectors is not null)
+            return CssSelectorList.FromOwnedList(selectors);
+        return first is null ? CssSelectorList.Empty : CssSelectorList.FromSingle(first);
     }
 
     public static CssSpecificity CalculateSpecificity(string? selector) =>
@@ -53,7 +93,7 @@ public static class CssSelectorParser
     /// Whether <paramref name="selector"/> names <c>:scope</c>, wherever that is: like the nesting selector, it
     /// counts in an argument too, and even in one that is not valid.
     /// </summary>
-    internal static bool NamesScope(string selector)
+    internal static bool NamesScope(ReadOnlySpan<char> selector)
     {
         // Hardly any has a colon.
         if (!selector.Contains(':'))
@@ -74,8 +114,10 @@ public static class CssSelectorParser
                     var isPseudoElement = index + 1 < selector.Length && selector[index + 1] == ':';
                     var nameStart = index + (isPseudoElement ? 2 : 1);
                     index = ConsumeName(selector, nameStart);
-                    if (!isPseudoElement && RendererStyleQueries.UnescapeIdentifier(selector[nameStart..index])
-                            .Equals("scope", StringComparison.OrdinalIgnoreCase))
+                    var name = selector[nameStart..index];
+                    if (!isPseudoElement && (name.Equals("scope", StringComparison.OrdinalIgnoreCase) ||
+                        (name.Contains('\\') && RendererStyleQueries.UnescapeIdentifier(name.ToString())
+                            .Equals("scope", StringComparison.OrdinalIgnoreCase))))
                         return true;
                     break;
                 default:
@@ -94,13 +136,26 @@ public static class CssSelectorParser
     /// weighs what <c>p</c> does, and so does the <c>&amp;</c> of a rule nested in <c>p, #a::before</c>.
     /// </param>
     /// <param name="namesPseudoElement">Whether a selector that is not dropped names one.</param>
-    private static CssSpecificity CalculateListSpecificity(string? list, bool isForgiving, out bool namesPseudoElement)
+    private static CssSpecificity CalculateListSpecificity(ReadOnlySpan<char> list, bool isForgiving, out bool namesPseudoElement)
     {
-        var maximum = default(CssSpecificity);
         namesPseudoElement = false;
-        foreach (var candidate in CssSyntax.SplitTopLevel(list ?? string.Empty, ','))
+        if (list.IsEmpty)
+            return default;
+
+        if (!list.Contains(','))
         {
-            var specificity = CalculateComplexSpecificity(candidate, out var candidateNamesOne);
+            var specificity = CalculateComplexSpecificity(list, out var candidateNamesOne);
+            if (isForgiving && candidateNamesOne)
+                return default;
+            namesPseudoElement = candidateNamesOne;
+            return specificity;
+        }
+
+        var maximum = default(CssSpecificity);
+        var position = 0;
+        while (position <= list.Length)
+        {
+            var specificity = CalculateComplexSpecificity(ReadListEntry(list, ref position), out var candidateNamesOne);
             if (isForgiving && candidateNamesOne)
                 continue;
             namesPseudoElement |= candidateNamesOne;
@@ -110,16 +165,38 @@ public static class CssSelectorParser
         return maximum;
     }
 
-    private static CssSpecificity CalculateComplexSpecificity(string selector, out bool namesPseudoElement)
+    internal static bool HasEmptyEntry(ReadOnlySpan<char> list)
+    {
+        var position = 0;
+        while (position <= list.Length)
+        {
+            if (CssSyntax.IsOnlyWhitespace(ReadListEntry(list, ref position)))
+                return true;
+        }
+
+        return false;
+    }
+
+    internal static ReadOnlySpan<char> ReadListEntry(ReadOnlySpan<char> list, scoped ref int position, bool hasComma = true)
+    {
+        var separator = hasComma ? CssSyntax.FindTopLevelSeparator(list, ',', position) : -1;
+        var end = separator < 0 ? list.Length : separator;
+        var entry = list[position..end];
+        position = end + 1;
+        return entry;
+    }
+
+    private static CssSpecificity CalculateComplexSpecificity(ReadOnlySpan<char> selector, out bool namesPseudoElement)
     {
         var total = default(CssSpecificity);
         namesPseudoElement = false;
-        foreach (var compound in SplitCompounds(selector))
-            total += CalculateCompoundSpecificity(compound, ref namesPseudoElement);
+        var position = 0;
+        while (ReadCompound(selector, ref position, out var compound))
+            total += CalculateCompoundSpecificity(selector[compound], ref namesPseudoElement);
         return total;
     }
 
-    private static CssSpecificity CalculateCompoundSpecificity(string compound, ref bool namesPseudoElement)
+    private static CssSpecificity CalculateCompoundSpecificity(ReadOnlySpan<char> compound, ref bool namesPseudoElement)
     {
         var ids = 0;
         var classes = 0;
@@ -154,7 +231,7 @@ public static class CssSelectorParser
                     // An unterminated '[' swallows the rest of the compound: there is no further
                     // simple selector after it, and advancing past the end is what keeps this loop
                     // finite now that a failed search answers -1 rather than an index.
-                    var closeBracket = CssSyntax.FindMatching(compound, index, '[', ']');
+                    var closeBracket = CssSyntax.FindMatchingDelimiter(compound, index, '[', ']');
                     index = closeBracket < 0 ? compound.Length : closeBracket + 1;
                     typeAllowed = false;
                     break;
@@ -163,11 +240,11 @@ public static class CssSelectorParser
                     index += pseudoElement ? 2 : 1;
                     var nameStart = index;
                     index = ConsumeName(compound, index);
-                    var name = compound[nameStart..index].ToLowerInvariant();
-                    string? argument = null;
+                    var name = compound[nameStart..index].ToString().ToLowerInvariant();
+                    ReadOnlySpan<char> argument = default;
                     if (index < compound.Length && compound[index] == '(')
                     {
-                        var close = CssSyntax.FindMatching(compound, index, '(', ')');
+                        var close = CssSyntax.FindMatchingDelimiter(compound, index, '(', ')');
                         argument = close < 0 ? compound[(index + 1)..] : compound[(index + 1)..close];
                         index = close < 0 ? compound.Length : close + 1;
                     }
@@ -387,7 +464,7 @@ public static class CssSelectorParser
         return closeIndex < 0 ? selector.Length : closeIndex + 1;
     }
 
-    private static int SkipString(string selector, int index)
+    private static int SkipString(ReadOnlySpan<char> selector, int index)
     {
         var quote = selector[index];
         for (var i = index + 1; i < selector.Length; i++)
@@ -400,13 +477,13 @@ public static class CssSelectorParser
         return selector.Length;
     }
 
-    private static IEnumerable<string> SplitCompounds(string selector)
+    private static bool ReadCompound(ReadOnlySpan<char> selector, ref int position, out Range compound)
     {
-        var start = 0;
+        var start = position;
         var bracketDepth = 0;
         var parenthesisDepth = 0;
         char quote = '\0';
-        for (var index = 0; index < selector.Length; index++)
+        for (var index = position; index < selector.Length; index++)
         {
             var character = selector[index];
             if (quote != '\0')
@@ -437,37 +514,38 @@ public static class CssSelectorParser
                      (char.IsWhiteSpace(character) || character is '>' or '+' or '~'))
             {
                 if (index > start)
-                    yield return selector[start..index];
+                {
+                    compound = start..index;
+                    position = index + 1;
+                    return true;
+                }
                 start = index + 1;
             }
         }
 
-        if (start < selector.Length)
-            yield return selector[start..];
+        compound = start..selector.Length;
+        position = selector.Length;
+        return start < selector.Length;
     }
 
-    private static string? ExtractNthOfSelector(string? argument)
+    private static ReadOnlySpan<char> ExtractNthOfSelector(ReadOnlySpan<char> argument)
     {
-        if (string.IsNullOrWhiteSpace(argument))
-            return null;
-
-        var lower = argument.ToLowerInvariant();
         var depth = 0;
-        for (var index = 0; index <= lower.Length - 4; index++)
+        for (var index = 0; index <= argument.Length - 4; index++)
         {
-            if (lower[index] == '(') depth++;
-            else if (lower[index] == ')') depth--;
+            if (argument[index] == '(') depth++;
+            else if (argument[index] == ')') depth--;
             else if (depth == 0 &&
-                     lower.AsSpan(index, 4).Equals(" of ", StringComparison.Ordinal))
+                     argument.Slice(index, 4).Equals(" of ", StringComparison.OrdinalIgnoreCase))
             {
                 return argument[(index + 4)..].Trim();
             }
         }
-        return null;
+        return default;
     }
 
     /// <summary>Index just past the name at <paramref name="index"/>, or <paramref name="index"/> when there is none.</summary>
-    internal static int ConsumeName(string text, int index)
+    internal static int ConsumeName(ReadOnlySpan<char> text, int index)
     {
         while (index < text.Length)
         {
@@ -483,7 +561,7 @@ public static class CssSelectorParser
         return index;
     }
 
-    private static int ConsumeEscape(string text, int index) => CssSyntax.ConsumeEscape(text, index);
+    private static int ConsumeEscape(ReadOnlySpan<char> text, int index) => CssSyntax.ConsumeEscape(text, index);
 
     /// <summary>
     /// The <em>key</em> of a complex selector: a simple selector its subject element must carry
@@ -517,14 +595,13 @@ public static class CssSelectorParser
     {
         while (!string.IsNullOrWhiteSpace(selector))
         {
-            string? rightmost = null;
-            foreach (var compound in SplitCompounds(selector))
+            var position = 0;
+            if (!ReadCompound(selector, ref position, out var rightmost))
+                break;
+            while (ReadCompound(selector, ref position, out var compound))
                 rightmost = compound;
 
-            if (rightmost is null)
-                break;
-
-            var key = KeyOfCompound(rightmost, out selector);
+            var key = KeyOfCompound(selector[rightmost], out selector);
             if (key != CssSelectorKey.Universal)
                 return key;
         }
@@ -665,7 +742,7 @@ public static class CssSelectorParser
         return CssSelectorKey.Universal;
 
         static string? OnlySelectorOf(string selectorList) =>
-            CssSyntax.SplitTopLevel(selectorList, ',').Count() == 1 ? selectorList : null;
+            !selectorList.Contains(',') || CssSyntax.FindTopLevelSeparator(selectorList, ',') < 0 ? selectorList : null;
     }
 
     /// <summary>Index just past the <paramref name="close"/> matching the <paramref name="open"/>

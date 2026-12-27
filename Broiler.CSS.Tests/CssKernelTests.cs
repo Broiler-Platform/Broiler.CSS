@@ -365,6 +365,58 @@ public sealed class CssKernelTests
     }
 
     [Fact]
+    public void Nested_At_Rules_Expose_Exact_Block_Text_After_Parser_Reuse()
+    {
+        const string inner = " /* } */ a { content: \"}\"; background-image: url(test/{x}.png); } ";
+        const string outer = "\r\n @layer base {" + inner + "} \r\n";
+        const string css = "@media screen {" + outer + "} @unknown {} @tail;";
+        var parser = new CssParser();
+        var sheet = parser.ParseStyleSheet(css);
+        var media = Assert.IsType<CssAtRule>(sheet.Rules[0]);
+        var layer = Assert.IsType<CssAtRule>(Assert.Single(media.Rules));
+        var empty = Assert.IsType<CssAtRule>(sheet.Rules[1]);
+        var statement = Assert.IsType<CssAtRule>(sheet.Rules[2]);
+
+        Assert.Empty(sheet.Diagnostics);
+        Assert.True(media.HasBlock);
+        Assert.True(empty.HasBlock);
+        Assert.False(statement.HasBlock);
+
+        parser.ParseStyleSheet("@media print { p { color: red } }");
+
+        Assert.Equal(outer, media.BlockText);
+        Assert.Equal(inner, layer.BlockText);
+        Assert.Same(layer.BlockText, layer.BlockText);
+        Assert.Equal("", empty.BlockText);
+        Assert.Null(statement.BlockText);
+
+        var style = Assert.IsType<CssStyleRule>(Assert.Single(layer.Rules));
+        Assert.Equal(@"a { content: ""}""; background-image: url(test/{x}.png); }",
+            css.Substring(style.Range.Start, style.Range.Length));
+        Assert.Equal("url(test/{x}.png)", style.Declarations.GetPropertyValue("background-image"));
+    }
+
+    [Fact]
+    public void An_Unclosed_Group_Keeps_A_Closed_Inner_Block_And_Its_Diagnostic_Offsets()
+    {
+        const string inner = " p { color: red; broken declaration; } ";
+        const string outer = " @supports (display: block) {" + inner + "} ";
+        const string css = "@media screen {" + outer;
+        var sheet = new CssParser().ParseStyleSheet(css);
+
+        var media = Assert.IsType<CssAtRule>(Assert.Single(sheet.Rules));
+        var supports = Assert.IsType<CssAtRule>(Assert.Single(media.Rules));
+        Assert.Equal(outer, media.BlockText);
+        Assert.Equal(inner, supports.BlockText);
+        var style = Assert.IsType<CssStyleRule>(Assert.Single(supports.Rules));
+        Assert.Equal("red", style.Declarations.GetPropertyValue("color"));
+        Assert.Equal([
+            ("CSS1004", new CssSourceRange(0, css.Length)),
+            ("CSS2001", new CssSourceRange(css.IndexOf("broken", StringComparison.Ordinal), "broken declaration".Length)),
+        ], CodesAndRanges(sheet));
+    }
+
+    [Fact]
     public void Unclosed_Layer_Block_With_An_Invalid_Name_Ends_Where_The_Text_Does()
     {
         const string css = "@layer 1bad { a { order: 12";
@@ -1730,6 +1782,29 @@ public sealed class CssKernelTests
         Assert.Empty(sheet.Diagnostics);
         Assert.Equal(expected, OneLine(sheet));
         Assert.Equal(expected, OneLine(new CssParser().ParseStyleSheet(CssSerializer.Serialize(sheet))));
+    }
+
+    [Theory]
+    [InlineData(".a:is(.x,,.y), /**/ { color: red }", "")]
+    [InlineData(".host { & :is(.x,.y), /**/ { color: red } }", ".host { }")]
+    [InlineData("@scope (.x) { &, /**/ { color: red } }", "@scope (.x) { }")]
+    public void Empty_Selector_Entries_Are_Reported_Before_Rewriting(string css, string expected)
+    {
+        var sheet = new CssParser().ParseStyleSheet(css);
+        var diagnostic = Assert.Single(sheet.Diagnostics);
+        Assert.Equal("CSS1001", diagnostic.Code);
+        Assert.Contains("empty entry", diagnostic.Message);
+        Assert.Equal(expected, OneLine(sheet));
+    }
+
+    [Theory]
+    [InlineData(".a:is(.x,,.y), .b { color: red }", ".a:is(.x,,.y), .b { color: red; }")]
+    [InlineData(".a,\u00a0 { color: red }", ".a { color: red; }")]
+    public void Selector_Validation_Uses_Top_Level_Commas_And_Css_Whitespace(string css, string expected)
+    {
+        var sheet = new CssParser().ParseStyleSheet(css);
+        Assert.Empty(sheet.Diagnostics);
+        Assert.Equal(expected, OneLine(sheet));
     }
 
     /// <summary>

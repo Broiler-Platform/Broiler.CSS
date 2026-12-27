@@ -134,6 +134,7 @@ public sealed partial class CssStyleEngine
     private CssFlow FlowOf(DomElement? element)
     {
         var mode = RenderMode.Current;
+        var memos = StyleMemosFor(mode);
         var flow = CssFlow.Initial;
         List<DomElement>? chain = null;
         int generation;
@@ -144,7 +145,7 @@ public sealed partial class CssStyleEngine
             inSheets = GetOrBuildRuleIndex(mode).DeclaresFlow;
             for (var current = element; current is not null; current = ParentOf(current))
             {
-                if (_flows.TryGetValue((current, mode), out var found))
+                if (memos.Flows.TryGetValue((current, mode.CacheMode), out var found))
                 {
                     flow = found;
                     break;
@@ -170,7 +171,7 @@ public sealed partial class CssStyleEngine
                 ? GetCascadedDeclarationMap(current, null, includeInlineStyle: true)
                 : null;
             flow = DeclaredFlow(current, null, declared, flow);
-            StoreIfCurrent(_flows, (current, mode), flow, generation);
+            StoreIfCurrent(memos, memos.Flows, (current, mode.CacheMode), flow, generation);
         }
 
         return flow;

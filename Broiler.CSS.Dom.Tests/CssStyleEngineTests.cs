@@ -599,6 +599,42 @@ public sealed class CssStyleEngineTests
         Assert.Equal("red", engine.GetComputedStyle(seen).GetPropertyValue("color"));
     }
 
+    [Theory]
+    [InlineData(0)]
+    [InlineData(17)]
+    public void Renderer_Snapshots_Survive_Reentrant_And_Later_Cascades(int customPropertyCount)
+    {
+        var (document, _, body) = NewDocument();
+        var link = Link(body, "/seen");
+        var other = document.CreateElement("div");
+        body.AppendChild(other);
+        var declarations = string.Concat(Enumerable.Range(0, customPropertyCount).Select(index => $"--token-{index}: 2px;"));
+        var state = new VisitedLinks(link);
+        var engine = EngineWith(
+            $"a {{ color: blue; width: 10px; {declarations} }} " +
+            "a:visited { color: green; width: 99px } div { padding-left: 3px }", state);
+
+        IReadOnlyDictionary<string, string>? nested = null;
+        state.OnCheck = () =>
+        {
+            state.OnCheck = null;
+            nested = engine.GetCascadedStyle(other);
+        };
+
+        var snapshot = engine.GetCascadedStyle(link);
+        Assert.Equal("3px", nested!["padding-left"]);
+        Assert.Equal("green", snapshot["color"]);
+        Assert.Equal("10px", snapshot["WIDTH"]);
+        Assert.False(snapshot.ContainsKey("padding-left"));
+        Assert.Equal(2 + customPropertyCount, snapshot.Count);
+
+        engine.InvalidateComputedStyleCaches();
+        engine.GetCascadedStyle(other);
+        Assert.Equal("green", snapshot["color"]);
+        Assert.Equal("10px", snapshot["width"]);
+        Assert.Equal(2 + customPropertyCount, snapshot.Count);
+    }
+
     // What is inside a visited link is styled with it -- a.visited's descendants match `a:visited span`
     // -- and a colour the visited style leaves undeclared is inherited, not the :link one.
     [Fact]
@@ -679,8 +715,13 @@ public sealed class CssStyleEngineTests
 
     private sealed class VisitedLinks(params DomElement[] visited) : ICssSelectorStateProvider
     {
-        public CssElementState GetElementState(DomElement element) =>
-            Array.IndexOf(visited, element) >= 0 ? CssElementState.Visited : CssElementState.None;
+        public Action? OnCheck { get; set; }
+
+        public CssElementState GetElementState(DomElement element)
+        {
+            OnCheck?.Invoke();
+            return Array.IndexOf(visited, element) >= 0 ? CssElementState.Visited : CssElementState.None;
+        }
     }
 
     private sealed class MutableUserActionState : ICssSelectorStateProvider
@@ -2285,6 +2326,27 @@ public sealed class CssStyleEngineTests
 
         Assert.Equal("3px", style.GetPropertyValue("margin-left"));
         Assert.Equal("2px", style.GetPropertyValue("margin-right"));
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(16)]
+    [InlineData(17)]
+    public void Declared_Maps_Preserve_Order_And_Case_Insensitive_Lookup(int count)
+    {
+        var (_, _, body) = NewDocument();
+        var names = Enumerable.Range(0, count).Reverse().Select(index => $"--token-{index}").ToArray();
+        var declarations = string.Concat(names.Select(name => $"{name}: 2px;"));
+        var engine = EngineWith($"body {{ {declarations} }}");
+
+        var first = engine.GetCascadedDeclaredValues(body);
+        Assert.Equal(names, first.Keys);
+        foreach (var name in names)
+            Assert.Equal("2px", first[name.ToUpperInvariant()]);
+        Assert.False(first.ContainsKey("--missing"));
+
+        Assert.IsAssignableFrom<IDictionary<string, string>>(first)["--new"] = "9px";
+        Assert.Equal(names, engine.GetCascadedDeclaredValues(body).Keys);
     }
 
     [Fact]

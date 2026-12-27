@@ -130,13 +130,15 @@ public sealed partial class CssStyleEngine
     /// </summary>
     private CssFontSize RendererFontSizeOf(DomElement? element)
     {
-        var mode = RenderMode.Current;
+        var renderMode = RenderMode.Current;
+        var memos = StyleMemosFor(renderMode);
+        var mode = renderMode.CacheMode;
         var generation = CaptureCacheGeneration();
         var size = CssFontSize.Initial;
         List<DomElement> chain = [];
         for (var current = element; current is not null; current = ParentOf(current))
         {
-            if (_fontSizeCache.TryGetValue((current, mode), out var known))
+            if (memos.FontSizes.TryGetValue((current, mode), out var known))
             {
                 size = known;
                 break;
@@ -151,7 +153,7 @@ public sealed partial class CssStyleEngine
             var cascade = GetCascadedDeclarationMap(current, null, includeInlineStyle: true);
             size = RendererFontSizeWith(DeclaredForFont(current, cascade, "font-size"), DeclaredForFont(current, cascade, "font-family"),
                 current, ParentOf(current), size);
-            StoreIfCurrent(_fontSizeCache, (current, mode), size, generation);
+            StoreIfCurrent(memos, memos.FontSizes, (current, mode), size, generation);
         }
 
         return size;

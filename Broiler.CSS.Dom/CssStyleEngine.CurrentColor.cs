@@ -81,11 +81,13 @@ public sealed partial class CssStyleEngine
         if (style.TryGetValue("color", out var color) || (pseudoElement is null && Attr(element, "color") is not null))
             return color;
 
-        var mode = RenderMode.Current;
+        var renderMode = RenderMode.Current;
+        var memos = StyleMemosFor(renderMode);
+        var mode = renderMode.CacheMode;
         var generation = CaptureCacheGeneration();
         List<DomElement>? asked = null;
         for (var ancestor = InheritanceParent(element, pseudoElement);
-             ancestor is not null && !_textColorCache.TryGetValue((ancestor, mode), out color);
+             ancestor is not null && !memos.TextColors.TryGetValue((ancestor, mode), out color);
              ancestor = ParentOf(ancestor))
         {
             (asked ??= []).Add(ancestor);
@@ -101,7 +103,7 @@ public sealed partial class CssStyleEngine
         }
 
         foreach (var ancestor in asked ?? [])
-            StoreIfCurrent(_textColorCache, (ancestor, mode), color, generation);
+            StoreIfCurrent(memos, memos.TextColors, (ancestor, mode), color, generation);
 
         return color;
     }
