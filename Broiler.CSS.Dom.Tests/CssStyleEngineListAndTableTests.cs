@@ -89,6 +89,21 @@ public sealed class CssStyleEngineListAndTableTests
     }
 
     /// <summary>
+    /// The marker alone takes the same: a string, or any name, which keeps its case. So does the shorthand, but for the names
+    /// that CSS has itself.
+    /// </summary>
+    [Theory]
+    [InlineData("list-style-type: \"X \"", "\"X \"")]
+    [InlineData("list-style-type: My-Style", "My-Style")]
+    [InlineData("list-style: My-Style", "My-Style")]
+    [InlineData("list-style: \"X \"", "\"X \"")]
+    [InlineData("list-style: Lower-Roman", "lower-roman")]
+    [InlineData("list-style-type: 5px", "circle")]
+    [InlineData("list-style-type: square circle", "circle")]
+    public void The_Marker_Can_Be_A_String_Or_Any_Name(string declaration, string expected) =>
+        Assert.Equal(expected, StyleOf(["list-style-type"], $"#p {{ list-style: circle }} #p {{ {declaration} }}"));
+
+    /// <summary>
     /// It competes with the longhands for each of them. The renderer takes it apart by itself, and overrides with it what
     /// it was given before.
     /// </summary>
