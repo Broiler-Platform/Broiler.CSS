@@ -196,6 +196,7 @@ public sealed partial class CssPropertyGrammarTests
     [InlineData("list-style-type", "disc ¦ upper-roman ¦ none ¦ '- ' ¦ foo ¦ symbols('*')", "12 ¦ a b ¦ 'a' 'b' ¦ url(a)")]
     [InlineData("border-spacing", "0 ¦ 1px 2px", "1 ¦ 1% ¦ -1px ¦ 1px 1px 1px")]
     [InlineData("position-area", "none ¦ top left ¦ span-all ¦ block-start inline-end ¦ start end", "top bottom ¦ start left ¦ auto")]
+    [InlineData("position-visibility", "always ¦ anchor-valid ¦ anchors-valid ¦ anchors-visible anchors-valid ¦ no-overflow", "anchors ¦ always anchors-valid ¦ anchor-valid anchors-valid")]
     [InlineData("position-try-fallbacks", "none ¦ flip-block, --a flip-inline ¦ top left", "flip ¦ --a top ¦ none, --a")]
     [InlineData("stroke-dasharray", "none ¦ 1 2px, 5%", "-1 ¦ auto ¦ 1,, 2")]
     [InlineData("stroke-width", "1 ¦ 1px ¦ 5%", "thin ¦ -1")]

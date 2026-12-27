@@ -432,7 +432,7 @@ public static partial class CssPropertyGrammar
         position-try-fallbacks: none | [ <dashed-ident> || [ flip-block || flip-inline || flip-start || flip-x || flip-y ]
             | <area> ]#
         position-try-order: normal | most-width | most-height | most-block-size | most-inline-size
-        position-visibility: always | anchor-valid || [ anchor-visible | anchors-visible ] || no-overflow
+        position-visibility: always | [ anchor-valid | anchors-valid ] || [ anchor-visible | anchors-visible ] || no-overflow
         print-color-adjust: economy | exact
         quotes: auto | none | [ <string> <string> ]+
         r, stroke-width: <lp+> | <number [0,∞]>
