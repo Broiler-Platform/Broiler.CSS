@@ -368,6 +368,7 @@ public static partial class CssPropertyGrammar
         line-height: normal | <number [0,∞]> | <lp+>
         list-style: [ inside | outside ] || [ none | <image> ] || [ none | <string> | <counter-style> ]
         list-style-position: inside | outside
+        list-style-type: none | <string> | <counter-style>
         margin: [ <margin> | <unitless> ]{1,4}
         margin-block, margin-inline: <margin>{1,2}
         margin-block-end, margin-block-start, margin-inline-end, margin-inline-start: <margin>
@@ -551,8 +552,6 @@ public static partial class CssPropertyGrammar
             | [ block | inline | run-in ] && [ flow | flow-root | table | flex | grid | ruby ]
         font-style: normal | italic | oblique
         font-weight: normal | bold | bolder | lighter | <integer [1,1000]>
-        list-style-type: disc | circle | square | decimal | decimal-leading-zero | lower-roman | upper-roman | lower-greek
-            | lower-latin | upper-latin | armenian | georgian | lower-alpha | upper-alpha | none
         text-align: start | end | left | right | center | justify | match-parent | justify-all
             | -webkit-left | -webkit-right | -webkit-center
         text-align-last: auto | start | end | left | right | center | justify | match-parent
