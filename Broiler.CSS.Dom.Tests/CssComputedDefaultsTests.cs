@@ -138,6 +138,12 @@ public sealed class CssComputedDefaultsTests
     // HTML Rendering, Form controls: textarea { white-space: pre-wrap }
     [InlineData("textarea", "white-space", "pre-wrap")]
     [InlineData("textarea", "font-family", null)]    // the HTML UA stylesheet gives the control no font-family
+    // HTML Rendering, Form controls and Tables: box-sizing: border-box
+    [InlineData("button", "box-sizing", "border-box")]
+    [InlineData("SELECT", "box-sizing", "border-box")]
+    [InlineData("table", "box-sizing", "border-box")]
+    [InlineData("textarea", "box-sizing", null)]
+    [InlineData("input", "box-sizing", null)]        // depends on the type: InputTypePropertyValues
     [InlineData("div", "white-space", null)]         // no UA declarations besides display
     [InlineData("pre", "display", null)]             // display lives in DisplayValues only
     public void UserAgentPropertyDefaults_Match_The_Html_Ua_Stylesheet(string tag, string property, string? expected)
@@ -154,14 +160,83 @@ public sealed class CssComputedDefaultsTests
         }
     }
 
+    [Theory]
+    [InlineData("button", true)]
+    [InlineData("checkbox", true)]
+    [InlineData("color", true)]
+    [InlineData("radio", true)]
+    [InlineData("reset", true)]
+    [InlineData("search", true)]
+    [InlineData("SUBMIT", true)] // case-insensitive
+    [InlineData("", false)]
+    [InlineData("date", false)]
+    [InlineData("email", false)]
+    [InlineData("file", false)]
+    [InlineData("image", false)]
+    [InlineData("number", false)]
+    [InlineData("password", false)]
+    [InlineData("range", false)]
+    [InlineData("text", false)]
+    public void UserAgentInputTypeDefaults_Have_The_Border_Box_Types(string type, bool isBorderBox)
+    {
+        Assert.Equal(isBorderBox, CssUserAgentDefaults.InputTypePropertyValues.TryGetValue(type, out var declarations));
+        if (isBorderBox)
+            Assert.Equal("border-box", Assert.Single(declarations!, static d => d.Key == "box-sizing").Value);
+    }
+
+    [Fact]
+    public void UserAgentBoxSizing_Reaches_Computed_Style_Through_The_Cascade()
+    {
+        var css = string.Join(
+            "\n",
+            CssUserAgentDefaults.PropertyValues.Select(static rule => (Selector: rule.Key, rule.Value))
+                .Concat(CssUserAgentDefaults.InputTypePropertyValues.Select(static rule => (Selector: $"input[type={rule.Key} i]", rule.Value)))
+                .Select(static rule => $"{rule.Selector} {{ {string.Join(" ", rule.Value.Select(static d => $"{d.Key}: {d.Value};"))} }}"));
+
+        var doc = new Broiler.Dom.DomDocument();
+        var html = doc.CreateElement("html");
+        doc.AppendChild(html);
+
+        var engine = new CssStyleEngine();
+        engine.AddStyleSheet(new CssParser().ParseStyleSheet(css), CssOrigin.UserAgent);
+        engine.AddStyleSheet(new CssParser().ParseStyleSheet(".author { box-sizing: content-box }"), CssOrigin.Author);
+
+        var button = Append(html, "button");
+        Assert.Equal("border-box", BoxSizing(button));
+        Assert.Equal("content-box", BoxSizing(Append(button, "span"))); // it does not inherit
+        Assert.Equal("border-box", BoxSizing(Append(html, "select")));
+        Assert.Equal("border-box", BoxSizing(Append(html, "table")));
+        Assert.Equal("border-box", BoxSizing(Append(html, "input", "Search")));
+        Assert.Equal("border-box", BoxSizing(Append(html, "input", "checkbox")));
+        Assert.Equal("content-box", BoxSizing(Append(html, "input")));
+        Assert.Equal("content-box", BoxSizing(Append(html, "input", "password")));
+        Assert.Equal("content-box", BoxSizing(Append(html, "textarea")));
+
+        var authored = Append(html, "input", "submit");
+        authored.SetAttribute("class", "author");
+        Assert.Equal("content-box", BoxSizing(authored));
+
+        string? BoxSizing(Broiler.Dom.DomElement element) => engine.GetComputedStyle(element).GetPropertyValue("box-sizing");
+
+        Broiler.Dom.DomElement Append(Broiler.Dom.DomElement parent, string tag, string? type = null)
+        {
+            var element = doc.CreateElement(tag);
+            if (type is not null)
+                element.SetAttribute("type", type);
+            parent.AppendChild(element);
+            return element;
+        }
+    }
+
     [Fact]
     public void UserAgentPropertyDefaults_Are_Read_Only()
     {
         // CssDomArchitectureTests only sees the declared member type; this guards the instances,
         // including the nested per-tag maps, against a mutable dictionary slipping in.
         Assert.True(((ICollection<KeyValuePair<string, IReadOnlyDictionary<string, string>>>)CssUserAgentDefaults.PropertyValues).IsReadOnly);
+        Assert.True(((ICollection<KeyValuePair<string, IReadOnlyDictionary<string, string>>>)CssUserAgentDefaults.InputTypePropertyValues).IsReadOnly);
         Assert.All(
-            CssUserAgentDefaults.PropertyValues.Values,
+            CssUserAgentDefaults.PropertyValues.Values.Concat(CssUserAgentDefaults.InputTypePropertyValues.Values),
             static declarations => Assert.True(((ICollection<KeyValuePair<string, string>>)declarations).IsReadOnly));
     }
 
