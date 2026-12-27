@@ -8,8 +8,10 @@ namespace Broiler.CSS.Dom;
 /// User-agent default metadata for HTML elements, shared so bridge/layout
 /// consumers no longer keep a private copy that can drift. Exposes the initial
 /// <c>display</c> value implied by an element's tag name in the HTML UA stylesheet
-/// (<see cref="DisplayValues"/>) and the font-family and white-space declarations of
-/// the preformatted-text elements and <c>textarea</c> (<see cref="PropertyValues"/>).
+/// (<see cref="DisplayValues"/>), the font-family and white-space declarations of
+/// the preformatted-text elements and <c>textarea</c> and the box-sizing of <c>button</c>, <c>select</c>
+/// and <c>table</c> (<see cref="PropertyValues"/>), and the box-sizing that an <c>input</c> has by its
+/// <c>type</c> (<see cref="InputTypePropertyValues"/>).
 /// </summary>
 public static class CssUserAgentDefaults
 {
@@ -134,9 +136,11 @@ public static class CssUserAgentDefaults
     /// <summary>
     /// Tag name → (property → value) for the HTML user-agent stylesheet's <c>font-family</c> and
     /// <c>white-space</c> declarations on the preformatted-text elements (<c>listing</c>,
-    /// <c>plaintext</c>, <c>pre</c>, <c>xmp</c>) and <c>white-space</c> on <c>textarea</c>. Nothing
-    /// else from the stylesheet is here. Tag and property lookups are case-insensitive.
-    /// <c>display</c> is never here; <see cref="DisplayValues"/> holds it.
+    /// <c>plaintext</c>, <c>pre</c>, <c>xmp</c>), <c>white-space</c> on <c>textarea</c> and
+    /// <c>box-sizing</c> on <c>button</c>, <c>select</c> and <c>table</c>. Nothing else from the
+    /// stylesheet is here. Tag and property lookups are case-insensitive.
+    /// <c>display</c> is never here; <see cref="DisplayValues"/> holds it. What an <c>input</c> has by
+    /// its <c>type</c> is in <see cref="InputTypePropertyValues"/>.
     /// </summary>
     /// <remarks>
     /// <para>
@@ -152,7 +156,7 @@ public static class CssUserAgentDefaults
     /// </para>
     /// <para>
     /// The values are declarations, not computed values. <c>font-family</c> and <c>white-space</c>
-    /// inherit, so a consumer applies them as <see cref="CssOrigin.UserAgent"/> rules through the
+    /// inherit (<c>box-sizing</c> does not), so a consumer applies them as <see cref="CssOrigin.UserAgent"/> rules through the
     /// cascade, where descendants inherit them and author rules override them, rather than seeding
     /// them on the matching element alone as a consumer can with <see cref="DisplayValues"/>.
     /// </para>
@@ -169,12 +173,49 @@ public static class CssUserAgentDefaults
                 ["xmp"] = PreformattedText(),
                 // HTML Rendering, Form controls: the control's text keeps its line breaks and still wraps.
                 ["textarea"] = Declarations(("white-space", "pre-wrap")),
+                // HTML Rendering, Form controls and Tables: the width and height of these include padding and border.
+                ["button"] = BorderBox(),
+                ["select"] = BorderBox(),
+                ["table"] = BorderBox(),
+            });
+
+    /// <summary>
+    /// The <c>type</c> of an HTML <c>input</c> → (property → value) for the HTML user-agent stylesheet's
+    /// <c>input:is([type=radio i], [type=checkbox i], [type=reset i], [type=button i], [type=submit i],
+    /// [type=color i], [type=search i]) { box-sizing: border-box }</c> (Rendering, Form controls). Type and
+    /// property lookups are case-insensitive.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// The key is the value of the <c>type</c> attribute as it is written, as in the selector. An
+    /// <c>input</c> without that attribute, or with a type that is not here, keeps the initial
+    /// <c>content-box</c>, and so does a <c>textarea</c>. <see cref="PropertyValues"/> has no entry for
+    /// <c>input</c>, since one per tag would be wrong for some of its types.
+    /// </para>
+    /// <para>
+    /// In quirks mode the stylesheet has <c>input:not([type=image i]), textarea { box-sizing: border-box }</c>
+    /// as well. That depends on the document and is not here.
+    /// </para>
+    /// </remarks>
+    public static IReadOnlyDictionary<string, IReadOnlyDictionary<string, string>> InputTypePropertyValues { get; } =
+        new ReadOnlyDictionary<string, IReadOnlyDictionary<string, string>>(
+            new Dictionary<string, IReadOnlyDictionary<string, string>>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["button"] = BorderBox(),
+                ["checkbox"] = BorderBox(),
+                ["color"] = BorderBox(),
+                ["radio"] = BorderBox(),
+                ["reset"] = BorderBox(),
+                ["search"] = BorderBox(),
+                ["submit"] = BorderBox(),
             });
 
     // Built by methods rather than a shared static field, so the order of static initializers
     // cannot leave an entry null.
     private static IReadOnlyDictionary<string, string> PreformattedText() =>
         Declarations(("font-family", "monospace"), ("white-space", "pre"));
+
+    private static IReadOnlyDictionary<string, string> BorderBox() => Declarations(("box-sizing", "border-box"));
 
     private static IReadOnlyDictionary<string, string> Declarations(params (string Property, string Value)[] declarations)
     {
