@@ -87,8 +87,8 @@ public sealed class CssComputedDefaultsTests
         }
     }
 
-    // HTML Rendering, Hidden elements: every tag in the rule's selector list except basefont and rp
-    // (see the next test) is display: none, with no condition. noframes is hidden outside a frameset
+    // HTML Rendering, Hidden elements: every tag in the rule's selector list except basefont
+    // (see below) is display: none, with no condition. noframes is hidden outside a frameset
     // too, and noembed is always hidden, so their RAWTEXT fallback markup never paints as literal text.
     [Theory]
     [InlineData("area")]
@@ -100,6 +100,7 @@ public sealed class CssComputedDefaultsTests
     [InlineData("noembed")]
     [InlineData("noframes")]
     [InlineData("param")]
+    [InlineData("rp")]
     [InlineData("script")]
     [InlineData("style")]
     [InlineData("template")]
@@ -110,16 +111,21 @@ public sealed class CssComputedDefaultsTests
         Assert.Equal("none", value);
     }
 
-    // Known departures from the Hidden elements rule, kept in step with Broiler.HTML's default
+    [Theory]
+    [InlineData("ruby", "ruby")]
+    [InlineData("rt", "ruby-text")]
+    public void UserAgentDisplayDefaults_Have_The_Boxes_Of_A_Ruby(string tag, string expected)
+    {
+        Assert.Equal(expected, CssUserAgentDefaults.DisplayValues[tag]);
+    }
+
+    // A known departure from the Hidden elements rule, kept in step with Broiler.HTML's default
     // stylesheet so a bridge's computed display agrees with what that renderer paints. Tracked in
-    // docs/roadmap.md; hide both in both sheets once the blockers are gone.
+    // docs/roadmap.md; hide it in both sheets once the blocker is gone.
     [Theory]
     // Broiler.Dom.Html's HtmlElementNames.VoidElements lacks basefont (and bgsound and keygen), so a
     // <basefont> contains its following siblings and hiding it would hide them too.
     [InlineData("basefont")]
-    // Broiler.HTML has no ruby layout, so it paints the rp parentheses as the only separator
-    // between an rt and its base text.
-    [InlineData("rp")]
     public void UserAgentDisplayDefaults_Leave_Out_Hidden_Elements_The_Renderer_Still_Paints(string tag)
     {
         Assert.False(CssUserAgentDefaults.DisplayValues.ContainsKey(tag));

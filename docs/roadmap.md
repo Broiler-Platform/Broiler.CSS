@@ -22,7 +22,7 @@ Exit gate:
 
 `Broiler.CSS.Dom/CssUserAgentDefaults.cs` `DisplayValues` maps each tag name to one
 `display` value, and departs from the HTML Standard's user-agent stylesheet (Rendering,
-Hidden elements and Flow content) in three places:
+Hidden elements and Flow content) in two places:
 
 - `dialog` is `none`. The stylesheet has `dialog { display: block }` and
   `dialog:not([open]) { display: none }`, which a one-value-per-tag table cannot express,
@@ -31,18 +31,16 @@ Hidden elements and Flow content) in three places:
   `basefont`, `bgsound` and `keygen`, so a `<basefont>` contains its following siblings
   and hiding it would hide them too. Hide it once Broiler.Dom.Html parses it as a void
   element.
-- `rp` has no entry. Broiler.HTML has no ruby layout and paints the `rp` parentheses as
-  the only separator between an `rt` and its base text. Hide it once ruby layout lands.
 
-Broiler.HTML's `CssDefaults` makes the same `basefont` and `rp` choices; change both
+Broiler.HTML's `CssDefaults` makes the same `basefont` choice; change both
 sheets together.
 
 Exit gate:
 
 - An open `dialog` computes to `block` and a closed one to `none` for every consumer of
   the shared defaults.
-- `basefont` and `rp` are `none` in `DisplayValues` and in Broiler.HTML's default
-  stylesheet, and the tests that pin their absence are replaced.
+- `basefont` is `none` in `DisplayValues` and in Broiler.HTML's default
+  stylesheet, and the test that pins its absence is replaced.
 
 ### CSS Color 4 functions in the base colour parser
 

@@ -27,7 +27,7 @@ public static class CssUserAgentDefaults
     /// table; hosts apply those.
     /// </para>
     /// <para>
-    /// The table departs from the HTML Standard's stylesheet in three places, all tracked in
+    /// The table departs from the HTML Standard's stylesheet in two places, both tracked in
     /// <c>docs/roadmap.md</c>:
     /// </para>
     /// <list type="bullet">
@@ -38,12 +38,10 @@ public static class CssUserAgentDefaults
     /// dialog's display has to come from the host. This is a known gap, not the spec's default.
     /// </description></item>
     /// <item><description>
-    /// <c>basefont</c> and <c>rp</c> are left out of the hidden elements, as in Broiler.HTML's
+    /// <c>basefont</c> is left out of the hidden elements, as in Broiler.HTML's
     /// default stylesheet, so a consumer's computed display agrees with what that renderer paints.
     /// Broiler.Dom.Html does not parse <c>basefont</c> as a void element, so a <c>basefont</c>
-    /// contains its following siblings and hiding it would hide them too. Broiler.HTML has no
-    /// ruby layout, so it paints the <c>rp</c> parentheses as the only separator between an
-    /// <c>rt</c> and its base text.
+    /// contains its following siblings and hiding it would hide them too.
     /// </description></item>
     /// </list>
     /// </remarks>
@@ -124,10 +122,14 @@ public static class CssUserAgentDefaults
             // HTML Rendering, Hidden elements hides these without condition. The HTML Standard
             // tokenizes noembed and noframes as RAWTEXT, so their fallback markup is one text node
             // that would otherwise paint as literal text; noframes is hidden outside a frameset too.
-            // basefont and rp from the same rule are left out on purpose; see the remarks.
+            // basefont from the same rule is left out on purpose; see the remarks.
             ["datalist"] = "none",
             ["noembed"] = "none",
             ["noframes"] = "none",
+            ["rp"] = "none",
+            // HTML Rendering, Phrasing content: ruby { display: ruby; }, rt { display: ruby-text; }.
+            ["ruby"] = "ruby",
+            ["rt"] = "ruby-text",
             // Known gap: the stylesheet has dialog { display: block } and dialog:not([open]) { display: none };
             // this table can only hold the closed-dialog value. See the remarks.
             ["dialog"] = "none",
