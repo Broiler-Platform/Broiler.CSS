@@ -8,7 +8,7 @@ namespace Broiler.CSS.Dom;
 /// <para>
 /// When <see cref="DeclarationRejected"/> is set, the engine reports every CSS
 /// declaration it drops because the value failed validation
-/// (<c>IsAcceptableDeclarationValue</c> in <see cref="CssStyleEngine"/>). It is
+/// (<see cref="CssDeclarationValidator.IsAcceptableDeclarationValue"/>). It is
 /// <b>off by default</b>: each drop site is a single null-check, so there is no
 /// cost during normal rendering.
 /// </para>

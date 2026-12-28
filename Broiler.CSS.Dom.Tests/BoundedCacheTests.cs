@@ -46,10 +46,10 @@ public sealed class BoundedCacheTests
     public void The_References_In_A_Value_Are_Looked_For_Once()
     {
         const string Value = "var(--once, var(--in-a-fallback)) 1px var(--behind)";
-        var references = CssStyleEngine.ReferencesIn(Value);
+        var references = CssSubstitution.ReferencesIn(Value);
 
         Assert.Equal(["--once", "--in-a-fallback", "--behind"], references.Select(static reference => reference.Name));
-        Assert.Same(references, CssStyleEngine.ReferencesIn(new string(Value)));
+        Assert.Same(references, CssSubstitution.ReferencesIn(new string(Value)));
     }
 
     [Fact]

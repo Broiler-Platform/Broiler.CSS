@@ -101,7 +101,7 @@ internal sealed class CssCascadeRuleIndex
 
     private readonly Entry[] _entries;
     private readonly Target[]?[] _targets;
-    private readonly CssStyleEngine.CheckedDeclaration[]?[] _declarations;
+    private readonly CheckedDeclaration[]?[] _declarations;
     private readonly Dictionary<string, List<int>> _byId;
     private readonly Dictionary<string, List<int>> _byClass;
     private readonly Dictionary<string, List<int>> _byType;
@@ -120,7 +120,7 @@ internal sealed class CssCascadeRuleIndex
     {
         _entries = entries;
         _targets = new Target[entries.Length][];
-        _declarations = new CssStyleEngine.CheckedDeclaration[entries.Length][];
+        _declarations = new CheckedDeclaration[entries.Length][];
         _byId = byId;
         _byClass = byClass;
         _byType = byType;
@@ -158,7 +158,7 @@ internal sealed class CssCascadeRuleIndex
     /// layer order as well as for the rules; <c>@container</c> groups are kept for per-element evaluation.
     /// </summary>
     internal static CssCascadeRuleIndex Build(
-        IReadOnlyList<CssStyleEngine.StyleSheetEntry> sheets,
+        IReadOnlyList<StyleSheetEntry> sheets,
         Func<string, bool> mediaApplies,
         Func<string, bool> supportsApplies,
         CssCascadeLayerOrder? layerOrder = null)
@@ -458,7 +458,7 @@ internal sealed class CssCascadeRuleIndex
     /// </summary>
     /// <remarks>Threads that race here read the same rule, so it does not matter whose array is kept.</remarks>
     internal Target[] TargetsAt(int index) =>
-        _targets[index] ??= CssStyleEngine.TargetsOf(_entries[index].Rule, isScoped: _entries[index].Scope is not null);
+        _targets[index] ??= CssRuleTargets.TargetsOf(_entries[index].Rule, isScoped: _entries[index].Scope is not null);
 
     /// <summary>
     /// The declarations of the rule at <paramref name="index"/>, checked and taken apart. That is done when an
@@ -466,8 +466,8 @@ internal sealed class CssCascadeRuleIndex
     /// besides, and there is an index for each.
     /// </summary>
     /// <remarks>Threads that race here read the same rule, as in <see cref="TargetsAt"/>.</remarks>
-    internal CssStyleEngine.CheckedDeclaration[] DeclarationsAt(int index) =>
-        _declarations[index] ??= CssStyleEngine.CheckDeclarations(_entries[index].Rule.Declarations);
+    internal CheckedDeclaration[] DeclarationsAt(int index) =>
+        _declarations[index] ??= CssDeclarationValues.CheckDeclarations(_entries[index].Rule.Declarations);
 
     /// <summary>How many rules have had their declarations checked: a test's measure of who needed them.</summary>
     internal int CheckedRuleCount => _declarations.Count(static declarations => declarations is not null);

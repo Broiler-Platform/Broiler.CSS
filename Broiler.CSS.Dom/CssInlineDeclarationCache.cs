@@ -21,7 +21,7 @@ internal sealed class CssInlineDeclarationCache
     private CachedStyle? _recentStandards;
     private CachedStyle? _recentQuirks;
 
-    internal CssStyleEngine.CheckedDeclaration[] GetOrCheck(string text)
+    internal CheckedDeclaration[] GetOrCheck(string text)
     {
         if (text.Length > MaxCachedTextLength)
             return ParseAndCheck(text);
@@ -54,10 +54,10 @@ internal sealed class CssInlineDeclarationCache
         return declarations;
     }
 
-    private sealed class CachedStyle(string text, CssStyleEngine.CheckedDeclaration[] declarations)
+    private sealed class CachedStyle(string text, CheckedDeclaration[] declarations)
     {
         public string Text { get; } = text;
-        public CssStyleEngine.CheckedDeclaration[] Declarations { get; } = declarations;
+        public CheckedDeclaration[] Declarations { get; } = declarations;
     }
 
     private readonly record struct StyleKey(string Text, bool QuirksMode)
@@ -67,6 +67,6 @@ internal sealed class CssInlineDeclarationCache
         public override int GetHashCode() => _hash;
     }
 
-    private static CssStyleEngine.CheckedDeclaration[] ParseAndCheck(string text) =>
-        CssStyleEngine.CheckDeclarations(new CssParser().ParseDeclarations(text));
+    private static CheckedDeclaration[] ParseAndCheck(string text) =>
+        CssDeclarationValues.CheckDeclarations(new CssParser().ParseDeclarations(text));
 }

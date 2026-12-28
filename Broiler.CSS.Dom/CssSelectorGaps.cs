@@ -1,4 +1,3 @@
-using System;
 using System.Collections.Generic;
 using Broiler.Dom;
 
@@ -138,11 +137,11 @@ public sealed partial class CssSelectorMatcher
         {
             var text = selector[pseudoElement..].Trim();
             if (TryReadSlotted(text, 0, out var slotted, out var end) &&
-                CssStyleEngine.TryReadBehindSlotted(text[end..], out _))
+                CssRuleTargets.TryReadBehindSlotted(text[end..], out _))
                 DescribeGaps(slotted, gaps, depth + 1);
-            else if (TryReadPart(text, 0, out _, out end) && CssStyleEngine.TryReadBehindPart(text[end..], out var state, out _))
+            else if (TryReadPart(text, 0, out _, out end) && CssRuleTargets.TryReadBehindPart(text[end..], out var state, out _))
                 DescribeGaps(state, gaps, depth + 1);
-            else if (CssStyleEngine.NormalizePseudoElement(text) is null)
+            else if (CssRuleTargets.NormalizePseudoElement(text) is null)
                 gaps.Add(new CssSelectorGap(text, CssSelectorGapKind.UnstyledPseudoElement));
         }
         else if (pseudoElement >= 0)

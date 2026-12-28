@@ -430,7 +430,7 @@ internal static class SubstitutionSyntax
             }
         }
 
-        return index < value.Length && CssStyleEngine.IsBranchCondition(value[start..index]);
+        return index < value.Length && CssContainerQuerySyntax.IsBranchCondition(value[start..index]);
     }
 
     // Something has to follow the two hyphens (CSS Variables 1 §2).

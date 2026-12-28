@@ -11,13 +11,6 @@ namespace Broiler.CSS.Dom;
 public sealed partial class CssStyleEngine
 {
     /// <summary>
-    /// A flow-relative longhand that an element declares, and the physical one that it stands for there. The
-    /// cascade has only that.
-    /// </summary>
-    /// <param name="IsForRenderer">Whether the renderer gets it by this name: see <see cref="NameForRenderer"/>.</param>
-    private readonly record struct LogicalName(string Name, string Physical, bool IsForRenderer);
-
-    /// <summary>
     /// Files what is declared for flow-relative properties in <paramref name="winners"/>, the cascade of an
     /// element or of its pseudo-element, under the physical ones they stand for there. The two are one property
     /// with two names, so every criterion of the cascade decides between their declarations, as in Chromium.
@@ -44,15 +37,15 @@ public sealed partial class CssStyleEngine
 
         CssFlow flow;
         if (pseudoElement is null && inline is null && InlineStyleOf(element) is { } leftOut &&
-            (MayDeclareFlow(leftOut) || leftOut.Contains(All, StringComparison.OrdinalIgnoreCase)))
+            (MayDeclareFlow(leftOut) || leftOut.Contains(CssAllShorthand.All, StringComparison.OrdinalIgnoreCase)))
         {
             // The inline style is left out of the cascade, but it counts for where the sides are.
             flow = FlowOf(element);
         }
         else
         {
-            var declared = winners.ContainsKey("writing-mode") || winners.ContainsKey("direction") || winners.ContainsKey(All)
-                ? DeclarationsOf(winners, null)
+            var declared = winners.ContainsKey("writing-mode") || winners.ContainsKey("direction") || winners.ContainsKey(CssAllShorthand.All)
+                ? CssDeclarationCascade.DeclarationsOf(winners, null)
                 : null;
             flow = DeclaredFlow(element, pseudoElement, declared, FlowOf(InheritanceParent(element, pseudoElement)));
         }
@@ -67,55 +60,12 @@ public sealed partial class CssStyleEngine
                 isAlone && flow.IsVertical && name.EndsWith("-size", StringComparison.OrdinalIgnoreCase)));
             for (; !isAlone && slot is not null; slot = slot.NextTier)
             {
-                AddSlot(winners, physical, slot.Value, slot.Shorthand,
+                CssDeclarationCascade.AddSlot(winners, physical, slot.Value, slot.Shorthand,
                     slot.Rank, slot.LayerIndex, slot.Specificity, slot.Proximity, slot.Order, slot.Name);
             }
         }
 
         return logical;
-    }
-
-    /// <summary>
-    /// Gives <paramref name="values"/> the flow-relative names that are declared back, each with the value of the
-    /// property it stands for: whichever of the two names has won, the value is that of both.
-    /// </summary>
-    private static void AddLogicalNames(Dictionary<string, string> values, IReadOnlyList<LogicalName>? logical)
-    {
-        if (logical is null)
-            return;
-
-        foreach (var (name, physical, _) in logical)
-        {
-            if (values.TryGetValue(physical, out var value))
-                values[name] = value;
-        }
-    }
-
-    /// <summary>
-    /// Makes the names in <paramref name="computed"/>, the style that comes from <paramref name="cascade"/>, those
-    /// that the renderer can do with. It gets the physical ones, by which it also has the size that an attribute gives
-    /// an image. Vertical text it lays out as horizontal text and then turns, and there it takes a <c>width</c> without
-    /// a <c>height</c> for both. So a size that is declared by its flow-relative name alone keeps that in it.
-    /// </summary>
-    private static void NameForRenderer(Dictionary<string, string> computed, CascadedDeclarations cascade)
-    {
-        // It takes this one apart itself, and puts it over the corners if it comes later in the map. So the two have to
-        // agree. It cannot go without it, as that is all it reads of a ::backdrop.
-        if (computed.ContainsKey("border-radius") && HasCorner(cascade.Values))
-            computed["border-radius"] = JoinRadius(Array.ConvertAll(Corners, corner => computed.GetValueOrDefault(corner, "0px")));
-
-        if (cascade.Logical is not { } logical)
-            return;
-
-        // It takes these two apart itself, and would put them over what has won for each side.
-        computed.Remove("border-block");
-        computed.Remove("border-inline");
-
-        foreach (var (name, physical, isForRenderer) in logical)
-        {
-            if (isForRenderer && computed.Remove(physical, out var value))
-                computed[name] = value;
-        }
     }
 
     // ---- The flow of an element ---------------------------------------------
@@ -126,22 +76,22 @@ public sealed partial class CssStyleEngine
     /// </summary>
     /// <remarks>
     /// It is found in the cascades of the element and its ancestors, and not in <c>GetComputedStyle</c>, for the
-    /// reason <see cref="ResolveStyleQueryProperty"/> gives. Any of them can declare one, if only in an inline
+    /// reason <see cref="CssContainerQueries.ResolveStyleQueryProperty"/> gives. Any of them can declare one, if only in an inline
     /// style that the host alone knows, so all of them have to be asked, but each only once. They are walked up
     /// to the nearest one already known and resolved downwards from there, as in
-    /// <see cref="GetResolvedCustomProperties(DomElement, Dictionary{string, CustomPropertyRegistration})"/>.
+    /// <see cref="GetResolvedCustomProperties(DomElement, Dictionary{string, CssCustomProperties.CustomPropertyRegistration})"/>.
     /// </remarks>
-    private CssFlow FlowOf(DomElement? element)
+    internal CssFlow FlowOf(DomElement? element)
     {
         var mode = RenderMode.Current;
-        var memos = StyleMemosFor(mode);
+        var memos = _cache.StyleMemosFor(mode);
         var flow = CssFlow.Initial;
         List<DomElement>? chain = null;
         int generation;
         bool inSheets;
-        lock (_sync)
+        lock (_cache.Sync)
         {
-            generation = _cacheGeneration;
+            generation = _cache.Generation;
             inSheets = GetOrBuildRuleIndex(mode).DeclaresFlow;
             for (var current = element; current is not null; current = ParentOf(current))
             {
@@ -171,7 +121,7 @@ public sealed partial class CssStyleEngine
                 ? GetCascadedDeclarationMap(current, null, includeInlineStyle: true)
                 : null;
             flow = DeclaredFlow(current, null, declared, flow);
-            StoreIfCurrent(memos, memos.Flows, (current, mode.CacheMode), flow, generation);
+            _cache.StoreIfCurrent(memos, memos.Flows, (current, mode.CacheMode), flow, generation);
         }
 
         return flow;
@@ -197,8 +147,8 @@ public sealed partial class CssStyleEngine
     {
         var writingMode = ValueOf("writing-mode");
         var direction = ValueOf("direction");
-        if (pseudoElement is null && (direction is null || IsKeyword(direction, "revert-layer")))
-            direction = DirectionAttributeOf(element) ?? direction;
+        if (pseudoElement is null && (direction is null || CssKeywords.IsKeyword(direction, "revert-layer")))
+            direction = CssMarkup.DirectionAttributeOf(element) ?? direction;
 
         return writingMode is null && direction is null ? inherited : inherited.With(writingMode, direction);
 
@@ -206,20 +156,20 @@ public sealed partial class CssStyleEngine
         {
             var name = declared?.NameFor(property) ?? property;
             var value = declared?.Values.GetValueOrDefault(name);
-            if (ContainsSubstitutionFunction(value))
+            if (CssSubstitution.ContainsSubstitutionFunction(value))
             {
                 // Its own custom properties are resolved from this cascade, which may not be the memoized one yet.
                 var registrations = CollectCustomPropertyRegistrations();
                 var parentResolved = InheritanceParent(element, pseudoElement) is { } parent
                     ? GetResolvedCustomProperties(parent, registrations)
-                    : EmptyReadOnlyMap;
-                var customProperties = ResolveCustomProperties(declared!, parentResolved, registrations);
+                    : CssPropertyMaps.EmptyReadOnlyMap;
+                var customProperties = CssCustomProperties.ResolveCustomProperties(declared!, parentResolved, registrations);
                 value = declared!.Slots?.GetValueOrDefault(name) is { } slot
-                    ? ResolveSlot(slot, customProperties)
-                    : ResolveLonghand(name, value!, customProperties);
+                    ? CssDeclarationValues.ResolveSlot(slot, customProperties)
+                    : CssDeclarationValues.ResolveLonghand(name, value!, customProperties);
             }
 
-            return !IsKeyword(value, "initial") ? value : property == "direction" ? "ltr" : "horizontal-tb";
+            return !CssKeywords.IsKeyword(value, "initial") ? value : property == "direction" ? "ltr" : "horizontal-tb";
         }
     }
 }

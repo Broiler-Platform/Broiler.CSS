@@ -8,11 +8,10 @@ namespace Broiler.CSS.Dom;
 /// for its property is dropped so a previously cascaded valid value wins.
 /// </summary>
 /// <remarks>
-/// This is the single canonical entry point for value validation. It projects the
-/// cascade engine's own <see cref="CssStyleEngine"/> logic so consumers such as the
-/// HtmlBridge inline-style ingestion path validate against exactly the same table
-/// the cascade uses (<see cref="CssPropertyGrammar"/>), instead of maintaining a
-/// parallel, narrower copy that can drift.
+/// This is the single canonical entry point for value validation. The cascade
+/// uses it, and consumers such as the HtmlBridge inline-style ingestion path validate
+/// against exactly the same table (<see cref="CssPropertyGrammar"/>), instead of
+/// maintaining a parallel, narrower copy that can drift.
 /// </remarks>
 public static class CssDeclarationValidator
 {
@@ -40,6 +39,51 @@ public static class CssDeclarationValidator
     public static bool IsAcceptableDeclarationValue(string property, string value)
     {
         ArgumentNullException.ThrowIfNull(property);
-        return CssStyleEngine.IsAcceptableDeclarationValue(property, value);
+        if (string.IsNullOrWhiteSpace(value))
+            return value is not null && CssKeywords.IsCustomProperty(property);
+
+        // Chromium ignores these names, whatever they are given. Here they would count for writing-mode, as
+        // the cascade and its consumers file each prefixed name under the plain one: pages carry
+        // `-ms-writing-mode: tb-rl` for old Internet Explorer next to the standard property. And `-webkit-all`
+        // would count for `all`, and `-webkit-pointer-events: none` for everything in the element. Every
+        // declaration is asked, and few start like that.
+        if (property.StartsWith('-') && (CssKeywords.IsKeyword(property, "-ms-writing-mode") ||
+            CssKeywords.IsKeyword(property, "-moz-writing-mode") || CssKeywords.IsKeyword(property, "-o-writing-mode") ||
+            (!CssKeywords.IsCustomProperty(property) && (property.EndsWith("-all", StringComparison.OrdinalIgnoreCase) ||
+                property.EndsWith("-pointer-events", StringComparison.OrdinalIgnoreCase)))))
+        {
+            return false;
+        }
+
+        var v = value.Trim().ToLowerInvariant();
+
+        // CSS-wide keywords are always valid.
+        if (CssKeywords.IsCssWideKeyword(v))
+            return true;
+
+        // A malformed var() or env() is invalid here and now, and an earlier declaration counts.
+        var substitutions = SubstitutionSyntax.Check(v);
+        if (substitutions == Substitutions.Malformed)
+            return false;
+
+        // The parser drops such a declaration, but it has not seen what a var() puts together or a script sets. It
+        // also keeps a block for the mere text of a var() in it, as in `{ a: "var(--x)" }`.
+        if (!CssKeywords.IsCustomProperty(property) &&
+            (CssParser.HasStrayBlock(v) || (substitutions == Substitutions.None && v.StartsWith('{'))))
+        {
+            return false;
+        }
+
+        // Custom-property references and env() are validated after substitution,
+        // not during raw cascade, so keep them for the later resolution step.
+        if (substitutions == Substitutions.Valid)
+            return true;
+
+        // It takes nothing but these keywords.
+        if (CssKeywords.IsKeyword(property, CssAllShorthand.All))
+            return false;
+
+        // A property that is not in the table takes anything but a `#var(--x)`, which only a custom one can have.
+        return CssPropertyGrammar.Allows(property, v) ?? (substitutions == Substitutions.None || CssKeywords.IsCustomProperty(property));
     }
 }

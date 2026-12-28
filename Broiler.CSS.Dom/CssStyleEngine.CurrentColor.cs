@@ -29,10 +29,10 @@ public sealed partial class CssStyleEngine
 
         // The root inherits the initial color. A sparse style can have none, or an `inherit` that is left in it.
         var inherited = parentProps.Value is { } parent ? parent.GetValueOrDefault("color")
-            : IsDark(element) ? DarkColor("canvastext") : CssComputedDefaults.InitialValues["color"];
+            : IsDark(element) ? CssLightDark.DarkColor("canvastext") : CssComputedDefaults.InitialValues["color"];
         if (inherited?.Length > LongestInheritedColor)
             inherited = CssColor4.NormalizeColorFunctions(inherited);
-        if (inherited?.Length <= LongestInheritedColor && !IsKeyword(inherited, "inherit"))
+        if (inherited?.Length <= LongestInheritedColor && !CssKeywords.IsKeyword(inherited, "inherit"))
             style["color"] = color.Replace("currentcolor", inherited, StringComparison.OrdinalIgnoreCase);
     }
 
@@ -55,7 +55,7 @@ public sealed partial class CssStyleEngine
         string? textColor = null;
         foreach (var (property, borderStyle) in PlainColors)
         {
-            if (style.TryGetValue(property, out var color) ? !IsKeyword(color, "currentcolor") : !IsDrawnWithoutColor(borderStyle))
+            if (style.TryGetValue(property, out var color) ? !CssKeywords.IsKeyword(color, "currentcolor") : !IsDrawnWithoutColor(borderStyle))
                 continue;
 
             textColor ??= DeclaredTextColor(style, element, pseudoElement);
@@ -67,8 +67,8 @@ public sealed partial class CssStyleEngine
 
         bool IsDrawnWithoutColor(string? borderStyle) =>
             borderStyle is not null && style.TryGetValue(borderStyle, out var value) &&
-            !IsKeyword(value, "none") && !IsKeyword(value, "hidden") &&
-            (pseudoElement is not null || Attr(element, "bordercolor") is null);
+            !CssKeywords.IsKeyword(value, "none") && !CssKeywords.IsKeyword(value, "hidden") &&
+            (pseudoElement is not null || CssMarkup.Attr(element, "bordercolor") is null);
     }
 
     /// <summary>
@@ -78,13 +78,13 @@ public sealed partial class CssStyleEngine
     /// </summary>
     private string? DeclaredTextColor(Dictionary<string, string> style, DomElement element, string? pseudoElement)
     {
-        if (style.TryGetValue("color", out var color) || (pseudoElement is null && Attr(element, "color") is not null))
+        if (style.TryGetValue("color", out var color) || (pseudoElement is null && CssMarkup.Attr(element, "color") is not null))
             return color;
 
         var renderMode = RenderMode.Current;
-        var memos = StyleMemosFor(renderMode);
+        var memos = _cache.StyleMemosFor(renderMode);
         var mode = renderMode.CacheMode;
-        var generation = CaptureCacheGeneration();
+        var generation = _cache.CaptureCacheGeneration();
         List<DomElement>? asked = null;
         for (var ancestor = InheritanceParent(element, pseudoElement);
              ancestor is not null && !memos.TextColors.TryGetValue((ancestor, mode), out color);
@@ -95,15 +95,15 @@ public sealed partial class CssStyleEngine
             // The style of one that declares no color is not needed, and may not be known yet. Only the root can have
             // one all the same (ResolveColorScheme).
             var declared = GetCascadedDeclarationMap(ancestor, null, includeInlineStyle: true).Values;
-            if ((declared.ContainsKey("color") || declared.ContainsKey(All) || ParentOf(ancestor) is null) &&
+            if ((declared.ContainsKey("color") || declared.ContainsKey(CssAllShorthand.All) || ParentOf(ancestor) is null) &&
                 GetCascadedStyle(ancestor, includeInlineStyle: true).TryGetValue("color", out color))
                 break;
-            if (Attr(ancestor, "color") is not null)
+            if (CssMarkup.Attr(ancestor, "color") is not null)
                 break;
         }
 
         foreach (var ancestor in asked ?? [])
-            StoreIfCurrent(memos, memos.TextColors, (ancestor, mode), color, generation);
+            _cache.StoreIfCurrent(memos, memos.TextColors, (ancestor, mode), color, generation);
 
         return color;
     }

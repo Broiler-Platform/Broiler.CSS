@@ -51,7 +51,7 @@ public sealed partial class CssStyleEngine
             using (CssVisitedLinkMatching.Enter())
                 ComputeCascadedStyle(element, pseudoElement, [], includeInlineStyle, visited);
 
-            TakeVisitedColors(unvisited, visited);
+            CssVisitedColors.TakeVisitedColors(unvisited, visited);
         }
         finally
         {
