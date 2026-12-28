@@ -4,8 +4,7 @@ namespace Broiler.CSS.Dom.Tests;
 
 /// <summary>
 /// Covers the cascade rule index (multithreading roadmap item #11), mostly by differential
-/// testing: the linear scan the index replaced is still reachable behind
-/// <c>CssStyleEngine.UseRuleIndex</c>, so every case here asserts that the indexed cascade and
+/// testing: the linear scan the index replaced is kept in <see cref="LinearRuleScan"/>, so every case here asserts that the indexed cascade and
 /// the exhaustive one agree. An optimisation whose claim is "same answers, less work" is worth
 /// exactly as much as the evidence for the first half.
 /// </summary>
@@ -28,6 +27,20 @@ public sealed class CssCascadeRuleIndexTests
             engine.UpdateEnvironment(env);
         engine.AddStyleSheet(new CssParser().ParseStyleSheet(css));
         return engine;
+    }
+
+    // Else the tests here would compare the index with itself.
+    [Theory]
+    [InlineData(true, 1)]
+    [InlineData(false, 0)]
+    public void The_Linear_Scan_Takes_No_Rule_From_The_Index(bool useRuleIndex, int checkedRules)
+    {
+        var (_, _, body) = NewDocument();
+        var engine = EngineWith("body { color: red } p { color: blue }", useRuleIndex);
+
+        Assert.Equal(useRuleIndex, engine.UseRuleIndex);
+        Assert.Equal("red", engine.GetComputedStyle(body).GetPropertyValue("color"));
+        Assert.Equal(checkedRules, engine.CheckedRuleCount);
     }
 
     /// <summary>
