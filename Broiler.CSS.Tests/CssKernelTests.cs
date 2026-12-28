@@ -112,6 +112,8 @@ public sealed class CssKernelTests
     [InlineData(":is(.card, #featured)", 1, 0, 0)]
     [InlineData(":where(#featured, .card)", 0, 0, 0)]
     [InlineData("p:nth-child(2 of #featured, .card)", 1, 1, 1)]
+    [InlineData(":nth-child(1 of\n#a.b)", 1, 2, 0)]
+    [InlineData(":nth-child(1 of.b)", 0, 2, 0)]
     public void Selector_Specificity_Handles_Level_Four_Functions(
         string selector,
         int ids,

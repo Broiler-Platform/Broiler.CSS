@@ -168,8 +168,8 @@ public sealed partial class CssSelectorMatcher
                 return SplitList(argument, keepsBlank: true);
             case "nth-child" or "nth-last-child":
             {
-                var of = argument.IndexOf(" of ", StringComparison.OrdinalIgnoreCase);
-                return of >= 0 ? SplitList(argument[(of + 4)..], keepsBlank: true) : [];
+                var of = CssSelectorParser.FindNthOf(argument);
+                return of >= 0 ? SplitList(argument[(of + 2)..], keepsBlank: true) : [];
             }
             default:
                 return [];

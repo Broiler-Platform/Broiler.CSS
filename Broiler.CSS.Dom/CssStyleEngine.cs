@@ -1660,6 +1660,15 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
         Dictionary<string, CascadeSlot>? slots = null;
         List<string>? rareNames = null;
         var declaresAll = winners.ContainsKey(All);
+
+        // Counted first, as growing the map step by step allocated several times what it comes to.
+        var pendingCount = 0;
+        foreach (var head in winners.Values)
+        {
+            if (head.Shorthand is not null)
+                pendingCount++;
+        }
+
         foreach (var (prop, head) in winners)
         {
             var current = head.RollBack();
@@ -1671,7 +1680,7 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
             if (RareInitialValues.ContainsKey(prop))
                 (rareNames ??= []).Add(prop);
             if (current.Shorthand is { } shorthand)
-                (pending ??= new(StringComparer.OrdinalIgnoreCase)).Add(prop, shorthand);
+                (pending ??= new(pendingCount, StringComparer.OrdinalIgnoreCase)).Add(prop, shorthand);
             if (current.MayRevert || ((logical is not null || declaresAll) && current.IsSubstitutedByAnotherNameThan(prop)))
                 (slots ??= new(StringComparer.OrdinalIgnoreCase)).Add(prop, current);
         }

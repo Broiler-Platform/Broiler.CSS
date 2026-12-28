@@ -465,8 +465,20 @@ public sealed partial class CssStyleEngine
         return (width, style, color);
     }
 
+    private static readonly string[] BorderLonghands =
+    [
+        "border-width", "border-style", "border-color",
+        "border-top-width", "border-right-width", "border-bottom-width", "border-left-width",
+        "border-top-style", "border-right-style", "border-bottom-style", "border-left-style",
+        "border-top-color", "border-right-color", "border-bottom-color", "border-left-color",
+    ];
+
     private static void ExpandBorderShorthand(IDictionary<string, string> computed, string value)
     {
+        // The cascade has usually set them already.
+        if (Array.TrueForAll(BorderLonghands, computed.ContainsKey))
+            return;
+
         var (width, style, color) = ResolveBorderComponents(value);
 
         computed.TryAdd("border-width", width);
@@ -785,40 +797,18 @@ public sealed partial class CssStyleEngine
         lowerToken.StartsWith("repeating-conic-gradient(");
 
     /// <summary>
-    /// Splits a CSS value on top-level commas (those outside any parenthesised
-    /// group), preserving commas nested inside functions such as
-    /// <c>rgba(…)</c> or <c>linear-gradient(…)</c>. Empty segments are dropped so
-    /// a stray trailing comma never yields a phantom layer.
+    /// The parts of <paramref name="value"/> between its top-level commas (<see cref="CssSyntax.SplitTopLevel"/>).
+    /// Empty ones are left out, so that a stray comma at the end is no layer.
     /// </summary>
     private static List<string> SplitOnTopLevelCommas(string value)
     {
         var parts = new List<string>();
-        if (string.IsNullOrWhiteSpace(value))
-            return parts;
-
-        var sb = new StringBuilder(value.Length);
-        int depth = 0;
-        foreach (char c in value)
+        foreach (var part in CssSyntax.SplitTopLevel(value, ','))
         {
-            if (c == '(') depth++;
-            else if (c == ')' && depth > 0) depth--;
-
-            if (c == ',' && depth == 0)
-            {
-                var segment = sb.ToString().Trim();
-                if (segment.Length > 0)
-                    parts.Add(segment);
-                sb.Clear();
-            }
-            else
-            {
-                sb.Append(c);
-            }
+            var trimmed = CssSyntax.TrimPreservingEscapes(part);
+            if (trimmed.Length > 0)
+                parts.Add(trimmed);
         }
-
-        var last = sb.ToString().Trim();
-        if (last.Length > 0)
-            parts.Add(last);
 
         return parts;
     }

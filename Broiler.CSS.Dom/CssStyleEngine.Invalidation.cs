@@ -17,7 +17,8 @@ public sealed partial class CssStyleEngine
     /// <remarks>
     /// The engine follows the documents it styles by itself, but only for what it reads there. It keeps
     /// its results through a change that no rule, no <c>attr()</c>, no form control's size and no direction
-    /// depends on, even if an answer of the host does.
+    /// depends on, even if an answer of the host does. After a change of a <c>class</c> or a <c>style</c> it
+    /// may keep them for the elements that no rule reaches from there.
     /// </remarks>
     public void InvalidateComputedStyleCaches() => InvalidateAll();
 
@@ -35,9 +36,12 @@ public sealed partial class CssStyleEngine
     public void InvalidateComputedStyleCaches(IReadOnlySet<DomElement> elements)
     {
         ArgumentNullException.ThrowIfNull(elements);
-        if (elements.Count == 0)
-            return;
+        if (elements.Count > 0)
+            ForgetResultsOf(elements);
+    }
 
+    private void ForgetResultsOf(IReadOnlyCollection<DomElement> elements)
+    {
         lock (_sync)
         {
             _cacheGeneration++;
@@ -93,8 +97,86 @@ public sealed partial class CssStyleEngine
 
     private void OnDocumentMutated(DomMutationRecord record)
     {
-        if (CanAffectStyle(record))
+        if (WhatRulesSee() is not { } rules)
             InvalidateAll();
+        else if (CanAffectStyle(record, rules) && !(ReachOf(record, rules) is { } root && TryInvalidateWithin(root)))
+            InvalidateAll();
+    }
+
+    /// <summary>
+    /// The element that, with all that is in it, has every style that <paramref name="record"/> can change, or null
+    /// if that is not known to be less than the document.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// This is for the two attributes that scripts write most. An inline style is for its element, and what is in
+    /// that inherits from it or asks it as a container. What a selector says about a class or an attribute reaches
+    /// down and to the siblings, with <c>:nth-child(1 of .a)</c> to those before it too. Only <c>:has()</c> reaches
+    /// up. An <c>@scope</c> goes by the same selectors.
+    /// </para>
+    /// <para>
+    /// No other attribute is here, because a pseudo-class can look for it anywhere: a form has the controls that
+    /// name its <c>id</c>, and a radio button asks the others of its <c>name</c>. In a flat tree a change also
+    /// reaches through slots and parts, which this does not follow.
+    /// </para>
+    /// </remarks>
+    private DomElement? ReachOf(DomMutationRecord record, CascadeInvalidationSet rules)
+    {
+        if (_followsFlatTree || record.Type != DomMutationType.Attributes || record.AttributeNamespace is not null ||
+            record.Target is not DomElement element)
+        {
+            return null;
+        }
+
+        var isStyle = IsKeyword(record.AttributeName, "style");
+        if (isStyle && !rules.AffectsStyle(record.AttributeName, record.OldValue, record.NewValue))
+            return element;
+
+        return (isStyle || IsKeyword(record.AttributeName, "class")) && !rules.NamesPseudoClass("has")
+            ? element.ParentNode as DomElement
+            : null;
+    }
+
+    // How many results have been stored since InvalidateAll last cleared them, less the elements that
+    // TryInvalidateWithin has gone through since. Guarded by _sync.
+    private int _unspentResults;
+
+    /// <summary>
+    /// Clears the memoized results of <paramref name="root"/> and of the elements in it. False, with nothing cleared,
+    /// if these are more than the results that have been stored to pay for the search.
+    /// </summary>
+    /// <remarks>
+    /// To clear everything takes the same time however large the document is, and nothing at all when it is repeated.
+    /// A script that writes a class and reads one style, in turns, would go through all the siblings each time
+    /// instead. So each result that is stored pays for one element: all searches together take no more than what
+    /// it took to compute the results that they are there to keep.
+    /// </remarks>
+    private bool TryInvalidateWithin(DomElement root)
+    {
+        int budget;
+        lock (_sync)
+            budget = _unspentResults;
+
+        var elements = new List<DomElement> { root };
+        for (var index = 0; index < elements.Count; index++)
+        {
+            if (elements.Count > budget)
+                return false;
+
+            foreach (var child in elements[index].ChildNodes)
+            {
+                if (child is DomElement element)
+                    elements.Add(element);
+            }
+        }
+
+        lock (_sync)
+        {
+            _unspentResults = Math.Max(0, _unspentResults - elements.Count);
+            ForgetResultsOf(elements);
+        }
+
+        return true;
     }
 
     /// <summary>
@@ -113,11 +195,8 @@ public sealed partial class CssStyleEngine
     /// adds, removes or moves an element is one: it can change what a selector matches all over the tree.
     /// </para>
     /// </remarks>
-    private bool CanAffectStyle(DomMutationRecord record)
+    private bool CanAffectStyle(DomMutationRecord record, CascadeInvalidationSet rules)
     {
-        if (WhatRulesSee() is not { } rules)
-            return true;
-
         return record.Type switch
         {
             DomMutationType.Attributes when record.Target is DomElement element =>
@@ -244,6 +323,7 @@ public sealed partial class CssStyleEngine
                 return;
 
             _hasMemoizedResults = false;
+            _unspentResults = 0;
             _screenStyleMemos.ClearResults();
             foreach (var node in _printStyleMemos.Values)
                 node.Value.ClearResults();
@@ -300,6 +380,7 @@ public sealed partial class CssStyleEngine
 
             cache[key] = value;
             _hasMemoizedResults = true;
+            _unspentResults++;
         }
     }
 }
