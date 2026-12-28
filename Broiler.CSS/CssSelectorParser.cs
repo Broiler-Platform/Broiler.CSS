@@ -530,18 +530,34 @@ public static class CssSelectorParser
 
     private static ReadOnlySpan<char> ExtractNthOfSelector(ReadOnlySpan<char> argument)
     {
+        var of = FindNthOf(argument);
+        return of < 0 ? default : argument[(of + 2)..].Trim();
+    }
+
+    /// <summary>
+    /// The index of the <c>of</c> in <paramref name="argument"/>, that of an <c>:nth-child()</c> or an
+    /// <c>:nth-last-child()</c> such as <c>2n+1 of .item</c>, or <c>-1</c> if it has none. The selectors start two
+    /// characters further on.
+    /// </summary>
+    /// <remarks>
+    /// It is a word, with any white space in front of it, line breaks included. None has to follow where the
+    /// selectors start with what is no part of a name, as in <c>1 of.item</c>.
+    /// </remarks>
+    public static int FindNthOf(ReadOnlySpan<char> argument)
+    {
         var depth = 0;
-        for (var index = 0; index <= argument.Length - 4; index++)
+        for (var index = 1; index < argument.Length - 2; index++)
         {
-            if (argument[index] == '(') depth++;
-            else if (argument[index] == ')') depth--;
-            else if (depth == 0 &&
-                     argument.Slice(index, 4).Equals(" of ", StringComparison.OrdinalIgnoreCase))
+            if (argument[index] is '(' or '[') depth++;
+            else if (argument[index] is ')' or ']') depth--;
+            else if (depth == 0 && CssSyntax.IsWhitespace(argument[index - 1]) &&
+                     argument.Slice(index, 2).Equals("of", StringComparison.OrdinalIgnoreCase) &&
+                     !CssSyntax.IsNameCharacter(argument[index + 2]) && argument[index + 2] != '\\')
             {
-                return argument[(index + 4)..].Trim();
+                return index;
             }
         }
-        return default;
+        return -1;
     }
 
     /// <summary>Index just past the name at <paramref name="index"/>, or <paramref name="index"/> when there is none.</summary>

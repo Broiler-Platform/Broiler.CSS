@@ -206,6 +206,11 @@ public sealed partial class CssStyleEngine
             type.Equals(surface, StringComparison.OrdinalIgnoreCase));
     }
 
+    /// <summary>
+    /// Splits <paramref name="query"/> at each <c>and</c> outside parentheses. It is a word, with any white space around
+    /// it, line breaks included. None has to be between it and the <c>)</c> in front of it, but <c>and(</c> would be a
+    /// function.
+    /// </summary>
     private static List<string> SplitMediaQueryParts(string query)
     {
         var parts = new List<string>();
@@ -215,15 +220,14 @@ public sealed partial class CssStyleEngine
         {
             if (query[i] == '(') depth++;
             else if (query[i] == ')') depth--;
-            else if (depth == 0 && i + 5 <= query.Length)
+            else if (depth == 0 && i > 0 && i + 3 < query.Length &&
+                     (query[i - 1] == ')' || CssSyntax.IsWhitespace(query[i - 1])) &&
+                     CssSyntax.IsWhitespace(query[i + 3]) &&
+                     query.AsSpan(i, 3).Equals("and", StringComparison.OrdinalIgnoreCase))
             {
-                var sub = query.Substring(i, Math.Min(5, query.Length - i));
-                if (sub.Equals(" and ", StringComparison.OrdinalIgnoreCase))
-                {
-                    parts.Add(query[start..i]);
-                    start = i + 5;
-                    i += 4;
-                }
+                parts.Add(query[start..i]);
+                start = i + 3;
+                i += 2;
             }
         }
         parts.Add(query[start..]);

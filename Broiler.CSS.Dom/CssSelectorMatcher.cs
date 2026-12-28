@@ -1616,21 +1616,9 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
 
     private static void SplitNthArgument(string source, out string nth, out string? selector)
     {
-        var lower = source.ToLowerInvariant();
-        var depth = 0;
-        for (var index = 0; index <= lower.Length - 4; index++)
-        {
-            if (lower[index] is '(' or '[') depth++;
-            else if (lower[index] is ')' or ']') depth--;
-            else if (depth == 0 && lower.AsSpan(index, 4).Equals(" of ", StringComparison.Ordinal))
-            {
-                nth = source[..index].Trim();
-                selector = source[(index + 4)..].Trim();
-                return;
-            }
-        }
-        nth = source.Trim();
-        selector = null;
+        var of = CssSelectorParser.FindNthOf(source);
+        nth = (of < 0 ? source : source[..of]).Trim();
+        selector = of < 0 ? null : source[(of + 2)..].Trim();
     }
 
     private static NthArgument? ParseNth(string argument)
