@@ -556,7 +556,7 @@ public sealed partial class CssStyleEngine
         if (TryExpandCssWideKeyword(computed, value, BackgroundLonghandProperties))
             return;
 
-        var layers = SplitOnTopLevelCommas(value);
+        var layers = CssSyntax.TopLevelParts(value, ","); // A stray comma at the end is no layer.
         if (layers.Count == 0)
             return;
 
@@ -795,23 +795,6 @@ public sealed partial class CssStyleEngine
         lowerToken.StartsWith("repeating-linear-gradient(") ||
         lowerToken.StartsWith("repeating-radial-gradient(") ||
         lowerToken.StartsWith("repeating-conic-gradient(");
-
-    /// <summary>
-    /// The parts of <paramref name="value"/> between its top-level commas (<see cref="CssSyntax.SplitTopLevel"/>).
-    /// Empty ones are left out, so that a stray comma at the end is no layer.
-    /// </summary>
-    private static List<string> SplitOnTopLevelCommas(string value)
-    {
-        var parts = new List<string>();
-        foreach (var part in CssSyntax.SplitTopLevel(value, ','))
-        {
-            var trimmed = CssSyntax.TrimPreservingEscapes(part);
-            if (trimmed.Length > 0)
-                parts.Add(trimmed);
-        }
-
-        return parts;
-    }
 
     /// <summary>
     /// <paramref name="value"/> with white space between any two of its parts (<see cref="EndOfPart"/>). A style sheet

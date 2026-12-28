@@ -413,31 +413,18 @@ public sealed partial class CssStyleEngine
         bounds = [];
 
         var operators = new List<(int Start, int Length, MediaFeatureRange Range)>();
-        var depth = 0;
-        for (var i = 0; i < condition.Length; i++)
+        for (var i = CssSyntax.FindTopLevelSeparator(condition, "<>=");
+             i >= 0;
+             i = CssSyntax.FindTopLevelSeparator(condition, "<>=", operators[^1].Start + operators[^1].Length))
         {
-            var c = condition[i];
-            if (c == '(') { depth++; continue; }
-            if (c == ')') { depth--; continue; }
-            if (depth != 0)
-                continue;
-
-            if (c is '<' or '>')
+            var inclusive = condition[i] != '=' && i + 1 < condition.Length && condition[i + 1] == '=';
+            var range = condition[i] switch
             {
-                var inclusive = i + 1 < condition.Length && condition[i + 1] == '=';
-                operators.Add((
-                    i,
-                    inclusive ? 2 : 1,
-                    c == '<'
-                        ? (inclusive ? MediaFeatureRange.Max : MediaFeatureRange.LessThan)
-                        : (inclusive ? MediaFeatureRange.Min : MediaFeatureRange.GreaterThan)));
-                if (inclusive)
-                    i++;
-            }
-            else if (c == '=')
-            {
-                operators.Add((i, 1, MediaFeatureRange.Plain));
-            }
+                '<' => inclusive ? MediaFeatureRange.Max : MediaFeatureRange.LessThan,
+                '>' => inclusive ? MediaFeatureRange.Min : MediaFeatureRange.GreaterThan,
+                _ => MediaFeatureRange.Plain,
+            };
+            operators.Add((i, inclusive ? 2 : 1, range));
         }
 
         if (operators.Count == 0)

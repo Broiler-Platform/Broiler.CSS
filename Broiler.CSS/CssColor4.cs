@@ -105,7 +105,8 @@ public static class CssColor4
                 continue;
             }
 
-            if (!TryFindMatchingParen(value, openParen, out var closeParen) ||
+            var closeParen = CssSyntax.FindMatching(value, openParen, '(', ')');
+            if (closeParen < 0 ||
                 !TryParse(value.AsSpan(index, closeParen - index + 1).ToString(), out var rgba))
             {
                 // Not a colour after all (an unsupported colour space, an unreadable component).
@@ -167,8 +168,7 @@ public static class CssColor4
 
         var input = text.Trim();
         if (!TryReadFunctionName(input, 0, out var name, out var openParen) ||
-            !TryFindMatchingParen(input, openParen, out var closeParen) ||
-            closeParen != input.Length - 1)
+            CssSyntax.FindMatching(input, openParen, '(', ')') is var closeParen && closeParen != input.Length - 1)
         {
             return false;
         }
@@ -283,33 +283,14 @@ public static class CssColor4
     /// function whole rather than splitting it at its first space.</summary>
     private static bool TrySplitOriginColor(string text, out string origin, out string remainder)
     {
-        origin = string.Empty;
-        remainder = string.Empty;
+        text = text.TrimStart();
+        var end = CssSyntax.FindTopLevelSeparator(text, CssSyntax.Whitespace);
+        if (end < 0)
+            end = text.Length;
 
-        var index = 0;
-        while (index < text.Length && char.IsWhiteSpace(text[index]))
-            index++;
-
-        var start = index;
-        var depth = 0;
-        while (index < text.Length)
-        {
-            var character = text[index];
-            if (character == '(')
-                depth++;
-            else if (character == ')')
-                depth--;
-            else if (depth == 0 && char.IsWhiteSpace(character))
-                break;
-            index++;
-        }
-
-        if (index == start)
-            return false;
-
-        origin = text[start..index];
-        remainder = text[index..];
-        return true;
+        origin = text[..end];
+        remainder = text[end..];
+        return end > 0;
     }
 
     /// <summary>
@@ -506,24 +487,6 @@ public static class CssColor4
 
     private static bool IsIdentPart(char c) => char.IsLetterOrDigit(c) || c == '_';
 
-    private static bool TryFindMatchingParen(string value, int openParen, out int closeParen)
-    {
-        var depth = 0;
-        for (var index = openParen; index < value.Length; index++)
-        {
-            if (value[index] == '(')
-                depth++;
-            else if (value[index] == ')' && --depth == 0)
-            {
-                closeParen = index;
-                return true;
-            }
-        }
-
-        closeParen = -1;
-        return false;
-    }
-
     private static bool StartsWithKeyword(string body, string keyword)
     {
         var trimmed = body.AsSpan().TrimStart();
@@ -538,56 +501,22 @@ public static class CssColor4
     /// </summary>
     private static bool TrySplitComponents(string body, out List<string> components, out string? alpha)
     {
-        components = new List<string>();
+        components = [];
         alpha = null;
 
-        var depth = 0;
-        var current = new StringBuilder();
-        var afterSlash = false;
-
-        void Flush(List<string> into, ref StringBuilder buffer)
+        var slash = CssSyntax.FindTopLevelSeparator(body, '/');
+        if (slash >= 0)
         {
-            var token = buffer.ToString().Trim();
-            if (token.Length > 0)
-                into.Add(token);
-            buffer = new StringBuilder();
-        }
-
-        var alphaParts = new List<string>();
-        foreach (var character in body)
-        {
-            if (character == '(')
-                depth++;
-            else if (character == ')')
-                depth--;
-
-            if (depth == 0 && character == '/')
-            {
-                if (afterSlash)
-                    return false;
-                Flush(afterSlash ? alphaParts : components, ref current);
-                afterSlash = true;
-                continue;
-            }
-
-            if (depth == 0 && (character == ',' || char.IsWhiteSpace(character)))
-            {
-                Flush(afterSlash ? alphaParts : components, ref current);
-                continue;
-            }
-
-            current.Append(character);
-        }
-
-        Flush(afterSlash ? alphaParts : components, ref current);
-
-        if (afterSlash)
-        {
-            if (alphaParts.Count != 1)
+            // One value, and no second slash.
+            var tail = CssSyntax.TopLevelParts(body[(slash + 1)..], "," + CssSyntax.Whitespace);
+            if (tail.Count != 1 || CssSyntax.FindTopLevelSeparator(tail[0], '/') >= 0)
                 return false;
-            alpha = alphaParts[0];
+
+            alpha = tail[0];
+            body = body[..slash];
         }
 
+        components = CssSyntax.TopLevelParts(body, "," + CssSyntax.Whitespace);
         return true;
     }
 
@@ -609,7 +538,7 @@ public static class CssColor4
         space = null;
 
         // A mix that names no space is one in oklab.
-        var arguments = SplitTopLevel(body, ',');
+        var arguments = CssSyntax.TopLevelParts(body, ",");
         if (arguments.Count == 2)
             arguments.Insert(0, "in oklab");
         if (arguments.Count != 3)
@@ -681,7 +610,7 @@ public static class CssColor4
         operand = default;
         double? percent = null;
 
-        var tokens = SplitTopLevel(argument, ' ');
+        var tokens = CssSyntax.TopLevelParts(argument, CssSyntax.Whitespace);
         var colorTokens = new List<string>();
         foreach (var token in tokens)
         {
@@ -880,38 +809,6 @@ public static class CssColor4
         }
 
         return from + (delta * progress);
-    }
-
-    private static List<string> SplitTopLevel(string value, char separator)
-    {
-        var parts = new List<string>();
-        var depth = 0;
-        var current = new StringBuilder();
-        foreach (var character in value)
-        {
-            if (character == '(')
-                depth++;
-            else if (character == ')')
-                depth--;
-
-            var isSeparator = depth == 0 &&
-                (separator == ' ' ? char.IsWhiteSpace(character) : character == separator);
-            if (isSeparator)
-            {
-                var token = current.ToString().Trim();
-                if (token.Length > 0)
-                    parts.Add(token);
-                current.Clear();
-                continue;
-            }
-
-            current.Append(character);
-        }
-
-        var last = current.ToString().Trim();
-        if (last.Length > 0)
-            parts.Add(last);
-        return parts;
     }
 
     private static double Clamp(double value, double min, double max) =>

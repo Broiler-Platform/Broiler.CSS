@@ -393,7 +393,7 @@ public sealed class CssParser
         SkipTrivia(segment, ref position);
         while (StartsAtRule(segment, position))
         {
-            var open = FindTopLevelDelimiter(segment, position, '{').Index;
+            var open = CssSyntax.FindTopLevelSeparator(segment, '{', position);
             var close = open < 0 ? -1 : FindClosingBrace(segment, open);
             var end = close < 0 ? segment.Length : close + 1;
             AddDiagnostic(
@@ -431,7 +431,7 @@ public sealed class CssParser
             return;
 
         // A stray closer is valid in no value, and the declaration it is in is dropped.
-        var colon = FindTopLevelDelimiter(trimmed, 0, ':').Index;
+        var colon = CssSyntax.FindTopLevelSeparator(trimmed, ':');
         if (colon <= 0 || CssSyntax.HasStrayCloser(raw))
         {
             AddDiagnostic(
@@ -590,12 +590,12 @@ public sealed class CssParser
             // CSS Syntax 3 §"consume-qualified-rule": what starts like a custom property is one, even
             // `--x:hover { … }`, and never a nested rule. A `{` in it belongs to the value.
             var (delimiterIndex, delimiter) = StartsCustomProperty(text, position)
-                ? (FindOutsideBlocks(text, position, ';'), ';')
+                ? (CssSyntax.FindTopLevelSeparator(text, ';', position), ';')
                 : FindTopLevelDelimiter(text, position, '{', ';');
 
             // So does the one of `color: { a: var(--x) };`, where the block is all of the value.
             if (delimiter == '{' && IsWholeValue(text, position, delimiterIndex))
-                (delimiterIndex, delimiter) = (FindOutsideBlocks(text, delimiterIndex, ';'), ';');
+                (delimiterIndex, delimiter) = (CssSyntax.FindTopLevelSeparator(text, ';', delimiterIndex), ';');
 
             // A `;` before any `{` closes a declaration. With no further `{` or `;`, the remainder
             // is a trailing declaration with no semicolon.
@@ -920,78 +920,14 @@ public sealed class CssParser
         return compounds.Count == 1 && (startsCompound || compounds[0].TypeSelectorEnd == compounds[0].Start);
     }
 
-    // Finds the first of the delimiters outside ( ), [ ], strings, escapes and comments. A { } counts only in one
-    // of the former. As in FindClosingBrace below, the innermost open bracket ends at its own closer, and any
-    // other closer is a stray token: the ) of `width: 1px); color: red` closes nothing, and the ; after it ends
-    // the declaration all the same.
+    // Finds the first of the delimiters outside ( ), [ ], { }, strings, escapes and comments, with a { as one that ends
+    // the search where it is a delimiter itself. As in FindClosingBrace below, the innermost open bracket ends at its
+    // own closer, and any other closer is a stray token: the ) of `width: 1px); color: red` closes nothing, and the ;
+    // after it ends the declaration all the same.
     private static (int Index, char Character) FindTopLevelDelimiter(ReadOnlySpan<char> text, int start, params ReadOnlySpan<char> delimiters)
     {
-        Stack<char>? closers = null;
-        char quote = '\0';
-        for (var index = start; index < text.Length; index++)
-        {
-            var character = text[index];
-            if (quote != '\0')
-            {
-                if (character == '\\')
-                    index++;
-                else if (character == quote)
-                    quote = '\0';
-                continue;
-            }
-            if (character is '"' or '\'')
-            {
-                quote = character;
-                continue;
-            }
-            // CSS Syntax §4.3.7: outside a string, `\` followed by anything but a
-            // newline is a valid escape and the escaped code point is part of the
-            // token, never a delimiter.  Without this a declaration value such as
-            // `error: \}` would end the rule at the escaped brace.
-            if (CssSyntax.IsValidEscape(text, index))
-            {
-                index++;
-                continue;
-            }
-            if (character == '/' && index + 1 < text.Length && text[index + 1] == '*')
-            {
-                var close = CssSyntax.FindCommentEnd(text, index + 2);
-                if (close < 0)
-                    return (-1, '\0');
-                index = close + 1;
-                continue;
-            }
-
-            // The `/*` of `url(http://x.test/a/*b.png)` opens no comment, nor the `[` of `url(a[b.png)` a
-            // block. Taken for one, either hid the end of the declaration, and with it the rest of the sheet.
-            if (character == '(') { (closers ??= new()).Push(')'); index = CssSyntax.SkipUrlAddress(text, index); }
-            else if (character == '[') (closers ??= new()).Push(']');
-            else if (closers is { Count: > 0 })
-            {
-                if (character == '{') closers.Push('}');
-                else if (character == closers.Peek()) closers.Pop();
-            }
-            else if (delimiters.Contains(character))
-                return (index, character);
-        }
-        return (-1, '\0');
-    }
-
-    // As FindTopLevelDelimiter, but { } blocks are passed over like ( ) and [ ], as the value of a custom
-    // property may hold them: `--x: { a: b; c: d };` ends at the second `;`.
-    private static int FindOutsideBlocks(ReadOnlySpan<char> text, int start, char delimiter)
-    {
-        while (true)
-        {
-            var (index, character) = FindTopLevelDelimiter(text, start, '{', delimiter);
-            if (character != '{')
-                return index;
-
-            var close = FindClosingBrace(text, index);
-            if (close < 0)
-                return -1;
-            start = close + 1;
-        }
+        var index = CssSyntax.FindTopLevelSeparator(text, delimiters, start);
+        return index < 0 ? (-1, '\0') : (index, text[index]);
     }
 
     private int FindRuleClosingBrace(ReadOnlySpan<char> text, int open, int sourceOffset)
@@ -1094,12 +1030,6 @@ public sealed class CssParser
         }
     }
 
-    private static int FindTopLevelColon(string text)
-    {
-        var result = FindTopLevelDelimiter(text, 0, ':');
-        return result.Index;
-    }
-
     // Whether a custom property starts at <paramref name="position"/>: a name that begins with two hyphens,
     // and a colon with nothing but white space and comments before it.
     private static bool StartsCustomProperty(ReadOnlySpan<char> text, int position)
@@ -1118,7 +1048,7 @@ public sealed class CssParser
     private static bool IsWholeValue(ReadOnlySpan<char> text, int start, int open)
     {
         var name = CssSyntax.RemoveComments(text[start..open].ToString()).TrimEnd();
-        if (name.Length == 0 || FindTopLevelColon(name) != name.Length - 1)
+        if (name.Length == 0 || CssSyntax.FindTopLevelSeparator(name, ':') != name.Length - 1)
             return false;
 
         var close = FindClosingBrace(text, open);
@@ -1157,7 +1087,7 @@ public sealed class CssParser
         if (!value[(bang + 1)..].Trim().Equals("important", StringComparison.OrdinalIgnoreCase))
             return false;
         // An escaped `!` introduces nothing, and one in a block that is left open is the block's.
-        if (keepsText && FindOutsideBlocks(value, 0, '!') != bang)
+        if (keepsText && CssSyntax.FindTopLevelSeparator(value, '!') != bang)
             return false;
         value = value[..bang].TrimEnd();
         return true;
@@ -1174,7 +1104,7 @@ public sealed class CssParser
     /// <see cref="HasStrayBlock(string)"/> to say.
     /// </remarks>
     private static bool HasStrayBang(ReadOnlySpan<char> value) =>
-        value.Contains('!') && FindOutsideBlocks(value, 0, '!') >= 0;
+        value.Contains('!') && CssSyntax.FindTopLevelSeparator(value, '!') >= 0;
 
     /// <summary>
     /// Whether <paramref name="value"/> has a <c>{}</c> block that makes it invalid for every property but a
@@ -1195,7 +1125,7 @@ public sealed class CssParser
 
     private static bool HasStrayBlock(ReadOnlySpan<char> value)
     {
-        var open = value.Contains('{') ? FindTopLevelDelimiter(value, 0, '{').Index : -1;
+        var open = value.Contains('{') ? CssSyntax.FindTopLevelSeparator(value, '{') : -1;
         if (open < 0)
             return false;
 
@@ -1305,7 +1235,7 @@ public sealed class CssParser
 
         // One in a string, in brackets or in a comment is not the selectors' own.
         var selectors = CssSyntax.RemoveComments(prelude);
-        for (colon = FindTopLevelColon(selectors); colon >= 0; colon = FindTopLevelDelimiter(selectors, colon + 1, ':').Index)
+        for (colon = CssSyntax.FindTopLevelSeparator(selectors, ':'); colon >= 0; colon = CssSyntax.FindTopLevelSeparator(selectors, ':', colon + 1))
         {
             if (!IsBeforeName(selectors, colon))
                 return true;

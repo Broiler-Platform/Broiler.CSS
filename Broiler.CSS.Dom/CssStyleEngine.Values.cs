@@ -263,7 +263,7 @@ public sealed partial class CssStyleEngine
     /// </summary>
     private static (string Name, string? Fallback) SplitFallback(string inner)
     {
-        int commaIndex = FindTopLevelChar(inner, ',');
+        int commaIndex = CssSyntax.FindTopLevelSeparator(inner, ',');
         return commaIndex < 0
             ? (inner.Trim(), null)
             : (inner[..commaIndex].Trim(), inner[(commaIndex + 1)..].Trim());
@@ -374,24 +374,6 @@ public sealed partial class CssStyleEngine
                 value = string.Empty;
                 return false;
         }
-    }
-
-    private static int FindTopLevelChar(string value, char target)
-    {
-        int depth = 0;
-        for (int i = 0; i < value.Length; i++)
-        {
-            if (value[i] == '\\')
-                i++;
-            else if (value[i] == '(')
-                depth++;
-            else if (value[i] == ')')
-                depth--;
-            else if (value[i] == target && depth == 0)
-                return i;
-        }
-
-        return -1;
     }
 
     // ---- Relative font-weight ---------------------------------------------

@@ -105,7 +105,7 @@ public static class CssSelectorParser
             switch (selector[index])
             {
                 case '"' or '\'':
-                    index = SkipString(selector, index);
+                    index = CssSyntax.SkipString(selector, index);
                     break;
                 case '\\':
                     index = ConsumeEscape(selector, index);
@@ -207,7 +207,7 @@ public static class CssSelectorParser
         while (index < compound.Length)
         {
             var character = compound[index];
-            if (char.IsWhiteSpace(character) || character is '>' or '+' or '~')
+            if (CssSyntax.IsWhitespace(character) || character is '>' or '+' or '~')
             {
                 index++;
                 typeAllowed = true;
@@ -381,7 +381,7 @@ public static class CssSelectorParser
     {
         width = 1;
         var character = selector[index];
-        if (char.IsWhiteSpace(character))
+        if (CssSyntax.IsWhitespace(character))
             return CssCombinator.Descendant;
 
         switch (character)
@@ -449,7 +449,7 @@ public static class CssSelectorParser
     /// </summary>
     private static int SkipCompoundUnit(string selector, int index) => selector[index] switch
     {
-        '"' or '\'' => SkipString(selector, index),
+        '"' or '\'' => CssSyntax.SkipString(selector, index),
         '[' => SkipBracketed(selector, index, '[', ']'),
         '(' => SkipBracketed(selector, index, '(', ')'),
         '\\' => ConsumeEscape(selector, index),
@@ -464,68 +464,26 @@ public static class CssSelectorParser
         return closeIndex < 0 ? selector.Length : closeIndex + 1;
     }
 
-    private static int SkipString(ReadOnlySpan<char> selector, int index)
-    {
-        var quote = selector[index];
-        for (var i = index + 1; i < selector.Length; i++)
-        {
-            if (selector[i] == '\\')
-                i++;
-            else if (selector[i] == quote)
-                return i + 1;
-        }
-        return selector.Length;
-    }
+    /// <summary>What can be between two compounds: a combinator, or the white space that is one or is around one.</summary>
+    public const string Combinators = CssSyntax.Whitespace + ">+~";
 
     private static bool ReadCompound(ReadOnlySpan<char> selector, ref int position, out Range compound)
     {
-        var start = position;
-        var bracketDepth = 0;
-        var parenthesisDepth = 0;
-        char quote = '\0';
-        for (var index = position; index < selector.Length; index++)
+        while (position < selector.Length)
         {
-            var character = selector[index];
-            if (quote != '\0')
+            var start = position;
+            var separator = CssSyntax.FindTopLevelSeparator(selector, Combinators, start);
+            var end = separator < 0 ? selector.Length : separator;
+            position = Math.Min(end + 1, selector.Length);
+            if (end > start)
             {
-                if (character == '\\')
-                    index++;
-                else if (character == quote)
-                    quote = '\0';
-                continue;
-            }
-
-            if (character is '"' or '\'')
-            {
-                quote = character;
-                continue;
-            }
-            // An escape is copied whole: the space of `#q\ r` is part of the id, not a combinator.
-            if (CssSyntax.IsValidEscape(selector, index))
-            {
-                index = CssSyntax.ConsumeEscape(selector, index) - 1;
-                continue;
-            }
-            if (character == '[') bracketDepth++;
-            else if (character == ']') bracketDepth--;
-            else if (character == '(') parenthesisDepth++;
-            else if (character == ')') parenthesisDepth--;
-            else if (bracketDepth == 0 && parenthesisDepth == 0 &&
-                     (char.IsWhiteSpace(character) || character is '>' or '+' or '~'))
-            {
-                if (index > start)
-                {
-                    compound = start..index;
-                    position = index + 1;
-                    return true;
-                }
-                start = index + 1;
+                compound = start..end;
+                return true;
             }
         }
 
-        compound = start..selector.Length;
-        position = selector.Length;
-        return start < selector.Length;
+        compound = default;
+        return false;
     }
 
     private static ReadOnlySpan<char> ExtractNthOfSelector(ReadOnlySpan<char> argument)
@@ -765,39 +723,8 @@ public static class CssSelectorParser
     /// at <paramref name="index"/>, or <paramref name="index"/> when it is unbalanced.</summary>
     private static int SkipBalanced(string text, int index, char open, char close)
     {
-        var depth = 0;
-        char quote = '\0';
-        for (var i = index; i < text.Length; i++)
-        {
-            var character = text[i];
-            if (quote != '\0')
-            {
-                if (character == '\\')
-                    i++;
-                else if (character == quote)
-                    quote = '\0';
-                continue;
-            }
-
-            if (character is '"' or '\'')
-            {
-                quote = character;
-                continue;
-            }
-
-            if (character == open)
-            {
-                depth++;
-            }
-            else if (character == close)
-            {
-                depth--;
-                if (depth == 0)
-                    return i + 1;
-            }
-        }
-
-        return index;
+        var end = CssSyntax.FindMatching(text, index, open, close);
+        return end < 0 ? index : end + 1;
     }
 
     private static bool IsNameStart(char character) => CssSyntax.IsNameStart(character) || character == '-';

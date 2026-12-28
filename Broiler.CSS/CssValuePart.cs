@@ -120,7 +120,7 @@ internal readonly record struct CssValuePart(
         switch (text[index])
         {
             case '"' or '\'':
-                index = SkipString(text, index);
+                index = CssSyntax.SkipString(text, index);
                 return new CssValuePart(CssValuePartKind.String, text[(start + 1)..index].TrimEnd(text[start]));
 
             case ',' or '/' or '[' or ']':
@@ -245,14 +245,6 @@ internal readonly record struct CssValuePart(
     /// <summary>A backslash at the end of the text is one, too: a trim can have taken the space behind it.</summary>
     private static bool IsEscape(string text, int index) =>
         text[index] == '\\' && (index == text.Length - 1 || CssSyntax.IsValidEscape(text, index));
-
-    private static int SkipString(string text, int index)
-    {
-        var quote = text[index++];
-        while (index < text.Length && text[index] != quote)
-            index += text[index] == '\\' ? 2 : 1;
-        return Math.Min(index + 1, text.Length);
-    }
 
     private static int SkipSpaceAndComments(string text, int index)
     {
