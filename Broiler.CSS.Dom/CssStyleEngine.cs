@@ -27,7 +27,7 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
     // Has the lock that guards the sheets and what is made of them here, too (CssStyleCache.Sync).
     private readonly CssStyleCache _cache = new();
 
-    private CssContainerQueries ContainerQueries => field ??= new CssContainerQueries(this);
+    internal CssContainerQueries ContainerQueries => field ??= new CssContainerQueries(this);
 
     private readonly List<StyleSheetEntry> _sheets = [];
 
@@ -1153,78 +1153,11 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
         RenderMode mode,
         CascadeWinners winners)
     {
-        // Snapshot the sheet list under the lock before iterating: selector matching (below) can call
-        // back into the host (e.g. the DOM bridge) which may re-sync this engine's stylesheets
-        // mid-cascade (ClearStyleSheets + AddStyleSheet) when the document mutated — e.g. while anchor
-        // positioning rewrites styles — and another thread may mutate _sheets concurrently. Iterating
-        // the live list under either would throw ("Collection was modified", WPT
-        // content-visibility-anchor-positioning; or the concurrent-collection corruption abort,
-        // WPT #1445). The snapshot keeps the in-progress cascade self-consistent and crash-free.
-        CssCascadeRuleIndex? ruleIndex;
-        StyleSheetEntry[] sheetsSnapshot;
-        lock (_cache.Sync)
-        {
-            ruleIndex = UseRuleIndex ? GetOrBuildRuleIndex(mode) : null;
-            sheetsSnapshot = ruleIndex is null ? [.. _sheets] : [];
-        }
-
         var order = 0;
-        CssTreeContexts? contexts = null;
-        var scopes = new CssCascadeScope.Lookup(_matcher, element);
-
-        if (ruleIndex is not null)
-        {
-            // Only the rules whose key this element carries, in document order (roadmap item #11).
-            var candidates = winners.Candidates;
-            ruleIndex.CollectCandidates(element, candidates);
-            // Recursive cascades resolve their own conditions for their own element or pseudo-element.
-            Dictionary<CssCascadeRuleIndex.ContainerCondition, bool>? containerResults = null;
-            foreach (var candidate in candidates)
-            {
-                ref readonly var entry = ref ruleIndex[candidate];
-                var source = entry.Tree is null
-                    ? CssRuleSource.WithoutTree(entry.Origin)
-                    : (contexts ??= new CssTreeContexts(element)).SourceOf(entry.Tree);
-                if (source is null)
-                    continue;
-
-                if (entry.ContainerConditions is { } conditions &&
-                    !ContainerConditionsHold(conditions, element, pseudoElement, containerResults ??= []))
-                {
-                    continue;
-                }
-
-                if (BestMatch(element, pseudoElement, ruleIndex.TargetsAt(candidate), scopes.RootsOf(entry.Scope, source), source) is { } match)
-                    CssDeclarationCascade.AddDeclarations(winners, ruleIndex.DeclarationsAt(candidate), pseudoElement, source, entry.LayerIndex, match, ref order);
-            }
-        }
+        if (RuleScan is { } scan)
+            scan(this, element, pseudoElement, winners, ref order);
         else
-        {
-            var layerOrders = new Dictionary<(CssOrigin, DomNode?), CssCascadeLayerOrder>();
-            foreach (var entry in sheetsSnapshot)
-            {
-                if (!layerOrders.TryGetValue((entry.Origin, entry.Tree), out var layerOrder))
-                {
-                    layerOrder = new CssCascadeLayerOrder();
-                    layerOrders[(entry.Origin, entry.Tree)] = layerOrder;
-                }
-                layerOrder.Scan(entry.Sheet.Rules, MediaApplies, CssConditionalGroups.SupportsApplies);
-            }
-            foreach (var layerOrder in layerOrders.Values)
-                layerOrder.Freeze();
-
-            foreach (var entry in sheetsSnapshot)
-            {
-                var source = entry.Tree is null
-                    ? CssRuleSource.WithoutTree(entry.Origin)
-                    : (contexts ??= new CssTreeContexts(element)).SourceOf(entry.Tree);
-                if (source is null)
-                    continue;
-
-                var layerOrder = layerOrders[(entry.Origin, entry.Tree)];
-                CollectFromRules(entry.Sheet.Rules, source, entry.Owner, layerOrder, CssCascadeLayerOrder.UnlayeredIndex, scope: null, scopes, element, pseudoElement, winners, ref order);
-            }
-        }
+            CollectFromIndex(element, pseudoElement, mode, winners, ref order);
 
         if (inline is not null)
         {
@@ -1240,18 +1173,68 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
     }
 
     /// <summary>
-    /// Selects the cascade's rule-selection strategy. True — the default, and the only value
-    /// production uses — buckets rules by their key and tests the candidates
-    /// (<see cref="CssCascadeRuleIndex"/>); false restores the linear scan of every rule of every
-    /// sheet the index replaced.
+    /// Files the declarations of the rules that match <paramref name="element"/>, or its
+    /// <paramref name="pseudoElement"/>, in <paramref name="winners"/>, in document order.
     /// </summary>
     /// <remarks>
-    /// The linear scan is kept, and kept reachable, as the index's oracle: an optimisation whose
-    /// claim is "same answers, less work" is only worth trusting if the old answers can still be
-    /// produced and compared against. <c>CssCascadeRuleIndexTests</c> does exactly that over
-    /// generated documents and sheets.
+    /// The index is taken under the lock and used outside of it: selector matching can call back into the host
+    /// (e.g. the DOM bridge), which may re-sync this engine's stylesheets mid-cascade (ClearStyleSheets +
+    /// AddStyleSheet) when the document mutated, for example while anchor positioning rewrites styles, and another
+    /// thread may do so concurrently. As the index does not change, the cascade in progress stays self-consistent
+    /// and crash-free (WPT content-visibility-anchor-positioning, WPT #1445).
     /// </remarks>
-    internal bool UseRuleIndex { get; set; } = true;
+    private void CollectFromIndex(
+        DomElement element, string? pseudoElement, RenderMode mode, CascadeWinners winners, ref int order)
+    {
+        CssCascadeRuleIndex ruleIndex;
+        lock (_cache.Sync)
+            ruleIndex = GetOrBuildRuleIndex(mode);
+
+        CssTreeContexts? contexts = null;
+        var scopes = new CssCascadeScope.Lookup(_matcher, element);
+
+        // Only the rules whose key this element carries, in document order (roadmap item #11).
+        var candidates = winners.Candidates;
+        ruleIndex.CollectCandidates(element, candidates);
+        // Recursive cascades resolve their own conditions for their own element or pseudo-element.
+        Dictionary<CssCascadeRuleIndex.ContainerCondition, bool>? containerResults = null;
+        foreach (var candidate in candidates)
+        {
+            ref readonly var entry = ref ruleIndex[candidate];
+            var source = entry.Tree is null
+                ? CssRuleSource.WithoutTree(entry.Origin)
+                : (contexts ??= new CssTreeContexts(element)).SourceOf(entry.Tree);
+            if (source is null)
+                continue;
+
+            if (entry.ContainerConditions is { } conditions &&
+                !ContainerConditionsHold(conditions, element, pseudoElement, containerResults ??= []))
+            {
+                continue;
+            }
+
+            if (BestMatch(element, pseudoElement, ruleIndex.TargetsAt(candidate), scopes.RootsOf(entry.Scope, source), source) is { } match)
+                CssDeclarationCascade.AddDeclarations(winners, ruleIndex.DeclarationsAt(candidate), pseudoElement, source, entry.LayerIndex, match, ref order);
+        }
+    }
+
+    /// <summary>Does what <see cref="CollectFromIndex"/> does in another way.</summary>
+    internal delegate void RuleCollector(
+        CssStyleEngine engine, DomElement element, string? pseudoElement, CascadeWinners winners, ref int order);
+
+    /// <summary>
+    /// What selects the rules of an element instead of the index, or null, as it always is outside of the tests. They
+    /// compare the index with a scan of every rule of every sheet, which it replaced: "same answers, less work" is
+    /// only worth trusting if the old answers can still be produced.
+    /// </summary>
+    internal RuleCollector? RuleScan { get; set; }
+
+    /// <summary>The registered sheets, as they are now, and the matcher for <see cref="RuleScan"/>.</summary>
+    internal (StyleSheetEntry[] Sheets, CssSelectorMatcher Matcher) SnapshotForScan()
+    {
+        lock (_cache.Sync)
+            return ([.. _sheets], _matcher);
+    }
 
     /// <summary><see cref="CssCascadeRuleIndex.CheckedRuleCount"/> of the index for the current mode.</summary>
     internal int CheckedRuleCount
@@ -1339,9 +1322,7 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
 
     /// <summary>
     /// The custom media registry for the current sheet set, taking <see cref="CssStyleCache.Sync"/> itself.
-    /// The linear-scan cascade path (<see cref="CollectFromRules"/>) runs outside the lock — it
-    /// walks a sheet snapshot taken under it — so unlike <see cref="GetOrBuildRuleIndex"/> it
-    /// cannot call the builder directly.
+    /// For who does not hold it, as <see cref="GetOrBuildRuleIndex"/> does.
     /// </summary>
     private CssMediaQueries.CustomMediaRegistry CurrentCustomMedia()
     {
@@ -1393,70 +1374,11 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
     }
 
     /// <summary>
-    /// Whether an @media rule applies its contents, for the linear scan and the @property registrations. The
-    /// rule index is built with the environment that <see cref="GetOrBuildRuleIndex"/> reads once, under the
-    /// lock.
+    /// Whether an @media rule applies its contents, for the @property registrations and a <see cref="RuleScan"/>.
+    /// The rule index is built with the environment that <see cref="GetOrBuildRuleIndex"/> reads once, under the lock.
     /// </summary>
-    private bool MediaApplies(string prelude) =>
+    internal bool MediaApplies(string prelude) =>
         CssMediaQueries.EvaluateMediaQuery(prelude, _environment.ViewportWidth, _environment.ViewportHeight, CurrentCustomMedia());
-
-    private void CollectFromRules(
-        IReadOnlyList<CssRule> rules,
-        CssRuleSource source,
-        DomElement? owner,
-        CssCascadeLayerOrder layerOrder,
-        int layerIndex,
-        CssCascadeScope? scope,
-        CssCascadeScope.Lookup scopes,
-        DomElement element,
-        string? pseudoElement,
-        CascadeWinners winners,
-        ref int order)
-    {
-        foreach (var rule in rules)
-        {
-            switch (rule)
-            {
-                case CssStyleRule styleRule:
-                    if (BestMatch(element, pseudoElement, CssRuleTargets.TargetsOf(styleRule, isScoped: scope is not null), scopes.RootsOf(scope, source), source) is { } match)
-                        CssDeclarationCascade.AddDeclarations(winners, CssDeclarationValues.CheckDeclarations(styleRule.Declarations), pseudoElement, source, layerIndex, match, ref order);
-                    break;
-
-                case CssAtRule atRule when atRule.Name.Equals("media", StringComparison.OrdinalIgnoreCase):
-                    if (MediaApplies(atRule.Prelude))
-                        CollectFromRules(atRule.Rules, source, owner, layerOrder, layerIndex, scope, scopes, element, pseudoElement, winners, ref order);
-                    break;
-
-                case CssAtRule atRule when atRule.Name.Equals("supports", StringComparison.OrdinalIgnoreCase):
-                    if (CssConditionalGroups.SupportsApplies(atRule.Prelude))
-                        CollectFromRules(atRule.Rules, source, owner, layerOrder, layerIndex, scope, scopes, element, pseudoElement, winners, ref order);
-                    break;
-
-                case CssAtRule atRule when atRule.Name.Equals("container", StringComparison.OrdinalIgnoreCase):
-                    // An @container rule applies its contents only when the element's query container
-                    // satisfies the size condition. An unresolved container/size evaluates to false,
-                    // matching the prior behaviour of ignoring the rule (see CssStyleEngine.ContainerQueries).
-                    if (ContainerQueries.EvaluateContainerQuery(atRule.Prelude, element, pseudoElement))
-                        CollectFromRules(atRule.Rules, source, owner, layerOrder, layerIndex, scope, scopes, element, pseudoElement, winners, ref order);
-                    break;
-
-                case CssAtRule atRule when atRule.Name.Equals("scope", StringComparison.OrdinalIgnoreCase):
-                    if (CssCascadeScope.Create(atRule, scope, source.Tree, owner) is { } innerScope)
-                        CollectFromRules(atRule.Rules, source, owner, layerOrder, layerIndex, innerScope, scopes, element, pseudoElement, winners, ref order);
-                    break;
-
-                case CssAtRule atRule when atRule.Name.Equals("layer", StringComparison.OrdinalIgnoreCase):
-                    if (atRule.HasBlock)
-                    {
-                        // A block without an index has an invalid name, and nothing in it applies.
-                        var nestedLayerIndex = layerOrder.GetLayerIndex(atRule);
-                        if (nestedLayerIndex >= 0)
-                            CollectFromRules(atRule.Rules, source, owner, layerOrder, nestedLayerIndex, scope, scopes, element, pseudoElement, winners, ref order);
-                    }
-                    break;
-            }
-        }
-    }
 
     private bool Matches(DomElement element, in CssCascadeRuleIndex.Target target, DomElement? scopingRoot, CssRuleSource source)
     {
@@ -1481,7 +1403,7 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
     /// How the rule with these <paramref name="targets"/> and scoping <paramref name="roots"/> matches
     /// <paramref name="element"/>, or its <paramref name="pseudoElement"/>, or null if it does not.
     /// </summary>
-    private RuleMatch? BestMatch(
+    internal RuleMatch? BestMatch(
         DomElement element,
         string? pseudoElement,
         CssCascadeRuleIndex.Target[] targets,
