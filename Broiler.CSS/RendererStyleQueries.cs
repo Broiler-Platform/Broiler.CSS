@@ -225,6 +225,14 @@ public static class RendererStyleQueries
         }
     }
 
+    /// <summary>
+    /// The address of the first <c>url(…)</c> in a value, as it is written: without its quotes, and with its
+    /// escapes. A quoted one ends at its quote and any other at the <c>)</c>, neither of them escaped.
+    /// </summary>
+    /// <remarks>
+    /// A quoted address may have a <c>)</c> in it, as a font in a percent-encoded <c>data:</c> URL has where
+    /// <c>encodeURIComponent</c> wrote it. It was cut off there.
+    /// </remarks>
     private static string ExtractFirstUrl(string? value)
     {
         if (string.IsNullOrWhiteSpace(value))
@@ -233,8 +241,22 @@ public static class RendererStyleQueries
         if (start < 0)
             return Unquote(value.Trim());
         start += 4;
-        var end = value.IndexOf(')', start);
-        return end < 0 ? string.Empty : Unquote(value[start..end].Trim());
+        while (start < value.Length && CssSyntax.IsWhitespace(value[start]))
+            start++;
+        if (start == value.Length)
+            return string.Empty;
+
+        var quoted = value[start] is '"' or '\'';
+        var closer = quoted ? value[start++] : ')';
+        for (var end = start; end < value.Length; end++)
+        {
+            if (value[end] == '\\')
+                end++;
+            else if (value[end] == closer)
+                return quoted ? value[start..end].Trim() : CssSyntax.TrimPreservingEscapes(value[start..end]);
+        }
+
+        return string.Empty;
     }
 
     private static string Unquote(string? value)

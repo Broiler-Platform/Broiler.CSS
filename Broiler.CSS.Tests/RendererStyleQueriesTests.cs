@@ -33,6 +33,27 @@ public sealed class RendererStyleQueriesTests
         Assert.Contains("�", face.Family);
     }
 
+    /// <summary>A <c>)</c> in quotes, or escaped, is part of the address, which was cut off there.</summary>
+    [Theory]
+    [InlineData("url(a.woff2)", "a.woff2")]
+    [InlineData("url( a.woff2 ) format('woff2')", "a.woff2")]
+    [InlineData("url(\"a.woff2\") format(\"woff2\")", "a.woff2")]
+    [InlineData("url( 'a.woff2' ), url(b.woff)", "a.woff2")]
+    [InlineData("local(\"A\"), URL(\"a.woff2\")", "a.woff2")]
+    [InlineData("url(\"a(1).woff2\")", "a(1).woff2")]
+    [InlineData("url('a(1).woff2') format('woff2'), url('b).woff')", "a(1).woff2")]
+    [InlineData("url(\"data:font/ttf,%00)'(%01\")", "data:font/ttf,%00)'(%01")]
+    [InlineData("url('data:font/ttf,%00)\"(%01')", "data:font/ttf,%00)\"(%01")]
+    [InlineData("url(\"data:font/ttf;base64,AAEAAA==\")", "data:font/ttf;base64,AAEAAA==")]
+    [InlineData(@"url(""a\"")b.woff2"")", @"a\"")b.woff2")]
+    [InlineData(@"url(a\(1\).woff2)", @"a\(1\).woff2")]
+    public void Font_Face_Source_Is_The_Whole_First_Url(string source, string expected)
+    {
+        var sheet = new CssParser().ParseStyleSheet($"@font-face {{ font-family: A; src: {source}; }}");
+
+        Assert.Equal(expected, Assert.Single(RendererStyleQueries.GetFontFaces(sheet)).Source);
+    }
+
     /// <summary>
     /// An <c>@font-face</c> is not valid in a style rule, and browsers do not load the font. The font of the
     /// <c>@media</c> is there, and that in a style rule was so too. What is written has no more fonts than that.
