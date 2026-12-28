@@ -1,15 +1,14 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
-using Broiler.Dom;
 
 namespace Broiler.CSS.Dom;
 
 // What an element inherits, for the computed styles that scripts and HtmlBridge read. The renderer inherits by itself.
-public sealed partial class CssStyleEngine
+internal static class CssInheritance
 {
     /// <summary>
-    /// Gives <paramref name="computed"/> those of the <see cref="RareInitialValues"/> that it inherits from
+    /// Gives <paramref name="computed"/> those of the <see cref="CssPropertyDefaults.RareInitialValues"/> that it inherits from
     /// <paramref name="parent"/>, a style or null, also for a keyword by which it does. If the parent has none, the
     /// property is absent. The keywords of the shorthands have to be there still: one that inherits lets its longhands
     /// inherit too, and any other value is one for them. Returns which of these properties <paramref name="computed"/>
@@ -22,14 +21,14 @@ public sealed partial class CssStyleEngine
     /// </remarks>
     /// <param name="declared">Which of them the element declares.</param>
     /// <param name="reset">
-    /// Which of them the element does not inherit unless it is told to: see <see cref="ResolveResets"/>, by which these
+    /// Which of them the element does not inherit unless it is told to: see <see cref="CssPropertyDefaults.ResolveResets"/>, by which these
     /// have a keyword then.
     /// </param>
     /// <param name="leavesAttributes">
     /// Whether an attribute can set the properties too, as in SVG, and who reads the style looks for that where a
     /// property is absent. Then the element has only what it declares.
     /// </param>
-    private static IReadOnlyList<string> InheritRareProperties(
+    internal static IReadOnlyList<string> InheritRareProperties(
         Dictionary<string, string> computed,
         IReadOnlyList<string> declared,
         string[] reset,
@@ -44,7 +43,7 @@ public sealed partial class CssStyleEngine
             if (!computed.TryGetValue(property, out var value))
                 continue;
 
-            if (!IsCssWideKeyword(value) || IsKeyword(value, "initial"))
+            if (!CssKeywords.IsCssWideKeyword(value) || CssKeywords.IsKeyword(value, "initial"))
             {
                 (names ??= []).Add(property);
                 continue;
@@ -52,7 +51,7 @@ public sealed partial class CssStyleEngine
 
             // `revert-layer` goes back to the attribute, and `revert` does not.
             computed.Remove(property);
-            if (!(leavesAttributes && IsKeyword(value, "revert-layer")))
+            if (!(leavesAttributes && CssKeywords.IsKeyword(value, "revert-layer")))
                 Inherit(property);
         }
 
@@ -80,7 +79,7 @@ public sealed partial class CssStyleEngine
         {
             foreach (var shorthand in ShorthandsOf(property))
             {
-                if (computed.TryGetValue(shorthand, out var value) && (IsKeyword(value, "initial") || !IsCssWideKeyword(value)))
+                if (computed.TryGetValue(shorthand, out var value) && (CssKeywords.IsKeyword(value, "initial") || !CssKeywords.IsCssWideKeyword(value)))
                     return true;
             }
 
@@ -94,7 +93,7 @@ public sealed partial class CssStyleEngine
     /// it has only the longhands that it can set. Where a shorthand can only reset the property, as <c>border</c> does an
     /// image, it is not here unless the property is inherited.
     /// </summary>
-    private static string[] ShorthandsOf(string property) => property switch
+    internal static string[] ShorthandsOf(string property) => property switch
     {
         // The inherited ones.
         "app-region" => ["window-drag"],
@@ -168,17 +167,17 @@ public sealed partial class CssStyleEngine
     /// <c>flex: 1</c> on the parent that is so for a <c>flex-grow: inherit</c>. A shorthand that is not taken apart counts for
     /// its longhands.
     /// </summary>
-    private static IEnumerable<KeyValuePair<string, string>> InheritedOnDemand(List<string> properties, CssComputedStyle parent)
+    internal static IEnumerable<KeyValuePair<string, string>> InheritedOnDemand(List<string> properties, CssComputedStyle parent)
     {
         foreach (var property in properties)
         {
-            if (InitialValuesOnDemand.ContainsKey(property))
+            if (CssPropertyDefaults.InitialValuesOnDemand.ContainsKey(property))
             {
                 yield return new(property, parent.ValueOf(property) ?? "");
                 continue;
             }
 
-            foreach (var (longhand, initial) in InitialValuesOnDemand)
+            foreach (var (longhand, initial) in CssPropertyDefaults.InitialValuesOnDemand)
             {
                 if (!initial.Setters.Contains(property))
                     continue;
@@ -222,10 +221,10 @@ public sealed partial class CssStyleEngine
 
     /// <summary>
     /// The other name of <paramref name="property"/>, which is set with it, or null. A name with a vendor prefix counts for
-    /// the plain one. Where that is one of the <see cref="RareInitialValues"/> or sets some, it does only if Chromium knows
+    /// the plain one. Where that is one of the <see cref="CssPropertyDefaults.RareInitialValues"/> or sets some, it does only if Chromium knows
     /// it for a second name: a <c>-moz-user-select: none</c> would count for everything in the element.
     /// </summary>
-    private static string? OtherNameOf(string property)
+    internal static string? OtherNameOf(string property)
     {
         switch (property)
         {
@@ -240,11 +239,7 @@ public sealed partial class CssStyleEngine
                 return property["-webkit-".Length..];
             default:
                 var plain = CssPropertyNames.StripVendorPrefix(property);
-                return plain == property || plain == "list-style" || RareInitialValues.ContainsKey(plain) ? null : plain;
+                return plain == property || plain == "list-style" || CssPropertyDefaults.RareInitialValues.ContainsKey(plain) ? null : plain;
         }
     }
-
-    /// <summary>The direction that the <c>dir</c> attribute of <paramref name="element"/> gives it, or null.</summary>
-    private static string? DirectionAttributeOf(DomElement element) =>
-        Attr(element, "dir")?.ToLowerInvariant() is ("ltr" or "rtl") and var direction ? direction : null;
 }

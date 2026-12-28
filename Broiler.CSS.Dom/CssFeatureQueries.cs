@@ -20,23 +20,10 @@ namespace Broiler.CSS.Dom;
 // "unknown" property) while staying optimistic for real properties Broiler may not
 // yet fully render, so switching @supports to real evaluation matches the
 // reference without regressing feature queries for shipped CSS features.
-public sealed partial class CssStyleEngine
+internal static class CssFeatureQueries
 {
-    /// <summary>
-    /// Evaluates a complete <c>&lt;supports-condition&gt;</c> — the same grammar and the same
-    /// oracle the cascade applies to an <c>@supports</c> prelude, so <c>not</c>, <c>and</c>,
-    /// <c>or</c> and nested parentheses are all handled, and a malformed condition is simply
-    /// false rather than an error.
-    /// </summary>
-    /// <remarks>
-    /// This is the entry point behind the CSSOM <c>CSS.supports()</c> method, which has to
-    /// answer exactly as the cascade would: a page that asks whether a feature is supported and
-    /// then styles with it must get one consistent answer from both. Note what the oracle above
-    /// models — what the reference browser understands, not what Broiler's layout engine has
-    /// implemented — which is also the right answer for <c>CSS.supports()</c>, since a page
-    /// feature-detects to decide which CSS to write, not to predict how it will be painted.
-    /// </remarks>
-    public static bool EvaluatesSupportsCondition(string condition) =>
+    /// <inheritdoc cref="CssStyleEngine.EvaluatesSupportsCondition"/>
+    internal static bool EvaluatesSupportsCondition(string condition) =>
         !string.IsNullOrWhiteSpace(condition)
         && SupportsConditionSyntax.IsValidCondition(condition)
         && SupportsConditionSyntax.EvaluatesTrue(condition, IsFeatureQuerySupported);
@@ -66,7 +53,7 @@ public sealed partial class CssStyleEngine
         if (!IsKnownCssProperty(property))
             return false;
 
-        return IsAcceptableDeclarationValue(property, value);
+        return CssDeclarationValidator.IsAcceptableDeclarationValue(property, value);
     }
 
     private static string StripImportantFlag(string value)

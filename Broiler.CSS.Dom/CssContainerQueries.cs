@@ -2,8 +2,6 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Runtime.CompilerServices;
-using System.Text;
-using Broiler.CSS.Cssom;
 using Broiler.Dom;
 
 namespace Broiler.CSS.Dom;
@@ -41,7 +39,7 @@ namespace Broiler.CSS.Dom;
 /// read (one in percent or container units, or in viewport units where there is no viewport), a query
 /// function it does not support, a condition outside the grammar, and every size in a query that needs
 /// axes no container has, such as width and height where all are <c>inline-size</c> containers. As with
-/// <see cref="MediaMatch"/>, a plain bool would let <c>not</c> turn a condition the engine cannot honour
+/// <see cref="CssMediaQueries.MediaMatch"/>, a plain bool would let <c>not</c> turn a condition the engine cannot honour
 /// into one that matches everything. The operators <c>!</c>, <c>&amp;</c> and <c>|</c> of <c>bool?</c>
 /// are three-valued logic: <c>not</c> unknown is unknown, unknown <c>and</c> false is false, unknown
 /// <c>or</c> true is true. Chromium is stricter: there a query with anything unknown in it never
@@ -53,7 +51,7 @@ namespace Broiler.CSS.Dom;
 /// them is checked before any is evaluated.
 /// </para>
 /// </remarks>
-public sealed partial class CssStyleEngine
+internal sealed class CssContainerQueries(CssStyleEngine engine)
 {
     /// <summary>
     /// Evaluates an <c>@container</c> prelude for (<paramref name="element"/>,
@@ -61,7 +59,7 @@ public sealed partial class CssStyleEngine
     /// <c>false</c> (rule dropped) when none is, and also when one is outside the grammar, whatever the
     /// others say.
     /// </summary>
-    private bool EvaluateContainerQuery(string prelude, DomElement element, string? pseudoElement)
+    internal bool EvaluateContainerQuery(string prelude, DomElement element, string? pseudoElement)
     {
         // Nearly every prelude is a single condition, and this runs for each element its rules could match.
         if (!prelude.Contains(','))
@@ -69,7 +67,7 @@ public sealed partial class CssStyleEngine
 
         // On its own, a condition outside the grammar is unknown, and the rule does not apply either.
         var members = CssSyntax.SplitTopLevel(prelude, ',').ToList();
-        if (members.Count > 1 && !members.TrueForAll(IsInGrammar))
+        if (members.Count > 1 && !members.TrueForAll(CssContainerQuerySyntax.IsInGrammar))
             return false;
 
         foreach (var member in members)
@@ -87,10 +85,10 @@ public sealed partial class CssStyleEngine
     /// </summary>
     private bool EvaluateSingleContainerQuery(string member, DomElement element, string? pseudoElement)
     {
-        var (name, condition) = SplitContainerName(member);
+        var (name, condition) = CssContainerQuerySyntax.SplitContainerName(member);
         if (name is not null)
         {
-            if (!IsContainerName(name))
+            if (!CssContainerQuerySyntax.IsContainerName(name))
                 return false;
 
             // From here on this is the name itself, and not the way it is written.
@@ -153,15 +151,15 @@ public sealed partial class CssStyleEngine
     /// </summary>
     private DomElement? FindStyleQueryContainer(DomElement element, string? pseudoElement, string? name)
     {
-        var start = InheritanceParent(element, pseudoElement);
+        var start = engine.InheritanceParent(element, pseudoElement);
         if (name is null)
             return start;
 
-        for (var ancestor = start; ancestor is not null; ancestor = ParentOf(ancestor))
+        for (var ancestor = start; ancestor is not null; ancestor = engine.ParentOf(ancestor))
         {
-            var cascade = GetCascadedDeclarationMap(ancestor, null, includeInlineStyle: true);
+            var cascade = engine.GetCascadedDeclarationMap(ancestor, null, includeInlineStyle: true);
             var names = ResolveContainerProperty(ancestor, cascade, "container-name", out var source);
-            if (ContainerNameMatches(names, name))
+            if (CssContainerQuerySyntax.ContainerNameMatches(names, name))
                 return ancestor;
 
             // The elements in between inherit the same names.
@@ -171,97 +169,8 @@ public sealed partial class CssStyleEngine
         return null;
     }
 
-    /// <summary>Splits an optional leading <c>&lt;container-name&gt;</c> off a container condition. A
-    /// leading identifier that is not <c>not</c>/<c>and</c>/<c>or</c> and not the start of a
-    /// parenthesised query is the name, as it is written; the remainder is the condition, which is empty if
-    /// there is only a name.</summary>
-    private static (string? Name, string Condition) SplitContainerName(string member)
-    {
-        var text = CssSyntax.TrimPreservingEscapes(member);
-        if (text.Length == 0 || text[0] == '(')
-            return (null, text);
-
-        var i = EndOfWord(text, 0);
-        var first = text[..i];
-        if (IsCombinator(first))
-            return (null, text);
-
-        // An identifier immediately followed by '(' is a FUNCTION, not a container name —
-        // `@container style(--x: y)` queries an unnamed container, it does not name one "style".
-        // Reading it as a name sent the lookup hunting for container-name: style, found nothing,
-        // and made every style query false.
-        if (i < text.Length && text[i] == '(')
-            return (null, text);
-
-        return (first, text[i..].TrimStart());
-    }
-
-    /// <summary>The parser trims a value without regard to an escape at its end, and leaves <c>main\</c> of
-    /// <c>main\ </c>. This puts the space back that the escape needs.</summary>
-    private static string RestoreEscapedSpace(string text) => text.EndsWith('\\') ? text + " " : text;
-
-    /// <summary>The index behind the word at <paramref name="start"/>, which ends before white space or a
-    /// parenthesis, but not before one that is part of an escape.</summary>
-    private static int EndOfWord(string text, int start)
-    {
-        var i = start;
-        while (i < text.Length && !char.IsWhiteSpace(text[i]) && text[i] != '(')
-            i = SkipCharacter(text, i);
-        return i;
-    }
-
-    /// <summary>The index behind the character at <paramref name="index"/>, or behind the escape that
-    /// starts there.</summary>
-    private static int SkipCharacter(string text, int index) =>
-        CssSyntax.IsValidEscape(text, index) ? CssSyntax.ConsumeEscape(text, index) : index + 1;
-
-    /// <summary>
-    /// Whether a word is a <c>&lt;container-name&gt;</c>, in a query or in a declaration: an identifier
-    /// other than <c>none</c>, <c>and</c>, <c>or</c>, <c>not</c>, <c>default</c> and the CSS-wide keywords,
-    /// also if one of them is written with an escape. The name of a layer can be any identifier, these
-    /// included.
-    /// </summary>
-    private static bool IsContainerName(string word) => IsCustomIdentifier(word) && !IsCombinator(word);
-
-    /// <summary>Whether <paramref name="word"/> is an identifier that a page can choose, for which <c>none</c> is taken.</summary>
-    private static bool IsCustomIdentifier(string word)
-    {
-        if (!CssLayerNameMetadata.IsValidSegment(word))
-            return false;
-
-        var name = RendererStyleQueries.UnescapeIdentifier(word);
-        return !IsReservedKeyword(name) && name.ToLowerInvariant() is not ("none" or "default");
-    }
-
-    /// <summary>
-    /// The axes that the size features of a query need a container to have. The inline axis is not among
-    /// them, as every size container has it. It is up to the writing mode of the container which of the two
-    /// physical axes that is.
-    /// </summary>
-    [Flags]
-    private enum ContainerAxes
-    {
-        None = 0,
-        Width = 1,
-        Height = 2,
-        Block = 4,
-    }
-
-    /// <summary>
-    /// An element that is a size container, with its sizes, each null if it needs layout. An
-    /// <c>inline-size</c> container has no block axis.
-    /// </summary>
-    private sealed record ContainerBox(DomElement Element, double? Width, double? Height, bool HasBlockAxis)
-    {
-        /// <summary>
-        /// Which of the two sizes is on its inline axis, or <see cref="ContainerAxes.None"/> while no query
-        /// has asked: see <see cref="InlineAxisOf"/>.
-        /// </summary>
-        public ContainerAxes InlineAxis { get; set; }
-    }
-
     /// <summary>The containers a query is asked of, and what it turned out to need of them.</summary>
-    private struct QueryContainers
+    internal struct QueryContainers
     {
         /// <summary>The container for the size features, or null if there is none.</summary>
         public ContainerBox? Size;
@@ -288,10 +197,10 @@ public sealed partial class CssStyleEngine
     private ContainerBox? FindQueryContainer(
         DomElement element, string? pseudoElement, string? name, ContainerAxes needed = ContainerAxes.None)
     {
-        var start = InheritanceParent(element, pseudoElement);
-        for (var ancestor = start; ancestor is not null; ancestor = ParentOf(ancestor))
+        var start = engine.InheritanceParent(element, pseudoElement);
+        for (var ancestor = start; ancestor is not null; ancestor = engine.ParentOf(ancestor))
         {
-            var cascade = GetCascadedDeclarationMap(ancestor, null, includeInlineStyle: true);
+            var cascade = engine.GetCascadedDeclarationMap(ancestor, null, includeInlineStyle: true);
             if (AsQueryContainer(ancestor, cascade, name, needed, out var source) is { } container)
                 return container;
 
@@ -327,7 +236,7 @@ public sealed partial class CssStyleEngine
             return null;
 
         return name is null ||
-            ContainerNameMatches(ResolveContainerProperty(element, cascade, "container-name", out source), name)
+            CssContainerQuerySyntax.ContainerNameMatches(ResolveContainerProperty(element, cascade, "container-name", out source), name)
             ? container
             : null;
     }
@@ -352,7 +261,7 @@ public sealed partial class CssStyleEngine
     /// <summary>
     /// The value of <paramref name="property"/>, which is a container's name, type, width or height, that a
     /// query finds on <paramref name="element"/>, whose cascade is <paramref name="cascade"/>: as
-    /// <see cref="SubstitutedValueOf"/> has it, but the parent's for <c>inherit</c>. Another CSS-wide keyword
+    /// <see cref="CssStyleEngine.SubstitutedValueOf"/> has it, but the parent's for <c>inherit</c>. Another CSS-wide keyword
     /// is returned as it is, which is neither a name nor a type nor a length.
     /// </summary>
     /// <param name="source">
@@ -365,12 +274,12 @@ public sealed partial class CssStyleEngine
         source = element;
         while (true)
         {
-            var value = SubstitutedValueOf(source, cascade, property);
-            if (!IsKeyword(value, "inherit") || ParentOf(source) is not { } parent)
+            var value = engine.SubstitutedValueOf(source, cascade, property);
+            if (!CssKeywords.IsKeyword(value, "inherit") || engine.ParentOf(source) is not { } parent)
                 return value;
 
             source = parent;
-            cascade = GetCascadedDeclarationMap(parent, null, includeInlineStyle: true);
+            cascade = engine.GetCascadedDeclarationMap(parent, null, includeInlineStyle: true);
         }
     }
 
@@ -411,56 +320,13 @@ public sealed partial class CssStyleEngine
     /// Which of the two sizes of <paramref name="container"/> is on its inline axis: the width, or in a
     /// vertical writing mode the height.
     /// </summary>
-    private ContainerAxes InlineAxisOf(ContainerBox container)
+    internal ContainerAxes InlineAxisOf(ContainerBox container)
     {
         // The answer can be kept here without a look at the generation: what makes it out of date drops the
         // container too.
         if (container.InlineAxis == ContainerAxes.None)
-            container.InlineAxis = FlowOf(container.Element).IsVertical ? ContainerAxes.Height : ContainerAxes.Width;
+            container.InlineAxis = engine.FlowOf(container.Element).IsVertical ? ContainerAxes.Height : ContainerAxes.Width;
         return container.InlineAxis;
-    }
-
-    /// <summary>
-    /// Whether a declared <c>container-name</c> includes <paramref name="queryName"/>, in which the escapes
-    /// are resolved. CSS compares names as identifiers: with regard to case, and by the characters that an
-    /// escape stands for.
-    /// </summary>
-    private static bool ContainerNameMatches(string? declaredNames, string queryName)
-    {
-        if (declaredNames is null)
-            return false;
-
-        // This is asked of one ancestor after the other, and most of them have other names. Only an escape
-        // can keep a name from being found in the text.
-        if (!declaredNames.Contains('\\') && !declaredNames.Contains(queryName, StringComparison.Ordinal))
-            return false;
-
-        foreach (var word in SplitContainerNames(RestoreEscapedSpace(declaredNames)))
-        {
-            // The declared word has to be a name as well: `5main` is none, and `\35 main` does not find it.
-            if (RendererStyleQueries.UnescapeIdentifier(word) == queryName && IsContainerName(word))
-                return true;
-        }
-
-        return false;
-    }
-
-    /// <summary>The words of a <c>container-name</c>, as they are written. White space ends a word, unless it
-    /// is part of an escape.</summary>
-    private static List<string> SplitContainerNames(string value)
-    {
-        var words = new List<string>();
-        for (var i = 0; i < value.Length; i++)
-        {
-            var start = i;
-            while (i < value.Length && !char.IsWhiteSpace(value[i]))
-                i = SkipCharacter(value, i);
-
-            if (i > start)
-                words.Add(value[start..i]);
-        }
-
-        return words;
     }
 
     /// <summary>Resolves a size that a container declares to a content-box pixel length, or <c>null</c>
@@ -472,19 +338,9 @@ public sealed partial class CssStyleEngine
         var v = value.Trim();
         if (v.Equals("auto", StringComparison.OrdinalIgnoreCase) || v.Contains('%'))
             return null;
-        var px = CssLengthParser.ParseToPixels(v, _environment.ViewportWidth, _environment.ViewportHeight);
+        var px = CssLengthParser.ParseToPixels(v, engine.Environment.ViewportWidth, engine.Environment.ViewportHeight);
         return double.IsNaN(px) ? null : Math.Max(0, px);
     }
-
-    // ---- Condition evaluation ---------------------------------------------
-
-    /// <summary>
-    /// Bounds <c>@container</c> condition nesting. Every recursion step consumes at least one
-    /// character of the prelude, so no real query comes close to this; the cap exists because a
-    /// .NET stack overflow cannot be caught and kills the process outright, so a future grammar gap
-    /// must degrade to "query unknown" (the rule is dropped) rather than take the host down.
-    /// </summary>
-    private const int MaxContainerConditionDepth = 32;
 
     /// <summary>
     /// Evaluates a condition. One outside the grammar is unknown as a whole, whatever the queries in it
@@ -493,11 +349,11 @@ public sealed partial class CssStyleEngine
     /// </summary>
     private bool? EvaluateContainerCondition(string condition, ref QueryContainers containers, int depth = 0)
     {
-        if (depth > MaxContainerConditionDepth)
+        if (depth > CssContainerQuerySyntax.MaxContainerConditionDepth)
             return null;
 
-        var tokens = TokenizeContainerCondition(condition);
-        if (!IsInGrammar(tokens))
+        var tokens = CssContainerQuerySyntax.TokenizeContainerCondition(condition);
+        if (!CssContainerQuerySyntax.IsInGrammar(tokens))
             return null;
 
         if (tokens.Count == 2)
@@ -508,108 +364,10 @@ public sealed partial class CssStyleEngine
         for (var i = 2; i < tokens.Count; i += 2)
         {
             var next = EvaluateContainerGroup(tokens[i], ref containers, depth);
-            answer = IsKeyword(tokens[i - 1], "or") ? answer | next : answer & next;
+            answer = CssKeywords.IsKeyword(tokens[i - 1], "or") ? answer | next : answer & next;
         }
 
         return answer;
-    }
-
-    /// <summary>
-    /// Whether an <c>@container</c> prelude is valid, which takes every member of its list to be in the grammar.
-    /// Without that the rule applies to no element.
-    /// </summary>
-    private static bool IsValidContainerPrelude(string prelude) =>
-        CssSyntax.SplitTopLevel(prelude, ',').All(IsInGrammar);
-
-    /// <summary>
-    /// Whether one member of an <c>@container</c> prelude's list is in the grammar: a name, a condition, or
-    /// both. A condition the engine cannot judge, such as <c>(foo: 1)</c>, is in it all the same.
-    /// </summary>
-    private static bool IsInGrammar(string member)
-    {
-        var (name, condition) = SplitContainerName(member);
-        if (name is not null && !IsContainerName(name))
-            return false;
-
-        return (name is not null && condition.Length == 0) || IsInGrammar(TokenizeContainerCondition(condition));
-    }
-
-    /// <summary>
-    /// Whether the tokens of a condition are in the grammar, which is <c>not &lt;query-in-parens&gt;</c>, or
-    /// <c>&lt;query-in-parens&gt;</c> joined by only <c>and</c> or only <c>or</c>.
-    /// </summary>
-    private static bool IsInGrammar(List<string> tokens)
-    {
-        if (tokens.Count == 2)
-            return IsKeyword(tokens[0], "not") && IsQueryInParens(tokens[1]);
-
-        // The queries have the even places, the last one included, and one and the same operator has
-        // the places between them.
-        if (tokens.Count % 2 == 0)
-            return false;
-
-        var op = tokens.Count > 1 && IsKeyword(tokens[1], "or") ? "or" : "and";
-        for (var i = 0; i < tokens.Count; i++)
-        {
-            if (i % 2 == 0 ? !IsQueryInParens(tokens[i]) : !IsKeyword(tokens[i], op))
-                return false;
-        }
-
-        return true;
-    }
-
-    /// <summary>
-    /// Whether a branch of an <c>if()</c> can have this <paramref name="condition"/>: <c>else</c>, or one that is put
-    /// together like that of an <c>@container</c>.
-    /// </summary>
-    internal static bool IsBranchCondition(string condition)
-    {
-        var tokens = TokenizeContainerCondition(condition);
-        return (tokens.Count == 1 && IsKeyword(ReadIdentifier(tokens[0]), "else")) || IsInGrammar(tokens);
-    }
-
-    /// <summary>
-    /// Whether a token of <see cref="TokenizeContainerCondition"/> is a <c>&lt;query-in-parens&gt;</c>:
-    /// a group in parentheses or a function token, whatever is asked in it. A word is none, not even
-    /// the name of a feature: a condition with one, such as that of
-    /// <c>(width > 5px and height > 5px)</c>, is outside the grammar.
-    /// </summary>
-    private static bool IsQueryInParens(string token) => token.StartsWith('(') || IsFunctionToken(token);
-
-    /// <summary>Splits a condition into top-level tokens: parenthesised groups (nesting respected),
-    /// function tokens, and the <c>and</c>/<c>or</c>/<c>not</c> keywords between them, in which an escape
-    /// is resolved. A token with a parenthesis ends where that is closed; there are no tokens at all if one
-    /// never is.</summary>
-    private static List<string> TokenizeContainerCondition(string s)
-    {
-        var tokens = new List<string>();
-        var i = 0;
-        while (i < s.Length)
-        {
-            if (char.IsWhiteSpace(s[i]))
-            {
-                i++;
-                continue;
-            }
-
-            var start = i;
-            i = EndOfWord(s, i);
-
-            // Parentheses are a group of their own, or right behind a word the argument list of a
-            // function token. Splitting `style` from its `(...)` would leave the argument looking like
-            // a nested condition.
-            if (i < s.Length && s[i] == '(')
-            {
-                i = MatchParen(s, i);
-                if (i < 0)
-                    return [];
-            }
-
-            var token = s[start..i];
-            tokens.Add(IsCombinator(token) ? RendererStyleQueries.UnescapeIdentifier(token) : token);
-        }
-
-        return tokens;
     }
 
     /// <summary>Evaluates a single <c>&lt;query-in-parens&gt;</c>.</summary>
@@ -619,7 +377,7 @@ public sealed partial class CssStyleEngine
 
         // style(...) is a feature, not a nesting group — check before unwrapping parentheses, or
         // its argument would be mistaken for a nested condition.
-        if (TryReadStyleFeature(inner, out var styleFeature))
+        if (CssContainerQuerySyntax.TryReadStyleFeature(inner, out var styleFeature))
             return EvaluateStyleFeature(styleFeature, containers.Style);
 
         // Any other lone query function — anchored(), scroll-state(), a future one — is
@@ -627,133 +385,23 @@ public sealed partial class CssStyleEngine
         // feature. It has to be answered here rather than treated as nesting: its argument list is
         // parenthesised but is not a container condition, so recursing re-tokenized the identical
         // single token forever.
-        if (IsFunctionToken(inner) || !TryUnwrapGroup(inner, out var unwrapped))
+        if (CssContainerQuerySyntax.IsFunctionToken(inner) || !CssContainerQuerySyntax.TryUnwrapGroup(inner, out var unwrapped))
             return null;
 
         inner = unwrapped;
 
-        if (TryReadStyleFeature(inner, out styleFeature))
+        if (CssContainerQuerySyntax.TryReadStyleFeature(inner, out styleFeature))
             return EvaluateStyleFeature(styleFeature, containers.Style);
 
-        if (IsFunctionToken(inner))
+        if (CssContainerQuerySyntax.IsFunctionToken(inner))
             return null;
 
         // A nested query (a parenthesised group, or an and/or/not combination) recurses; otherwise
         // this is a single size feature.
-        if (IsNestedCondition(inner))
+        if (CssContainerQuerySyntax.IsNestedCondition(inner))
             return EvaluateContainerCondition(inner, ref containers, depth + 1);
 
         return EvaluateSizeFeature(inner, ref containers);
-    }
-
-    /// <summary>
-    /// Distinguishes a nested <c>&lt;container-condition&gt;</c> from a single
-    /// <c>&lt;size-feature&gt;</c>, given a <c>&lt;query-in-parens&gt;</c> whose wrapping
-    /// parentheses have been removed. A condition either opens another group or joins groups with a
-    /// top-level <c>and</c>/<c>or</c>/<c>not</c>; a size feature does neither. Testing for a bare
-    /// <c>(</c> instead misread the value function in <c>width = calc(100px + 10rem)</c> as
-    /// nesting, and re-tokenizing that produced the same token at every level — an unbounded
-    /// recursion that took the process down with it.
-    /// </summary>
-    private static bool IsNestedCondition(string inner)
-    {
-        // A leading '(' that never closes is malformed, not nesting. Recursing on it would hand the
-        // same unbalanced text back to the tokenizer unchanged; treating it as a size feature makes
-        // the query unknown, which is how every other unparsable prelude already behaves.
-        if (inner.StartsWith('(') && MatchParen(inner, 0) > 0)
-            return true;
-
-        foreach (var token in TokenizeContainerCondition(inner))
-        {
-            if (IsCombinator(token))
-                return true;
-        }
-
-        return false;
-    }
-
-    /// <summary>Whether a word is an operator, which can be written with an escape. Escaped white space is
-    /// part of the word, so that <c>not\ </c> is none.</summary>
-    private static bool IsCombinator(string token) =>
-        ReadIdentifier(token) is { } word &&
-        (word.Equals("and", StringComparison.OrdinalIgnoreCase) ||
-         word.Equals("or", StringComparison.OrdinalIgnoreCase) ||
-         word.Equals("not", StringComparison.OrdinalIgnoreCase));
-
-    /// <summary>Strips the parentheses of a <c>( … )</c> group, or reports false when
-    /// <paramref name="text"/> is not one — including when a leading <c>(</c> is closed before the
-    /// end, as in <c>(width) and (height)</c>, where stripping both ends would splice two groups
-    /// into one malformed condition.</summary>
-    private static bool TryUnwrapGroup(string text, out string inner)
-    {
-        inner = string.Empty;
-        if (text.Length == 0 || text[0] != '(' || MatchParen(text, 0) != text.Length)
-            return false;
-
-        inner = text[1..^1].Trim();
-        return true;
-    }
-
-    /// <summary>True when <paramref name="text"/> is exactly one function token — an identifier
-    /// followed by a parenthesised argument list that closes at the end of the string.</summary>
-    private static bool IsFunctionToken(string text) => TryReadFunction(text, out _, out _);
-
-    /// <summary>Reads a whole-string <c>name(args)</c> function token, and resolves the escapes in the
-    /// name. The parenthesis comes right behind the name: <c>not (width)</c> and <c>style (--flag: on)</c>
-    /// are a word and a group, and <c>not(width)</c> is a function that happens to be named like the
-    /// operator.</summary>
-    private static bool TryReadFunction(string text, out string name, out string arguments)
-    {
-        name = string.Empty;
-        arguments = string.Empty;
-
-        var open = EndOfWord(text, 0);
-        if (open == text.Length || text[open] != '(' || ReadIdentifier(text[..open]) is not { } identifier ||
-            MatchParen(text, open) != text.Length)
-            return false;
-
-        name = identifier;
-        arguments = text[(open + 1)..^1].Trim();
-        return true;
-    }
-
-    /// <summary>
-    /// Reads a word as an identifier: what it stands for, with its escapes resolved, or null if it is no
-    /// identifier.
-    /// </summary>
-    private static string? ReadIdentifier(string word)
-    {
-        if (!word.Contains('\\'))
-            return IsMediaIdent(word) ? word : null;
-
-        // An escape counts as a letter, whatever it stands for: `\35 main` is an identifier, `5main` is not.
-        var letters = new StringBuilder(word.Length);
-        for (var i = 0; i < word.Length; i = SkipCharacter(word, i))
-            letters.Append(CssSyntax.IsValidEscape(word, i) ? 'x' : word[i]);
-
-        return IsMediaIdent(letters.ToString()) ? RendererStyleQueries.UnescapeIdentifier(word) : null;
-    }
-
-    /// <summary>Returns the index just past the <c>)</c> closing the <c>(</c> at
-    /// <paramref name="open"/>, or <c>-1</c> when the parentheses never balance. A parenthesis in a
-    /// string does not count: a condition cut there would not fit the grammar.</summary>
-    private static int MatchParen(string text, int open)
-    {
-        var close = CssSyntax.FindMatching(text, open, '(', ')');
-        return close < 0 ? -1 : close + 1;
-    }
-
-    /// <summary>Reads the body of a <c>style(...)</c> query, or reports false when
-    /// <paramref name="group"/> is not one.</summary>
-    private static bool TryReadStyleFeature(string group, out string feature)
-    {
-        feature = string.Empty;
-        if (!TryReadFunction(group, out var name, out var arguments) ||
-            !name.Equals("style", StringComparison.OrdinalIgnoreCase))
-            return false;
-
-        feature = arguments;
-        return feature.Length > 0;
     }
 
     /// <summary>
@@ -794,7 +442,7 @@ public sealed partial class CssStyleEngine
             return actualColor == expectedColor;
         }
 
-        return NormalizeStyleQueryValue(actual) == NormalizeStyleQueryValue(expected);
+        return CssContainerQuerySyntax.NormalizeStyleQueryValue(actual) == CssContainerQuerySyntax.NormalizeStyleQueryValue(expected);
     }
 
     /// <summary>
@@ -806,35 +454,12 @@ public sealed partial class CssStyleEngine
     /// of the container and of its ancestors, which never ask about an element inside it.
     /// </para>
     /// </summary>
-    private string? ResolveStyleQueryProperty(DomElement container, string name)
+    internal string? ResolveStyleQueryProperty(DomElement container, string name)
     {
-        var value = GetResolvedCustomProperties(container, CollectCustomPropertyRegistrations()).GetValueOrDefault(name);
-        return string.IsNullOrWhiteSpace(value) || value == CustomPropertyInvalidMarker
+        var value = engine.GetResolvedCustomProperties(container, engine.CollectCustomPropertyRegistrations()).GetValueOrDefault(name);
+        return string.IsNullOrWhiteSpace(value) || value == CssSubstitution.CustomPropertyInvalidMarker
             ? null
             : CssContrastColor.ResolveFunctions(value.Trim());
-    }
-
-    /// <summary>Collapses internal whitespace and lower-cases, so <c>rgb(255, 255, 255)</c> and
-    /// <c>rgb(255 255 255)</c>-style spacing differences do not defeat the comparison.</summary>
-    private static string NormalizeStyleQueryValue(string value)
-    {
-        var sb = new StringBuilder(value.Length);
-        var lastWasSpace = false;
-        foreach (var ch in value.Trim())
-        {
-            if (char.IsWhiteSpace(ch))
-            {
-                lastWasSpace = true;
-                continue;
-            }
-
-            if (lastWasSpace && sb.Length > 0 && ch != ',' && ch != ')')
-                sb.Append(' ');
-            lastWasSpace = false;
-            sb.Append(char.ToLowerInvariant(ch));
-        }
-
-        return sb.ToString();
     }
 
     private bool? EvaluateSizeFeature(string feature, ref QueryContainers containers)
@@ -842,29 +467,29 @@ public sealed partial class CssStyleEngine
         var f = feature.Trim();
 
         string name;
-        List<(MediaFeatureRange Range, string Value)> bounds;
+        List<(CssMediaQueries.MediaFeatureRange Range, string Value)> bounds;
 
         // Plain / min- / max- colon form: `width: 200px`, `min-width: 200px`, `max-width: 200px`.
         var colon = f.IndexOf(':');
         if (colon >= 0)
         {
             name = f[..colon].Trim().ToLowerInvariant();
-            var prefix = MediaFeatureRange.Plain;
+            var prefix = CssMediaQueries.MediaFeatureRange.Plain;
             if (name.StartsWith("min-", StringComparison.Ordinal))
             {
-                prefix = MediaFeatureRange.Min;
+                prefix = CssMediaQueries.MediaFeatureRange.Min;
                 name = name[4..];
             }
             else if (name.StartsWith("max-", StringComparison.Ordinal))
             {
-                prefix = MediaFeatureRange.Max;
+                prefix = CssMediaQueries.MediaFeatureRange.Max;
                 name = name[4..];
             }
 
             bounds = [(prefix, f[(colon + 1)..])];
         }
         // Range form with comparison operators: `width > 1px`, `200px <= width`, `1px < width < 5px`.
-        else if (!TryParseRangeCondition(f, out name, out bounds))
+        else if (!CssMediaQueries.TryParseRangeCondition(f, out name, out bounds))
         {
             // Boolean form: `(width)` is true when the size is known and non-zero.
             return TryGetAxisSize(f.ToLowerInvariant(), ref containers, out var extent)
@@ -885,7 +510,7 @@ public sealed partial class CssStyleEngine
 
             // A size that needs layout satisfies no bound: false and not unknown, see the remarks above.
             matches &= size is { } actual &&
-                CompareBound(actual, bound, range, equalityEpsilon: 0.5) == MediaMatch.Match;
+                CssMediaQueries.CompareBound(actual, bound, range, equalityEpsilon: 0.5) == CssMediaQueries.MediaMatch.Match;
         }
 
         return matches;
@@ -943,7 +568,7 @@ public sealed partial class CssStyleEngine
         var v = value.Trim();
         if (v.Length == 0 || v.Contains('%'))
             return null;
-        var px = CssLengthParser.ParseToPixels(v, _environment.ViewportWidth, _environment.ViewportHeight);
+        var px = CssLengthParser.ParseToPixels(v, engine.Environment.ViewportWidth, engine.Environment.ViewportHeight);
         return double.IsNaN(px) ? null : px;
     }
 }

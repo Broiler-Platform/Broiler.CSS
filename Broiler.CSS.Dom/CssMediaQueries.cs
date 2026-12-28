@@ -7,7 +7,7 @@ namespace Broiler.CSS.Dom;
 // Media-query evaluation: media types and features, the Media Queries 4 range syntax, and the
 // Media Queries 5 @custom-media references. A query is judged against the viewport it is given
 // or, in a paged formatting context, against the page area (CssPagedMedia).
-public sealed partial class CssStyleEngine
+internal static class CssMediaQueries
 {
     // ---- Media queries -----------------------------------------------------
 
@@ -27,7 +27,7 @@ public sealed partial class CssStyleEngine
     /// they cannot be collapsed into a plain bool — negating them would turn a
     /// query the engine cannot honour into one that matches everything.
     /// </summary>
-    private enum MediaMatch
+    internal enum MediaMatch
     {
         NoMatch,
         Match,
@@ -41,7 +41,7 @@ public sealed partial class CssStyleEngine
     /// are inclusive. Media Queries 4 §2.4 adds the strict comparisons, which have
     /// no prefixed spelling — <c>(width &gt; 0px)</c> is not <c>(min-width: 0px)</c>.
     /// </summary>
-    private enum MediaFeatureRange
+    internal enum MediaFeatureRange
     {
         Plain,
         Min,
@@ -60,7 +60,7 @@ public sealed partial class CssStyleEngine
 
     // Record a dimension read in the evaluator itself, including through @custom-media.
     // If evaluation stops before reading any dimensions, changing them cannot change that path.
-    private sealed class MediaPageSizeDependency
+    internal sealed class MediaPageSizeDependency
     {
         public bool ReadsDimensions { get; private set; }
 
@@ -71,7 +71,7 @@ public sealed partial class CssStyleEngine
         }
     }
 
-    private static bool EvaluateMediaQuery(
+    internal static bool EvaluateMediaQuery(
         string query,
         int viewportWidth,
         int viewportHeight,
@@ -404,7 +404,7 @@ public sealed partial class CssStyleEngine
     /// back to a parse that would read `width>0px` as the feature name `width>0px`.
     /// </para>
     /// </summary>
-    private static bool TryParseRangeCondition(
+    internal static bool TryParseRangeCondition(
         string condition,
         out string name,
         out List<(MediaFeatureRange Range, string Value)> bounds)
@@ -511,7 +511,7 @@ public sealed partial class CssStyleEngine
     /// tolerance the plain (<c>=</c>) form uses; the ordered comparisons are exact, as they
     /// were before the strict operators existed.
     /// </summary>
-    private static MediaMatch CompareBound(
+    internal static MediaMatch CompareBound(
         double actual, double bound, MediaFeatureRange range, double equalityEpsilon) => range switch
     {
         MediaFeatureRange.Min => Matched(actual >= bound),
@@ -745,7 +745,7 @@ public sealed partial class CssStyleEngine
     // A media type or feature name must be a CSS <ident>: letters, digits,
     // hyphens, underscores and non-ASCII, never starting with a digit, nor with
     // a hyphen and a digit: -5px is a length.
-    private static bool IsMediaIdent(string value)
+    internal static bool IsMediaIdent(string value)
     {
         var start = value.StartsWith('-') ? 1 : 0;
         if (value.Length == 0 || (value.Length > start && char.IsAsciiDigit(value[start])))
@@ -757,5 +757,27 @@ public sealed partial class CssStyleEngine
                 return false;
         }
         return true;
+    }
+
+    /// <summary>
+    /// Files every <c>@custom-media</c> rule reachable in <paramref name="rules"/> into
+    /// <paramref name="registry"/>, descending through conditional groups so a definition
+    /// inside an <c>@media</c>/<c>@supports</c> block is still found. The nesting does not
+    /// gate the definition: Media Queries 5 defines <c>@custom-media</c> only at the top
+    /// level, so a nested one is already outside the grammar and treating it as global is
+    /// the same answer as ignoring the group it sits in.
+    /// </summary>
+    internal static void CollectCustomMedia(IReadOnlyList<CssRule> rules, CustomMediaRegistry registry)
+    {
+        foreach (var rule in rules)
+        {
+            if (rule is not CssAtRule atRule)
+                continue;
+
+            if (atRule.Name.Equals("custom-media", StringComparison.OrdinalIgnoreCase))
+                registry.Define(atRule.Prelude);
+            else if (atRule.Rules is { Count: > 0 } nested)
+                CollectCustomMedia(nested, registry);
+        }
     }
 }

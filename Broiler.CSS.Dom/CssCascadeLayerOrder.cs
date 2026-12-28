@@ -1,7 +1,6 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
-using System.Text;
 using Broiler.CSS.Cssom;
 
 namespace Broiler.CSS.Dom;
@@ -203,7 +202,7 @@ public sealed class CssCascadeLayerOrder
 
             if (atRule.Name.Equals("layer", StringComparison.OrdinalIgnoreCase))
             {
-                if (CssStyleEngine.IsInInvalidRule(atRule))
+                if (CssConditionalGroups.IsInInvalidRule(atRule))
                     continue;
 
                 if (atRule.HasBlock)
@@ -242,7 +241,7 @@ public sealed class CssCascadeLayerOrder
                 }
             }
             else if (atRule.HasBlock && atRule.Rules.Count > 0 &&
-                     CssStyleEngine.GroupMayApply(atRule, inScope, mediaApplies, supportsApplies))
+                     CssConditionalGroups.GroupMayApply(atRule, inScope, mediaApplies, supportsApplies))
             {
                 // Conditional group rules (@media, @supports, @container) do not form layers,
                 // but any @layer rules declared inside them participate in the global layer order.

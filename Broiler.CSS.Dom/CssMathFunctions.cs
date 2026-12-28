@@ -10,11 +10,11 @@ namespace Broiler.CSS.Dom;
 // `opacity: calc(1 / 2)`, and `gap: 1rem` for `gap: calc(.25rem * 4)`. Layout evaluates a function only
 // for some lengths, and the colour parsers for none of their arguments. One that mixes units, such as
 // `calc(100% - 20px)`, depends on where it is used, and is left to them.
-public sealed partial class CssStyleEngine
+internal static class CssMathFunctions
 {
     /// <summary>The numbers that can stand somewhere. A calculated one is rounded if it has to be an
     /// integer, and kept in the range (CSS Values 4 §10.12), where one written out is invalid.</summary>
-    private readonly record struct NumberRange(double Least, double Greatest, bool IsInteger = false)
+    internal readonly record struct NumberRange(double Least, double Greatest, bool IsInteger = false)
     {
         public static readonly NumberRange Any = new(double.NegativeInfinity, double.PositiveInfinity);
         public static readonly NumberRange NotNegative = new(0, double.PositiveInfinity);
@@ -73,7 +73,7 @@ public sealed partial class CssStyleEngine
     /// What a function comes out as is a whole token. A function needs no white space next to it, and minifiers
     /// leave it out, so it goes in here: <c>calc(1px + 1px)3px</c> is <c>2px 3px</c>.
     /// </remarks>
-    private static string Calculate(string property, string value)
+    internal static string Calculate(string property, string value)
     {
         // Few values have one, and this is asked of every declaration of every element.
         if (!value.AsSpan().ContainsAny(MathFunctionStarts))

@@ -8,29 +8,12 @@ namespace Broiler.CSS.Dom;
 
 // Shorthand expansion: fills in the longhands a shorthand stands for, on a map of property names
 // and values, and leaves a longhand that is already there as it is.
-public sealed partial class CssStyleEngine
+internal static class CssShorthands
 {
     // ---- Shorthand expansion ----------------------------------------------
 
-    /// <summary>
-    /// Public entry point to the CSS shorthand-expansion pass. Given a property map, fills in
-    /// longhand properties for any shorthands present (font, margin/padding/border families, inset,
-    /// background, outline, list-style, overflow, overscroll-behavior, place-content, place-items, place-self,
-    /// container, and the flow-relative ones of CSS Logical Properties, whose longhands are flow-relative as
-    /// well). Additive and idempotent:
-    /// it never removes the shorthand key and never overwrites a longhand that is already present.
-    /// This is the single canonical implementation — <c>Broiler.HtmlBridge</c> routes its
-    /// computed/declared style maps through it instead of a bridge-private copy that could drift
-    /// (HtmlBridge DOM/CSS promotion roadmap, Phase 2).
-    /// </summary>
-    /// <remarks>
-    /// A value can end in a priority (<see cref="CssPriority"/>), as in HtmlBridge's maps of an inline style. It is not
-    /// split with the value, and every longhand that the shorthand adds gets it. An important shorthand wins over a
-    /// normal one that sets the same longhand, as in the cascade. A longhand that is already present keeps its own
-    /// priority, as it does its value: a normal <c>margin-top</c> stays as it is next to an important <c>margin</c>,
-    /// although that wins over it in the cascade.
-    /// </remarks>
-    public static void ExpandShorthands(IDictionary<string, string> declarations)
+    /// <inheritdoc cref="CssStyleEngine.ExpandShorthands"/>
+    internal static void ExpandShorthands(IDictionary<string, string> declarations)
     {
         if (!declarations.Values.Any(IsImportant))
         {
@@ -65,13 +48,13 @@ public sealed partial class CssStyleEngine
     /// <summary>
     /// Adds the longhands of the shorthands in <paramref name="computed"/> to it. Its values have no priority.
     /// </summary>
-    private static void ExpandCssShorthands(IDictionary<string, string> computed)
+    internal static void ExpandCssShorthands(IDictionary<string, string> computed)
     {
         ExpandPhysicalShorthands(computed);
         ExpandLogicalShorthands(computed);
     }
 
-    private static void ExpandPhysicalShorthands(IDictionary<string, string> computed)
+    internal static void ExpandPhysicalShorthands(IDictionary<string, string> computed)
     {
         if (computed.TryGetValue("font", out var fontVal))
             ExpandFontShorthand(computed, fontVal);
@@ -141,7 +124,7 @@ public sealed partial class CssStyleEngine
     private static void ExpandLogicalShorthands(IDictionary<string, string> computed)
     {
         // A map has no order, so the shorthand for fewer longhands wins over one that includes it.
-        foreach (var (value, longhands) in SnapshotWhere(computed, static (name, _) => CssFlow.LonghandsOf(name) is not null)
+        foreach (var (value, longhands) in CssPropertyMaps.SnapshotWhere(computed, static (name, _) => CssFlow.LonghandsOf(name) is not null)
             .Select(static entry => (entry.Value, Longhands: CssFlow.LonghandsOf(entry.Key)!))
             .OrderBy(static entry => entry.Longhands.Length))
         {
@@ -168,7 +151,7 @@ public sealed partial class CssStyleEngine
     private static bool TryExpandCssWideKeyword(
         IDictionary<string, string> computed, string value, params ReadOnlySpan<string> longhands)
     {
-        if (!IsCssWideKeyword(value))
+        if (!CssKeywords.IsCssWideKeyword(value))
             return false;
 
         var keyword = value.Trim().ToLowerInvariant();
@@ -350,7 +333,7 @@ public sealed partial class CssStyleEngine
     }
 
     private static bool IsFontSizeToken(string token) =>
-        KeywordFontSizes.ContainsKey(token) || token is "larger" or "smaller" || CssLengthParser.IsValidLength(token);
+        CssFontSizes.KeywordFontSizes.ContainsKey(token) || token is "larger" or "smaller" || CssLengthParser.IsValidLength(token);
 
     private static bool IsFontLineHeightToken(string token) =>
         token.Equals("normal", StringComparison.OrdinalIgnoreCase)
@@ -433,7 +416,7 @@ public sealed partial class CssStyleEngine
     private static (string Width, string Style, string Color) ResolveBorderComponents(string value)
     {
         // A CSS-wide keyword is the value of each component.
-        if (IsCssWideKeyword(value))
+        if (CssKeywords.IsCssWideKeyword(value))
         {
             var keyword = value.Trim().ToLowerInvariant();
             return (keyword, keyword, keyword);
@@ -461,7 +444,7 @@ public sealed partial class CssStyleEngine
 
         style ??= "none";
         width ??= style.Trim().ToLowerInvariant() is "none" or "hidden" ? "0px" : "medium";
-        color ??= CssInitialValues["border-top-color"];
+        color ??= CssPropertyDefaults.CssInitialValues["border-top-color"];
         return (width, style, color);
     }
 
@@ -684,7 +667,7 @@ public sealed partial class CssStyleEngine
         }
     }
 
-    private const string ListStyle = "list-style";
+    internal const string ListStyle = "list-style";
 
     /// <summary>The counter styles that CSS names, which are the same in any case. That of an <c>@counter-style</c> is not.</summary>
     private static readonly HashSet<string> CounterStyleNames = new(StringComparer.OrdinalIgnoreCase)
@@ -721,9 +704,9 @@ public sealed partial class CssStyleEngine
         var nones = 0;
         foreach (var part in parts)
         {
-            if (IsKeyword(part, "none"))
+            if (CssKeywords.IsKeyword(part, "none"))
                 nones++;
-            else if (position is null && (IsKeyword(part, "inside") || IsKeyword(part, "outside")))
+            else if (position is null && (CssKeywords.IsKeyword(part, "inside") || CssKeywords.IsKeyword(part, "outside")))
                 position = part.ToLowerInvariant();
             else if (type is null && IsCounterStyle(part))
                 type = CounterStyleNames.Contains(part) ? part.ToLowerInvariant() : part;
@@ -736,14 +719,14 @@ public sealed partial class CssStyleEngine
         if (parts.Length == 0 || nones > (type is null ? 1 : 0) + (image is null ? 1 : 0))
             return null;
 
-        return (type ?? (nones > 0 ? "none" : CssInitialValues["list-style-type"]),
-            position ?? CssInitialValues["list-style-position"],
-            image ?? CssInitialValues["list-style-image"]);
+        return (type ?? (nones > 0 ? "none" : CssPropertyDefaults.CssInitialValues["list-style-type"]),
+            position ?? CssPropertyDefaults.CssInitialValues["list-style-position"],
+            image ?? CssPropertyDefaults.CssInitialValues["list-style-image"]);
 
         // A name can be that of an @counter-style, so any will do, even the `outside` in `inside outside`. It keeps its
         // case.
         static bool IsCounterStyle(string part) => part[0] is '"' or '\'' ||
-            part.StartsWith("symbols(", StringComparison.OrdinalIgnoreCase) || IsCustomIdentifier(part);
+            part.StartsWith("symbols(", StringComparison.OrdinalIgnoreCase) || CssContainerQuerySyntax.IsCustomIdentifier(part);
     }
 
     /// <summary>
@@ -800,7 +783,7 @@ public sealed partial class CssStyleEngine
     /// <paramref name="value"/> with white space between any two of its parts (<see cref="EndOfPart"/>). A style sheet
     /// can leave it out in most places, as in <c>calc(1px + 1em)0</c>.
     /// </summary>
-    private static string SeparateParts(string value)
+    internal static string SeparateParts(string value)
     {
         StringBuilder? separated = null;
         var copied = 0;
@@ -823,7 +806,7 @@ public sealed partial class CssStyleEngine
     /// Splits <paramref name="value"/> into its parts (<see cref="EndOfPart"/>). With <paramref name="slash"/>, a slash
     /// is a part too, with white space around it or not: <c>center/cover</c> is three.
     /// </summary>
-    private static string[] SplitCssValues(string value, bool slash = false)
+    internal static string[] SplitCssValues(string value, bool slash = false)
     {
         var parts = new List<string>();
         for (var start = 0; start < value.Length;)

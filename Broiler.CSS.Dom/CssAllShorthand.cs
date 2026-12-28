@@ -9,17 +9,17 @@ namespace Broiler.CSS.Dom;
 // be taken apart like the other shorthands: the engine takes any property that a sheet declares, and has no list of
 // them all. So it competes with the other declarations of an element for what they set, and a style that is made of
 // them gets what it says about the rest.
-public sealed partial class CssStyleEngine
+internal static class CssAllShorthand
 {
-    private const string All = "all";
+    internal const string All = "all";
 
     /// <summary>
     /// Whether <c>all</c> sets <paramref name="property"/>: any but the custom ones, <c>direction</c> and
     /// <c>unicode-bidi</c>. Chromium leaves out <c>-webkit-user-modify</c> too, by which an element with a
     /// <c>contenteditable</c> attribute can be edited.
     /// </summary>
-    private static bool IsSetByAll(string property) =>
-        !IsCustomProperty(property) && !IsKeyword(property, "direction") && !IsKeyword(property, "unicode-bidi") &&
+    internal static bool IsSetByAll(string property) =>
+        !CssKeywords.IsCustomProperty(property) && !CssKeywords.IsKeyword(property, "direction") && !CssKeywords.IsKeyword(property, "unicode-bidi") &&
         !property.EndsWith("user-modify", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>
@@ -32,7 +32,7 @@ public sealed partial class CssStyleEngine
     /// the stack at every level.
     /// </remarks>
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private static void SpreadAll(CascadeWinners winners)
+    internal static void SpreadAll(CascadeWinners winners)
     {
         if (!winners.TryGetValue(All, out var all))
             return;
@@ -44,7 +44,7 @@ public sealed partial class CssStyleEngine
 
             for (var slot = all; slot is not null; slot = slot.NextTier)
             {
-                AddSlot(winners, property, slot.Value, null,
+                CssDeclarationCascade.AddSlot(winners, property, slot.Value, null,
                     slot.Rank, slot.LayerIndex, slot.Specificity, slot.Proximity, slot.Order, All);
             }
         }
@@ -56,7 +56,7 @@ public sealed partial class CssStyleEngine
     /// or have their initial values without a declaration, too.
     /// </summary>
     /// <param name="parentProps">The style that the element inherits from.</param>
-    private static void ExpandAll(
+    internal static void ExpandAll(
         Dictionary<string, string> computed,
         string? pseudoElement,
         Lazy<IReadOnlyDictionary<string, string>?> parentProps)
@@ -64,26 +64,26 @@ public sealed partial class CssStyleEngine
         if (!computed.Remove(All, out var keyword))
             return;
 
-        if (IsKeyword(keyword, "initial"))
+        if (CssKeywords.IsKeyword(keyword, "initial"))
         {
             // These are inherited otherwise, by the renderer as well. What a shorthand says about one counts, unless
             // `all` has set that too.
-            foreach (var property in CssInheritedProperties)
+            foreach (var property in CssPropertyDefaults.CssInheritedProperties)
             {
-                if (IsSetByAll(property) && Array.TrueForAll(ShorthandsOf(property),
-                    shorthand => IsKeyword(computed.GetValueOrDefault(shorthand, "initial"), "initial")))
+                if (IsSetByAll(property) && Array.TrueForAll(CssInheritance.ShorthandsOf(property),
+                    shorthand => CssKeywords.IsKeyword(computed.GetValueOrDefault(shorthand, "initial"), "initial")))
                 {
                     Add(property);
                 }
             }
         }
-        else if (IsKeyword(keyword, "inherit") && parentProps.Value is { } parent)
+        else if (CssKeywords.IsKeyword(keyword, "inherit") && parentProps.Value is { } parent)
         {
             // What is inherited anyway is left out, and what the parent only has because it is initial.
             foreach (var (property, value) in parent)
             {
-                if (IsSetByAll(property) && !IsInheritedCssProperty(property) && !CssFlow.IsLogical(property) &&
-                    CssInitialValues.GetValueOrDefault(property) != value)
+                if (IsSetByAll(property) && !CssPropertyDefaults.IsInheritedCssProperty(property) && !CssFlow.IsLogical(property) &&
+                    CssPropertyDefaults.CssInitialValues.GetValueOrDefault(property) != value)
                 {
                     Add(property);
                 }
@@ -92,7 +92,7 @@ public sealed partial class CssStyleEngine
 
         void Add(string property)
         {
-            if (IsPropertyAllowedForPseudoElement(pseudoElement, property))
+            if (CssRuleTargets.IsPropertyAllowedForPseudoElement(pseudoElement, property))
                 computed.TryAdd(property, keyword);
         }
     }

@@ -1,7 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.Globalization;
-using System.Text.RegularExpressions;
 using Broiler.Dom;
 
 namespace Broiler.CSS.Dom;
@@ -11,69 +9,6 @@ namespace Broiler.CSS.Dom;
 // 18px apart, too. Only a number, as in `line-height: 1.5`, is inherited as it is written.
 public sealed partial class CssStyleEngine
 {
-    /// <summary>The inherited properties that have lengths, but for those of the <see cref="RareInitialValues"/>.</summary>
-    private static readonly string[] CommonPropertiesWithInheritedLengths =
-        ["line-height", "text-indent", "letter-spacing", "word-spacing", "text-shadow"];
-
-    /// <summary>The inherited properties that have lengths.</summary>
-    private static readonly string[] PropertiesWithInheritedLengths =
-    [
-        .. CommonPropertiesWithInheritedLengths, "border-spacing", "stroke-dasharray", "stroke-dashoffset", "stroke-width",
-        "tab-size", "text-underline-offset", "-webkit-text-stroke", "-webkit-text-stroke-width",
-    ];
-
-    [GeneratedRegex(@"(?<![\w.%-])(?<number>[+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?)(?<unit>em|%)(?![\w%-])",
-        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
-    private static partial Regex FontRelativeLengthRegex();
-
-    /// <summary>
-    /// Whether <paramref name="style"/>, which comes from <paramref name="cascade"/>, may have an inherited length that is
-    /// relative to the font size. Few do, and this is asked of the style of every element.
-    /// </summary>
-    private static bool MayHaveFontRelativeLengths(Dictionary<string, string> style, CascadedDeclarations cascade)
-    {
-        // One of the others that is not declared is the parent's, and has been resolved there.
-        foreach (var property in cascade.RareNames.Count > 0 ? PropertiesWithInheritedLengths : CommonPropertiesWithInheritedLengths)
-        {
-            if (style.TryGetValue(property, out var value) &&
-                (value.Contains("em", StringComparison.OrdinalIgnoreCase) || (HasFontRelativePercentages(property) && value.Contains('%'))))
-                return true;
-        }
-
-        return false;
-    }
-
-    /// <summary>Those of an indent are of the width of the block, and are inherited as they are.</summary>
-    private static bool HasFontRelativePercentages(string property) => property == "line-height";
-
-    /// <summary>
-    /// Replaces the inherited lengths in <paramref name="style"/> that are in em, or in percent of the font size, by those
-    /// in px. In ex and ch they stay, as it takes the font to know them.
-    /// </summary>
-    /// <param name="em">The font size in px.</param>
-    private static void ResolveFontRelativeLengths(Dictionary<string, string> style, double em)
-    {
-        foreach (var property in PropertiesWithInheritedLengths)
-        {
-            if (!style.TryGetValue(property, out var value))
-                continue;
-
-            var resolved = FontRelativeLengthRegex().Replace(value, length =>
-            {
-                var isPercentage = length.Groups["unit"].ValueSpan is "%";
-                if (isPercentage && !HasFontRelativePercentages(property))
-                    return length.Value;
-
-                var number = double.Parse(length.Groups["number"].ValueSpan, NumberStyles.Float, CultureInfo.InvariantCulture);
-                var px = isPercentage ? number / 100 * em : number * em;
-                return double.IsFinite(px) ? FormatFontSizePx(px) : length.Value;
-            });
-
-            if (resolved != value)
-                style[property] = Calculate(property, resolved);
-        }
-    }
-
     // ---- The font size in the renderer --------------------------------------
     //
     // The renderer inherits by itself, so its cascade has a font size only where one is declared. The computed style of an
@@ -92,18 +27,18 @@ public sealed partial class CssStyleEngine
     /// <param name="declared">The font size as it is declared, or null.</param>
     private void FitFontSizeToFamily(Dictionary<string, string> style, string? declared, DomElement element, string? pseudoElement)
     {
-        var isInitial = IsKeyword(declared, "initial");
+        var isInitial = CssKeywords.IsKeyword(declared, "initial");
         if (!style.TryGetValue("font-family", out var family) && !isInitial)
             return; // Like most elements.
 
         var parent = InheritanceParent(element, pseudoElement);
         var inherited = RendererFontSizeOf(parent);
-        if (!isInitial && IsKeyword(family, "monospace") == inherited.IsMonospace)
+        if (!isInitial && CssKeywords.IsKeyword(family, "monospace") == inherited.IsMonospace)
             return;
 
         var fontSize = RendererFontSizeWith(declared, family, pseudoElement is null ? element : null, parent, inherited);
         if (fontSize is { FollowsFamily: true, Form: CssFontSizeForm.Length, Px: { } px })
-            style["font-size"] = FormatFontSizePx(px);
+            style["font-size"] = CssFontSizes.FormatFontSizePx(px);
     }
 
     /// <summary>
@@ -131,9 +66,9 @@ public sealed partial class CssStyleEngine
     private CssFontSize RendererFontSizeOf(DomElement? element)
     {
         var renderMode = RenderMode.Current;
-        var memos = StyleMemosFor(renderMode);
+        var memos = _cache.StyleMemosFor(renderMode);
         var mode = renderMode.CacheMode;
-        var generation = CaptureCacheGeneration();
+        var generation = _cache.CaptureCacheGeneration();
         var size = CssFontSize.Initial;
         List<DomElement> chain = [];
         for (var current = element; current is not null; current = ParentOf(current))
@@ -153,7 +88,7 @@ public sealed partial class CssStyleEngine
             var cascade = GetCascadedDeclarationMap(current, null, includeInlineStyle: true);
             size = RendererFontSizeWith(DeclaredForFont(current, cascade, "font-size"), DeclaredForFont(current, cascade, "font-family"),
                 current, ParentOf(current), size);
-            StoreIfCurrent(memos, memos.FontSizes, (current, mode), size, generation);
+            _cache.StoreIfCurrent(memos, memos.FontSizes, (current, mode), size, generation);
         }
 
         return size;
@@ -170,9 +105,9 @@ public sealed partial class CssStyleEngine
             return null;
 
         var value = SubstitutedValueOf(element, cascade, property) ?? "unset";
-        return name == All && !IsKeyword(value, "initial")
+        return name == CssAllShorthand.All && !CssKeywords.IsKeyword(value, "initial")
             ? null
-            : ResolveLengthAttrFunctions(value, element, _attributesReadByAttr);
+            : CssLengthAttributes.ResolveLengthAttrFunctions(value, element, _attributesReadByAttr);
     }
 
     /// <summary>
@@ -183,17 +118,17 @@ public sealed partial class CssStyleEngine
     private CssFontSize RendererFontSizeWith(
         string? size, string? family, DomElement? element, DomElement? parent, CssFontSize inherited)
     {
-        if (size is null && IsKeyword(element?.LocalName, "font") && Attr(element!, "size") is not null)
+        if (size is null && CssKeywords.IsKeyword(element?.LocalName, "font") && CssMarkup.Attr(element!, "size") is not null)
         {
             // The renderer applies the attribute before the style, which does not have it.
             inherited = inherited with { UsualPx = null, MonospacePx = null, FollowsFamily = false };
         }
-        else if (size is null && CssDocumentMode.QuirksMode && IsKeyword(element?.LocalName, "table"))
+        else if (size is null && CssDocumentMode.QuirksMode && CssKeywords.IsKeyword(element?.LocalName, "table"))
         {
             // In quirks mode a table does not inherit the font size (HTML Rendering, Tables).
             inherited = CssFontSize.Initial with { IsMonospace = inherited.IsMonospace };
         }
-        else if (IsCssWideKeyword(size) && !IsKeyword(size, "initial") && parent is not null)
+        else if (CssKeywords.IsCssWideKeyword(size) && !CssKeywords.IsKeyword(size, "initial") && parent is not null)
         {
             // The renderer gets what the computed style of the parent has.
             inherited = GetComputedStyleInternal(parent, []).FontSize;
@@ -222,13 +157,13 @@ public sealed partial class CssStyleEngine
         string? pseudoElement,
         Lazy<IReadOnlyDictionary<string, string>?> parentProps)
     {
-        var declared = style.GetValueOrDefault(BorderSpacing) ?? style.GetValueOrDefault(All);
-        if (!IsKeyword(declared, "inherit") && !IsKeyword(declared, "unset"))
+        var declared = style.GetValueOrDefault(BorderSpacing) ?? style.GetValueOrDefault(CssAllShorthand.All);
+        if (!CssKeywords.IsKeyword(declared, "inherit") && !CssKeywords.IsKeyword(declared, "unset"))
             return;
 
         style.Remove(BorderSpacing);
-        if (pseudoElement is null && Attr(element, "cellspacing") is not null && !HasSpacingFromAttribute(ParentOf(element)))
-            style[BorderSpacing] = parentProps.Value?.GetValueOrDefault(BorderSpacing) ?? CssInitialValues[BorderSpacing];
+        if (pseudoElement is null && CssMarkup.Attr(element, "cellspacing") is not null && !HasSpacingFromAttribute(ParentOf(element)))
+            style[BorderSpacing] = parentProps.Value?.GetValueOrDefault(BorderSpacing) ?? CssPropertyDefaults.CssInitialValues[BorderSpacing];
     }
 
     /// <summary>
@@ -241,10 +176,10 @@ public sealed partial class CssStyleEngine
         {
             // The style of one that declares no spacing is not needed, and may not be known yet.
             var declared = GetCascadedDeclarationMap(element, null, includeInlineStyle: true).Values;
-            if ((declared.ContainsKey(BorderSpacing) || declared.ContainsKey(All)) &&
+            if ((declared.ContainsKey(BorderSpacing) || declared.ContainsKey(CssAllShorthand.All)) &&
                 GetCascadedStyle(element, includeInlineStyle: true).ContainsKey(BorderSpacing))
                 return false;
-            if (Attr(element, "cellspacing") is not null)
+            if (CssMarkup.Attr(element, "cellspacing") is not null)
                 return true;
         }
 

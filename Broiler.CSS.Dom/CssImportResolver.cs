@@ -227,11 +227,11 @@ public static class CssImportResolver
         if (cleaned.Length == 0)
             return false;
 
-        if (CssStyleEngine.EvaluatesSupportsCondition(cleaned))
+        if (CssFeatureQueries.EvaluatesSupportsCondition(cleaned))
             return true;
 
         if (!cleaned.StartsWith('(') || !cleaned.EndsWith(')'))
-            return CssStyleEngine.EvaluatesSupportsCondition($"({cleaned})");
+            return CssFeatureQueries.EvaluatesSupportsCondition($"({cleaned})");
 
         return false;
     }

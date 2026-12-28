@@ -5,8 +5,8 @@ using Broiler.Dom;
 
 namespace Broiler.CSS.Dom;
 
-// Cache invalidation for the style engine: what clears the memoized results, on a host's word or on a
-// change to a document, and what keeps a result that such a change overtook from being stored.
+// Cache invalidation for the style engine: what clears the memoized results (CssStyleCache), on a host's
+// word or on a change to a document.
 public sealed partial class CssStyleEngine
 {
     /// <summary>
@@ -20,7 +20,7 @@ public sealed partial class CssStyleEngine
     /// depends on, even if an answer of the host does. After a change of a <c>class</c> or a <c>style</c> it
     /// may keep them for the elements that no rule reaches from there.
     /// </remarks>
-    public void InvalidateComputedStyleCaches() => InvalidateAll();
+    public void InvalidateComputedStyleCaches() => _cache.InvalidateAll();
 
     /// <summary>
     /// Clears the memoized results of <paramref name="elements"/>, and of no other element: for a host
@@ -37,21 +37,7 @@ public sealed partial class CssStyleEngine
     {
         ArgumentNullException.ThrowIfNull(elements);
         if (elements.Count > 0)
-            ForgetResultsOf(elements);
-    }
-
-    private void ForgetResultsOf(IReadOnlyCollection<DomElement> elements)
-    {
-        lock (_sync)
-        {
-            _cacheGeneration++;
-            foreach (var element in elements)
-            {
-                _screenStyleMemos.Invalidate(element);
-                foreach (var node in _printStyleMemos.Values)
-                    node.Value.Invalidate(element);
-            }
-        }
+            _cache.ForgetResultsOf(elements);
     }
 
     // ---- Mutation-driven invalidation -------------------------------------
@@ -62,7 +48,7 @@ public sealed partial class CssStyleEngine
             return;
 
         bool firstObservation;
-        lock (_sync)
+        lock (_cache.Sync)
             firstObservation = _observedDocuments.Add(document);
 
         // Subscribe outside the lock (event add is itself synchronized); the Add guard ensures
@@ -98,9 +84,9 @@ public sealed partial class CssStyleEngine
     private void OnDocumentMutated(DomMutationRecord record)
     {
         if (WhatRulesSee() is not { } rules)
-            InvalidateAll();
-        else if (CanAffectStyle(record, rules) && !(ReachOf(record, rules) is { } root && TryInvalidateWithin(root)))
-            InvalidateAll();
+            _cache.InvalidateAll();
+        else if (CanAffectStyle(record, rules) && !(ReachOf(record, rules) is { } root && _cache.TryInvalidateWithin(root)))
+            _cache.InvalidateAll();
     }
 
     /// <summary>
@@ -128,55 +114,13 @@ public sealed partial class CssStyleEngine
             return null;
         }
 
-        var isStyle = IsKeyword(record.AttributeName, "style");
+        var isStyle = CssKeywords.IsKeyword(record.AttributeName, "style");
         if (isStyle && !rules.AffectsStyle(record.AttributeName, record.OldValue, record.NewValue))
             return element;
 
-        return (isStyle || IsKeyword(record.AttributeName, "class")) && !rules.NamesPseudoClass("has")
+        return (isStyle || CssKeywords.IsKeyword(record.AttributeName, "class")) && !rules.NamesPseudoClass("has")
             ? element.ParentNode as DomElement
             : null;
-    }
-
-    // How many results have been stored since InvalidateAll last cleared them, less the elements that
-    // TryInvalidateWithin has gone through since. Guarded by _sync.
-    private int _unspentResults;
-
-    /// <summary>
-    /// Clears the memoized results of <paramref name="root"/> and of the elements in it. False, with nothing cleared,
-    /// if these are more than the results that have been stored to pay for the search.
-    /// </summary>
-    /// <remarks>
-    /// To clear everything takes the same time however large the document is, and nothing at all when it is repeated.
-    /// A script that writes a class and reads one style, in turns, would go through all the siblings each time
-    /// instead. So each result that is stored pays for one element: all searches together take no more than what
-    /// it took to compute the results that they are there to keep.
-    /// </remarks>
-    private bool TryInvalidateWithin(DomElement root)
-    {
-        int budget;
-        lock (_sync)
-            budget = _unspentResults;
-
-        var elements = new List<DomElement> { root };
-        for (var index = 0; index < elements.Count; index++)
-        {
-            if (elements.Count > budget)
-                return false;
-
-            foreach (var child in elements[index].ChildNodes)
-            {
-                if (child is DomElement element)
-                    elements.Add(element);
-            }
-        }
-
-        lock (_sync)
-        {
-            _unspentResults = Math.Max(0, _unspentResults - elements.Count);
-            ForgetResultsOf(elements);
-        }
-
-        return true;
     }
 
     /// <summary>
@@ -218,16 +162,16 @@ public sealed partial class CssStyleEngine
         if (record.AttributeNamespace is not null || record.AttributeName is not { } name)
             return true;
 
-        return IsKeyword(name, "style") ||
-            IsKeyword(name, "dir") ||
+        return CssKeywords.IsKeyword(name, "style") ||
+            CssKeywords.IsKeyword(name, "dir") ||
             // What the renderer has from attributes: ResolveCurrentColorForRenderer, RendererFontSizeOf and
             // SettleInheritedSpacing ask for it.
-            IsKeyword(name, "color") || IsKeyword(name, "bordercolor") || IsKeyword(name, "cellspacing") ||
-            (IsKeyword(name, "size") && IsKeyword(element.LocalName, "font")) ||
-            IsReadForFormControlSize(element, name) ||
+            CssKeywords.IsKeyword(name, "color") || CssKeywords.IsKeyword(name, "bordercolor") || CssKeywords.IsKeyword(name, "cellspacing") ||
+            (CssKeywords.IsKeyword(name, "size") && CssKeywords.IsKeyword(element.LocalName, "font")) ||
+            CssFormControlSizes.IsReadForFormControlSize(element, name) ||
             _attributesReadByAttr.ContainsKey(name) ||
             // What an element inherits from is up to the slot it is in.
-            (_followsFlatTree && (IsKeyword(name, "slot") || IsKeyword(name, "name"))) ||
+            (_followsFlatTree && (CssKeywords.IsKeyword(name, "slot") || CssKeywords.IsKeyword(name, "name"))) ||
             rules.AffectsStyle(name, record.OldValue, record.NewValue);
     }
 
@@ -243,7 +187,7 @@ public sealed partial class CssStyleEngine
         // The text in a control is its value, or that of the select around it, and a button is sized by it.
         for (var ancestor = parent as DomElement; ancestor is not null; ancestor = ancestor.ParentElement)
         {
-            if (TagLower(ancestor) is "textarea" or "option" or "button")
+            if (CssMarkup.TagLower(ancestor) is "textarea" or "option" or "button")
                 return true;
         }
 
@@ -263,7 +207,7 @@ public sealed partial class CssStyleEngine
     }
 
     // What the rules of the registered sheets can see of a change, once it has paid to find out. A function
-    // of the sheets alone, like the rule index. Guarded by _sync, as is the flag.
+    // of the sheets alone, like the rule index. Guarded by CssStyleCache.Sync, as is the flag.
     private CascadeInvalidationSet? _whatRulesSee;
     private bool _sheetsHaveMetAChange;
 
@@ -286,9 +230,9 @@ public sealed partial class CssStyleEngine
     {
         List<CssStyleSheet> sheets;
         int generation;
-        lock (_sync)
+        lock (_cache.Sync)
         {
-            if (!_hasMemoizedResults)
+            if (!_cache.HasResults)
                 return null;
             if (_whatRulesSee is not null)
                 return _whatRulesSee;
@@ -304,83 +248,7 @@ public sealed partial class CssStyleEngine
 
         // Scanned outside the lock, and kept only if the sheets are still the same.
         var seen = CascadeInvalidationSet.Build(sheets);
-        lock (_sync)
+        lock (_cache.Sync)
             return generation == _sheetGeneration ? _whatRulesSee = seen : null;
-    }
-
-    private void InvalidateAll()
-    {
-        // The generation bump is under _sync (reentrant: callers such as AddStyleSheet already hold
-        // it). Bump first, inside the lock, and clear the memos inside it too: the caches are
-        // concurrent now and would not need the lock for their own sake, but the generation-guarded
-        // stores in GetCascadedStyle / GetCascadedDeclarationMap compare and publish under this same
-        // lock, and a clear that slipped between their compare and their store would leave a stale
-        // entry behind for good.
-        lock (_sync)
-        {
-            _cacheGeneration++;
-            if (!_hasMemoizedResults)
-                return;
-
-            _hasMemoizedResults = false;
-            _unspentResults = 0;
-            _screenStyleMemos.ClearResults();
-            foreach (var node in _printStyleMemos.Values)
-                node.Value.ClearResults();
-        }
-    }
-
-    // ---- The generation guard ----------------------------------------------
-
-    // The generation guard every memo in this engine publishes through (see the _sync note in the
-    // primary partial): capture _cacheGeneration before computing, and store only if no InvalidateAll
-    // ran in between. The compare and the store take _sync, the lock InvalidateAll bumps and clears under,
-    // so an invalidation lands either before the store (which then rejects the result) or after it
-    // (which then clears the entry), never between the two.
-    private int CaptureCacheGeneration()
-    {
-        lock (_sync)
-            return _cacheGeneration;
-    }
-
-    private void StoreIfCurrent<TValue>(
-        StyleMemos memos,
-        IDictionary<(DomElement Element, string? Pseudo, StyleCacheMode Mode), TValue> cache,
-        (DomElement Element, string? Pseudo, StyleCacheMode Mode) key, TValue value, int generation) =>
-        StoreIfCurrent(memos, cache, key, value, generation, key.Element, key.Pseudo, key.Mode);
-
-    private void StoreIfCurrent<TValue>(
-        StyleMemos memos,
-        IDictionary<(DomElement Element, string? Pseudo, bool IncludeInline, StyleCacheMode Mode), TValue> cache,
-        (DomElement Element, string? Pseudo, bool IncludeInline, StyleCacheMode Mode) key, TValue value, int generation) =>
-        StoreIfCurrent(memos, cache, key, value, generation, key.Element, key.Pseudo, key.Mode);
-
-    private void StoreIfCurrent<TValue>(
-        StyleMemos memos,
-        IDictionary<(DomElement Element, StyleCacheMode Mode), TValue> cache,
-        (DomElement Element, StyleCacheMode Mode) key, TValue value, int generation) =>
-        StoreIfCurrent(memos, cache, key, value, generation, key.Element, null, key.Mode);
-
-    private void StoreIfCurrent<TKey, TValue>(StyleMemos memos, IDictionary<TKey, TValue> cache, TKey key, TValue value,
-        int generation, DomElement element, string? pseudo, StyleCacheMode mode)
-        where TKey : notnull
-    {
-        lock (_sync)
-        {
-            if (generation != _cacheGeneration || memos.Evicted)
-                return;
-
-            if (pseudo is not null || mode != default)
-            {
-                if (!memos.Variants.TryGetValue(element, out var variants))
-                    memos.Variants[element] = variants = [];
-
-                variants.Add((pseudo, mode));
-            }
-
-            cache[key] = value;
-            _hasMemoizedResults = true;
-            _unspentResults++;
-        }
     }
 }

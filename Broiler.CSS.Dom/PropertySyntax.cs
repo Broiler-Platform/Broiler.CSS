@@ -95,7 +95,7 @@ internal static class PropertySyntax
                 return false;
 
             var name = RendererStyleQueries.UnescapeIdentifier(syntax[start..index]);
-            if (CssStyleEngine.IsReservedKeyword(name) || name.Equals("default", StringComparison.OrdinalIgnoreCase))
+            if (CssKeywords.IsReservedKeyword(name) || name.Equals("default", StringComparison.OrdinalIgnoreCase))
                 return false;
         }
 
