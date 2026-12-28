@@ -105,6 +105,71 @@ public sealed class CssStyleEngineScopedInvalidationTests
         Assert.Equal("1px", engine.GetComputedStyle(parent).GetPropertyValue("width"));
     }
 
+    // A host that keeps the styles it has been given, and drops those that it is told of.
+    [Theory]
+    [InlineData(".a { color: red } .b p { width: 1px } .a + p { height: 2px } :nth-child(2 of .b) { color: blue }")]
+    [InlineData(".a:has(.b) { color: red } p { width: inherit } [style] p { height: 3px }")]
+    public void What_A_Host_Keeps_Stays_Right_By_What_It_Is_Told(string css)
+    {
+        var random = new Random(54321);
+        var elements = NewTree(random, count: 20, breadth: 6);
+        var engine = EngineWith(css);
+        var kept = new Dictionary<DomElement, string>();
+        engine.StylesCleared += cleared =>
+        {
+            foreach (var element in cleared ?? [.. kept.Keys])
+                kept.Remove(element);
+        };
+        string[] classes = ["", "", "", "a", "b", "a b"];
+        string[] styles = ["", "color: green", "width: 5px"];
+        var reused = 0;
+
+        for (var step = 0; step < 150; step++)
+        {
+            var fresh = EngineWith(css);
+            foreach (var element in elements)
+            {
+                if (kept.TryGetValue(element, out var style))
+                    reused++;
+                else
+                    kept[element] = style = Text(engine.GetComputedStyle(element).AsMap());
+                Assert.Equal(Text(fresh.GetComputedStyle(element).AsMap()), style);
+            }
+
+            var changed = elements[random.Next(elements.Count)];
+            if (random.Next(2) == 0)
+                changed.SetAttribute("class", classes[random.Next(classes.Length)]);
+            else
+                changed.SetAttribute("style", styles[random.Next(styles.Length)]);
+        }
+
+        Assert.True(reused > 500, $"Only {reused} styles were still there.");
+    }
+
+    [Theory]
+    [InlineData("class", "a", "p p p")]
+    [InlineData("style", "color: red", "p p")]
+    [InlineData("id", "a", "all")]
+    [InlineData("class", "unnamed", "nothing")]
+    [InlineData("title", "a", "nothing")]
+    public void A_Host_Is_Told_What_Has_Been_Cleared(string attribute, string value, string told)
+    {
+        var (parent, changed, inside, sibling, _) = NewFamily();
+        parent.RemoveChild(sibling);
+        var engine = EngineInUse(".a, #a { color: red }", changed);
+        engine.GetComputedStyle(inside);
+        var heard = "nothing";
+        engine.StylesCleared += cleared =>
+        {
+            heard = cleared is null ? "all" : string.Join(' ', cleared.Select(element => element.LocalName));
+            Assert.Equal("red", engine.GetComputedStyle(changed).GetPropertyValue("color"));
+        };
+
+        changed.SetAttribute(attribute, value);
+
+        Assert.Equal(told, heard);
+    }
+
     // Going through the elements in reach is paid for by the results that have been stored.
     [Fact]
     public void A_Change_That_Reaches_More_Than_Has_Been_Styled_Clears_Everything()

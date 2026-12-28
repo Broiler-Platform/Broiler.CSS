@@ -42,6 +42,24 @@ public sealed partial class CssStyleEngine
 
     // ---- Mutation-driven invalidation -------------------------------------
 
+    /// <summary>
+    /// Raised when a change to a document has cleared memoized results: with the elements whose results are gone, or
+    /// with null for those of every element. For a host that keeps something it has made of the styles, and can keep
+    /// it for the other elements.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// It is raised by the change, on the thread that makes it and before that returns, and a handler already gets new
+    /// styles. The engine hears only of changes to documents that it has styled. It does not raise this for a change
+    /// that no style can depend on, so what a host has from elsewhere, such as an attribute, is not covered.
+    /// </para>
+    /// <para>
+    /// Nor is it raised for what a host does to the engine itself, which clears the results of every element:
+    /// another sheet, environment or inline style source, and <see cref="InvalidateComputedStyleCaches()"/>.
+    /// </para>
+    /// </remarks>
+    public event Action<IReadOnlyCollection<DomElement>?>? StylesCleared;
+
     private void ObserveDocument(DomElement element)
     {
         if (element.OwnerDocument is not { } document)
@@ -83,10 +101,20 @@ public sealed partial class CssStyleEngine
 
     private void OnDocumentMutated(DomMutationRecord record)
     {
-        if (WhatRulesSee() is not { } rules)
+        IReadOnlyCollection<DomElement>? cleared = null;
+        if (WhatRulesSee() is { } rules)
+        {
+            if (!CanAffectStyle(record, rules))
+                return;
+
+            if (ReachOf(record, rules) is { } root)
+                cleared = _cache.InvalidateWithin(root);
+        }
+
+        if (cleared is null)
             _cache.InvalidateAll();
-        else if (CanAffectStyle(record, rules) && !(ReachOf(record, rules) is { } root && _cache.TryInvalidateWithin(root)))
-            _cache.InvalidateAll();
+
+        StylesCleared?.Invoke(cleared);
     }
 
     /// <summary>

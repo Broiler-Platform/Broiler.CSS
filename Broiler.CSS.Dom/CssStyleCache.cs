@@ -49,7 +49,7 @@ internal sealed class CssStyleCache
     internal bool HasResults { get; private set; }
 
     // How many results have been stored since InvalidateAll last cleared them, less the elements that
-    // TryInvalidateWithin has gone through since. Guarded by Sync.
+    // InvalidateWithin has gone through since. Guarded by Sync.
     private int _unspentResults;
 
     private const int PrintStyleCacheCapacity = 8;
@@ -185,8 +185,8 @@ internal sealed class CssStyleCache
     }
 
     /// <summary>
-    /// Clears the memoized results of <paramref name="root"/> and of the elements in it. False, with nothing cleared,
-    /// if these are more than the results that have been stored to pay for the search.
+    /// Clears the memoized results of <paramref name="root"/> and of the elements in it, and returns these. Null, with nothing
+    /// cleared, if they are more than the results that have been stored to pay for the search.
     /// </summary>
     /// <remarks>
     /// To clear everything takes the same time however large the document is, and nothing at all when it is repeated.
@@ -194,7 +194,7 @@ internal sealed class CssStyleCache
     /// instead. So each result that is stored pays for one element: all searches together take no more than what
     /// it took to compute the results that they are there to keep.
     /// </remarks>
-    internal bool TryInvalidateWithin(DomElement root)
+    internal IReadOnlyCollection<DomElement>? InvalidateWithin(DomElement root)
     {
         int budget;
         lock (Sync)
@@ -204,7 +204,7 @@ internal sealed class CssStyleCache
         for (var index = 0; index < elements.Count; index++)
         {
             if (elements.Count > budget)
-                return false;
+                return null;
 
             foreach (var child in elements[index].ChildNodes)
             {
@@ -219,7 +219,7 @@ internal sealed class CssStyleCache
             ForgetResultsOf(elements);
         }
 
-        return true;
+        return elements;
     }
 
     /// <summary>How many different custom-property maps are memoized: a test's measure of their sharing.</summary>
