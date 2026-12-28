@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Globalization;
+using System.Linq;
 
 namespace Broiler.CSS;
 
@@ -577,32 +578,8 @@ public static class CssLengthParser
     /// top-level commas, keeping nested <c>fn(...)</c> groups intact and trimming each argument.
     /// Canonical CSS-syntax utility shared with the HtmlBridge length parser.
     /// </summary>
-    public static List<string> SplitTopLevelArguments(string value)
-    {
-        var parts = new List<string>();
-        var depth = 0;
-        var start = 0;
-
-        for (int i = 0; i < value.Length; i++)
-        {
-            switch (value[i])
-            {
-                case '(':
-                    depth++;
-                    break;
-                case ')':
-                    depth--;
-                    break;
-                case ',' when depth == 0:
-                    parts.Add(value[start..i].Trim());
-                    start = i + 1;
-                    break;
-            }
-        }
-
-        parts.Add(value[start..].Trim());
-        return parts;
-    }
+    public static List<string> SplitTopLevelArguments(string value) =>
+        [.. CssSyntax.SplitTopLevel(value, ',').Select(static argument => argument.Trim())];
 
     /// <summary>
     /// Font-free approximation of a CSS length value to pixels, used where no live
@@ -760,24 +737,8 @@ public static class CssLengthParser
             return false;
 
         var content = value[(functionName.Length + 1)..^1];
-        if (!HasBalancedParens(content))
+        if (!HasBalancedParens(content) || CssSyntax.FindTopLevelSeparator(content, ',') >= 0)
             return false;
-
-        var depth = 0;
-        foreach (var ch in content)
-        {
-            switch (ch)
-            {
-                case '(':
-                    depth++;
-                    break;
-                case ')':
-                    depth--;
-                    break;
-                case ',' when depth == 0:
-                    return false;
-            }
-        }
 
         inner = content;
         return true;

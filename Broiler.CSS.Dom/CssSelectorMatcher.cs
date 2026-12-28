@@ -532,7 +532,7 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
             return false;
         }
 
-        var close = FindMatching(selector, nameEnd, '(', ')');
+        var close = CssSyntax.FindMatching(selector, nameEnd, '(', ')');
         if (close < 0)
             return false;
 
@@ -1428,85 +1428,27 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
     {
         selector = NormalizeImpliedDescendantStar(selector);
         var parts = new List<SelectorPart>();
-        var current = new StringBuilder();
-        var pending = '\0';
-        var parentheses = 0;
-        var brackets = 0;
-        char quote = '\0';
-
-        for (var index = 0; index < selector.Length; index++)
+        var combinator = '\0';
+        var start = 0;
+        while (true)
         {
-            var character = selector[index];
-            if (quote != '\0')
+            var separator = CssSyntax.FindTopLevelSeparator(selector, CssSelectorParser.Combinators, start);
+            var end = separator < 0 ? selector.Length : separator;
+            var text = CssSyntax.TrimPreservingEscapes(selector[start..end]);
+            if (text.Length > 0)
             {
-                current.Append(character);
-                if (character == '\\' && index + 1 < selector.Length)
-                    current.Append(selector[++index]);
-                else if (character == quote)
-                    quote = '\0';
-                continue;
-            }
-            if (character is '"' or '\'')
-            {
-                quote = character;
-                current.Append(character);
-                continue;
-            }
-            // An escape is copied whole: the space of `#a\ b` is part of the id and the one after
-            // `#\20` ends the escape; neither is a descendant combinator.
-            if (CssSyntax.IsValidEscape(selector, index))
-            {
-                var escapeEnd = CssSyntax.ConsumeEscape(selector, index);
-                current.Append(selector, index, escapeEnd - index);
-                index = escapeEnd - 1;
-                continue;
-            }
-            if (character == '(') parentheses++;
-            else if (character == ')') parentheses--;
-            else if (character == '[') brackets++;
-            else if (character == ']') brackets--;
-
-            if (parentheses > 0 || brackets > 0)
-            {
-                current.Append(character);
-                continue;
+                parts.Add(new SelectorPart(combinator, text));
+                combinator = ' ';
             }
 
-            if (character is '>' or '+' or '~')
-            {
-                AddPart(parts, current, pending);
-                pending = character;
-            }
-            else if (char.IsWhiteSpace(character))
-            {
-                if (current.Length == 0)
-                    continue;
-                AddPart(parts, current, pending);
-                pending = ' ';
-                var lookahead = index + 1;
-                while (lookahead < selector.Length && char.IsWhiteSpace(selector[lookahead]))
-                    lookahead++;
-                if (lookahead < selector.Length && selector[lookahead] is '>' or '+' or '~')
-                {
-                    pending = selector[lookahead];
-                    index = lookahead;
-                }
-            }
-            else
-            {
-                current.Append(character);
-            }
+            if (separator < 0)
+                return parts;
+
+            // White space is a combinator only where there is no other.
+            if (!CssSyntax.IsWhitespace(selector[separator]))
+                combinator = selector[separator];
+            start = separator + 1;
         }
-        AddPart(parts, current, pending);
-        return parts;
-    }
-
-    private static void AddPart(List<SelectorPart> parts, StringBuilder current, char combinator)
-    {
-        var text = CssSyntax.TrimPreservingEscapes(current.ToString());
-        if (text.Length > 0)
-            parts.Add(new SelectorPart(combinator, text));
-        current.Clear();
     }
 
     private static List<Pseudo> ExtractPseudos(string compound)
@@ -1536,10 +1478,7 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
             var end = nameEnd;
             if (end < compound.Length && compound[end] == '(')
             {
-                var close = FindMatching(compound, end, '(', ')');
-                // That scan does not read comments, and `:is(.a/*(*/)` looks unclosed to it. CssSyntax's does. It
-                // only comes second, so that a selector the first one can read is read as before.
-                if (close < 0) close = CssSyntax.FindMatching(compound, end, '(', ')');
+                var close = CssSyntax.FindMatching(compound, end, '(', ')');
                 // CSS Syntax 3, "consume a function": one left open ends where the text does, so its
                 // argument is everything that follows, which for `a:is(` is nothing.
                 if (close < 0) close = compound.Length;
@@ -1582,36 +1521,14 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
     /// <param name="keepsBlank">Whether an entry of white space or nothing is given as it is, or left out.</param>
     private static IEnumerable<string> SplitList(string source, bool keepsBlank = false)
     {
-        var start = 0;
-        var parentheses = 0;
-        var brackets = 0;
-        char quote = '\0';
-        for (var index = 0; index < source.Length; index++)
+        foreach (var item in CssSyntax.SplitTopLevel(source, ','))
         {
-            var character = source[index];
-            if (quote != '\0')
-            {
-                if (character == '\\') index++;
-                else if (character == quote) quote = '\0';
-                continue;
-            }
-            if (character is '"' or '\'') quote = character;
-            else if (CssSyntax.IsValidEscape(source, index)) index = CssSyntax.ConsumeEscape(source, index) - 1;
-            else if (character == '(') parentheses++;
-            else if (character == ')') parentheses--;
-            else if (character == '[') brackets++;
-            else if (character == ']') brackets--;
-            else if (character == ',' && parentheses == 0 && brackets == 0)
-            {
-                var item = CssSyntax.TrimPreservingEscapes(source[start..index]);
-                if (item.Length > 0) yield return item;
-                else if (keepsBlank) yield return source[start..index];
-                start = index + 1;
-            }
+            var selector = CssSyntax.TrimPreservingEscapes(item);
+            if (selector.Length > 0)
+                yield return selector;
+            else if (keepsBlank)
+                yield return item;
         }
-        var tail = CssSyntax.TrimPreservingEscapes(source[start..]);
-        if (tail.Length > 0) yield return tail;
-        else if (keepsBlank) yield return source[start..];
     }
 
     private static void SplitNthArgument(string source, out string nth, out string? selector)
@@ -1779,27 +1696,6 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
         return result.ToString();
     }
     
-    private static int FindMatching(string source, int open, char left, char right)
-    {
-        var depth = 0;
-        char quote = '\0';
-        for (var index = open; index < source.Length; index++)
-        {
-            var character = source[index];
-            if (quote != '\0')
-            {
-                if (character == '\\') index++;
-                else if (character == quote) quote = '\0';
-                continue;
-            }
-            if (character is '"' or '\'') quote = character;
-            else if (CssSyntax.IsValidEscape(source, index)) index = CssSyntax.ConsumeEscape(source, index) - 1;
-            else if (character == left) depth++;
-            else if (character == right && --depth == 0) return index;
-        }
-        return -1;
-    }
-    
     private static string StripPseudoElement(string source)
     {
         // The one-colon spelling stays: `div:before` reaches the div through the pseudo-class switch, which
@@ -1826,27 +1722,14 @@ public sealed partial class CssSelectorMatcher(ICssSelectorStateProvider? stateP
         if (!source.Contains(oneColon ? ":" : "::", StringComparison.Ordinal))
             return -1;
 
-        var parentheses = 0;
-        var brackets = 0;
-        char quote = '\0';
-        for (var index = 0; index < source.Length; index++)
+        for (var colon = CssSyntax.FindTopLevelSeparator(source, ':');
+             colon >= 0;
+             colon = CssSyntax.FindTopLevelSeparator(source, ':', colon + 1))
         {
-            var character = source[index];
-            if (quote != '\0')
-            {
-                if (character == '\\') index++;
-                else if (character == quote) quote = '\0';
-                continue;
-            }
-            if (character is '"' or '\'') quote = character;
-            else if (CssSyntax.IsValidEscape(source, index)) index = CssSyntax.ConsumeEscape(source, index) - 1;
-            else if (character == '(') parentheses++;
-            else if (character == ')') parentheses--;
-            else if (character == '[') brackets++;
-            else if (character == ']') brackets--;
-            else if (character == ':' && parentheses <= 0 && brackets <= 0 && StartsPseudoElement(source, index, oneColon))
-                return index;
+            if (StartsPseudoElement(source, colon, oneColon))
+                return colon;
         }
+
         return -1;
     }
 

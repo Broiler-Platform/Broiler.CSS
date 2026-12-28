@@ -127,8 +127,8 @@ public static class CssContrastColor
 
     /// <summary>
     /// Reads a <c>contrast-color(</c>…<c>)</c> starting at <paramref name="start"/>, reporting its
-    /// argument text and the index just past the closing parenthesis. Parenthesis depth is tracked
-    /// so a function-valued argument (<c>rgb(0 0 0)</c>) does not terminate the scan early.
+    /// argument text and the index just past the closing parenthesis. That is
+    /// the matching one, so a function-valued argument (<c>rgb(0 0 0)</c>) does not terminate the scan early.
     /// </summary>
     private static bool TryReadFunctionArgument(string value, int start, out string argument, out int end)
     {
@@ -151,26 +151,12 @@ public static class CssContrastColor
         if (i >= value.Length || value[i] != '(')
             return false;
 
-        var depth = 0;
-        var argumentStart = i + 1;
-        for (; i < value.Length; i++)
-        {
-            if (value[i] == '(')
-            {
-                depth++;
-            }
-            else if (value[i] == ')')
-            {
-                depth--;
-                if (depth == 0)
-                {
-                    argument = value[argumentStart..i].Trim();
-                    end = i + 1;
-                    return argument.Length > 0;
-                }
-            }
-        }
+        var close = CssSyntax.FindMatching(value, i, '(', ')');
+        if (close < 0)
+            return false;
 
-        return false;
+        argument = value[(i + 1)..close].Trim();
+        end = close + 1;
+        return argument.Length > 0;
     }
 }

@@ -1,7 +1,6 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
-using System.Text;
 
 namespace Broiler.CSS;
 
@@ -54,38 +53,8 @@ public static class CssAnimation
     /// tokens, keeping parenthesized function bodies (e.g. <c>cubic-bezier(…)</c>,
     /// <c>steps(…)</c>) as a single token.
     /// </summary>
-    public static IReadOnlyList<string> TokenizeShorthand(string shorthand)
-    {
-        var tokens = new List<string>();
-        var current = new StringBuilder();
-        var depth = 0;
-
-        foreach (var ch in shorthand.Trim())
-        {
-            if (char.IsWhiteSpace(ch) && depth == 0)
-            {
-                if (current.Length > 0)
-                {
-                    tokens.Add(current.ToString());
-                    current.Clear();
-                }
-
-                continue;
-            }
-
-            if (ch == '(')
-                depth++;
-            else if (ch == ')' && depth > 0)
-                depth--;
-
-            current.Append(ch);
-        }
-
-        if (current.Length > 0)
-            tokens.Add(current.ToString());
-
-        return tokens;
-    }
+    public static IReadOnlyList<string> TokenizeShorthand(string shorthand) =>
+        CssSyntax.TopLevelParts(shorthand, CssSyntax.Whitespace);
 
     /// <summary>
     /// Whether an <c>animation</c> shorthand token is an <c>&lt;easing-function&gt;</c>

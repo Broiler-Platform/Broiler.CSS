@@ -169,31 +169,59 @@ public static class CssSyntax
         return offset < 0 ? -1 : contentStart + offset;
     }
 
-    internal static int FindTopLevelSeparator(ReadOnlySpan<char> text, char separator, int start = 0)
-    {
-        Stack<char>? closers = null;
-        char quote = '\0';
+    /// <summary>The characters that are white space in CSS, as separators for <see cref="TopLevelParts"/>.</summary>
+    public const string Whitespace = " \t\n\r\f";
 
+    /// <summary>
+    /// The parts of <paramref name="text"/> between any of the <paramref name="separators"/> outside brackets, strings,
+    /// escapes and comments. They are trimmed, and empty ones are left out.
+    /// </summary>
+    public static List<string> TopLevelParts(string text, ReadOnlySpan<char> separators)
+    {
+        var parts = new List<string>();
+        var start = 0;
+        while (start <= text.Length)
+        {
+            var separator = FindTopLevelSeparator(text, separators, start);
+            var end = separator < 0 ? text.Length : separator;
+            var part = TrimPreservingEscapes(text[start..end]);
+            if (part.Length > 0)
+                parts.Add(part);
+            start = end + 1;
+        }
+
+        return parts;
+    }
+
+    /// <inheritdoc cref="FindTopLevelSeparator(ReadOnlySpan{char}, ReadOnlySpan{char}, int)"/>
+    public static int FindTopLevelSeparator(ReadOnlySpan<char> text, char separator, int start = 0) =>
+        FindTopLevelSeparator(text, new ReadOnlySpan<char>(in separator), start);
+
+    /// <summary>
+    /// The index of the first separator in <paramref name="text"/>, from <paramref name="start"/> on, that is outside
+    /// brackets, strings, escapes and comments, or <c>-1</c> if there is none. For the brackets see
+    /// <see cref="SplitTopLevel"/>. A <c>{</c> can be a separator itself, and a letter or a digit cannot.
+    /// </summary>
+    public static int FindTopLevelSeparator(ReadOnlySpan<char> text, ReadOnlySpan<char> separators, int start = 0)
+    {
+        Span<char> closers = stackalloc char[16];
+        var depth = 0;
         for (var index = start; index < text.Length; index++)
         {
+            // Most of a sheet is this, and it is no separator.
             var character = text[index];
-            if (quote != '\0')
-            {
-                if (character == '\\')
-                    index++;
-                else if (character == quote)
-                    quote = '\0';
+            if (char.IsAsciiLetterOrDigit(character))
                 continue;
-            }
 
             if (character is '"' or '\'')
             {
-                quote = character;
+                index = SkipString(text, index) - 1;
                 continue;
             }
+            // An escape is passed over whole: the space of `#a\ b` is part of the name, and that of `#\20 x` ends it.
             if (IsValidEscape(text, index))
             {
-                index++;
+                index = ConsumeEscape(text, index) - 1;
                 continue;
             }
             if (character == '/' && index + 1 < text.Length && text[index + 1] == '*')
@@ -203,19 +231,39 @@ public static class CssSyntax
                 continue;
             }
 
-            switch (character)
-            {
-                case '{': (closers ??= new()).Push('}'); break;
-                case '[': (closers ??= new()).Push(']'); break;
-                case '(': (closers ??= new()).Push(')'); index = SkipUrlAddress(text, index); break;
-                case '}' or ']' or ')' when closers is { Count: > 0 } && closers.Peek() == character: closers.Pop(); break;
-            }
-
-            if (character == separator && closers is not { Count: > 0 })
+            if (depth == 0 && separators.Contains(character))
                 return index;
+
+            var closer = character switch { '(' => ')', '[' => ']', '{' => '}', _ => '\0' };
+            if (closer != '\0')
+            {
+                if (depth == closers.Length)
+                {
+                    var larger = new char[depth * 2];
+                    closers.CopyTo(larger);
+                    closers = larger;
+                }
+
+                closers[depth++] = closer;
+                if (character == '(')
+                    index = SkipUrlAddress(text, index);
+            }
+            else if (depth > 0 && closers[depth - 1] == character)
+            {
+                depth--;
+            }
         }
 
         return -1;
+    }
+
+    /// <summary>The index behind the string that starts at <paramref name="index"/>. The end of the text ends it too.</summary>
+    internal static int SkipString(ReadOnlySpan<char> text, int index)
+    {
+        var quote = text[index++];
+        while (index < text.Length && text[index] != quote)
+            index += text[index] == '\\' ? 2 : 1;
+        return Math.Min(index + 1, text.Length);
     }
 
     /// <summary>
@@ -343,15 +391,7 @@ public static class CssSyntax
     {
         var first = text[index];
         if (first is '"' or '\'')
-        {
-            for (index++; index < text.Length && text[index] != first; index++)
-            {
-                if (text[index] == '\\')
-                    index++;
-            }
-
-            return Math.Min(index + 1, text.Length);
-        }
+            return SkipString(text, index);
 
         if (CssLengthParser.TryScanCssNumber(text.AsSpan(index), out var length))
         {

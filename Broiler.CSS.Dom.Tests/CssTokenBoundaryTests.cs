@@ -67,6 +67,17 @@ public sealed class CssTokenBoundaryTests
         Assert.Equal(images, declarations["background-image"]);
     }
 
+    [Theory]
+    [InlineData("p/* ) */", true)]
+    [InlineData("div/* ) */", false)]
+    [InlineData("body/* > */ > p", true)]
+    [InlineData("p:is(.item/* ) */)", true)]
+    [InlineData("p:is(/* , */.none)", false)]
+    [InlineData("body >\n p", true)]
+    [InlineData("body\u00a0p", false)] // One name, and not two.
+    public void Selectors_Are_Not_Split_By_What_Is_In_A_Comment(string selector, bool matches) =>
+        Assert.Equal(matches, new CssSelectorMatcher().Matches(TwoItems().First, selector));
+
     private static (DomElement First, DomElement Second) TwoItems()
     {
         var document = new DomDocument();
