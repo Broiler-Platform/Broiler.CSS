@@ -53,7 +53,7 @@ internal sealed class CssValueGrammar
             part is { Kind: CssValuePartKind.Hash, Text.Length: 3 or 4 or 6 or 8 } && IsHexadecimal(part.Text),
         ["hashless-color"] = static part => CssDocumentMode.QuirksMode && IsHashlessColor(part),
         // An escaped space would be trimmed: `red\9` is no color.
-        ["named-color"] = static part => part.Kind == CssValuePartKind.Word && char.IsAsciiLetter(part.Text[^1]) &&
+        ["named-color"] = static part => part.IsWord && char.IsAsciiLetter(part.Text[^1]) &&
             CssValueParser.TryParseColor(part.Text, out _),
         ["custom-ident"] = static part => part.Kind == CssValuePartKind.Word &&
             part.Text is not ("inherit" or "initial" or "unset" or "revert" or "revert-layer" or "revert-rule" or "default"),
@@ -80,6 +80,44 @@ internal sealed class CssValueGrammar
 
     /// <summary>Whether a value of this grammar can only have words in it.</summary>
     public bool HasOnlyWords => _root.HasOnlyWords;
+
+    /// <summary>
+    /// The keywords among the words of <paramref name="parts"/>, which are a value of this grammar, and of the functions in
+    /// it, from the first to the last. The other words are names that a page has chosen.
+    /// </summary>
+    /// <remarks>
+    /// Where a word can be either, it is a name only if the value does not match with it as a keyword (CSS Values 4 §4.2).
+    /// The first words come first: in <c>ease ease</c>, an <c>animation</c>, the second one is the name. In a value with
+    /// more parts than are checked, all of these words count as keywords.
+    /// </remarks>
+    public IEnumerable<CssValuePart> FindKeywords(CssValuePart[] parts) => FindKeywords(_root, parts);
+
+    private static IEnumerable<CssValuePart> FindKeywords(Node definition, CssValuePart[] parts)
+    {
+        var leaves = definition.Leaves.ToArray();
+        parts = [.. parts];
+        for (var index = 0; index < parts.Length; index++)
+        {
+            var part = parts[index];
+            if (part.Arguments is { } arguments && Array.Find(leaves, leaf => leaf.Takes(part)) is { } function)
+            {
+                // What takes any function takes anything in it, too.
+                foreach (var keyword in FindKeywords(function.Arguments ?? function, arguments.Parts))
+                    yield return keyword;
+            }
+
+            var word = part with { Kind = CssValuePartKind.Keyword };
+            if (part.Kind != CssValuePartKind.Word || !Array.Exists(leaves, leaf => leaf.Takes(word)))
+                continue;
+
+            parts[index] = word;
+            var canBeName = Array.Exists(leaves, leaf => leaf.Takes(part) && !leaf.Takes(word));
+            if (canBeName && !definition.Matches(parts))
+                parts[index] = part;
+            else
+                yield return part;
+        }
+    }
 
     private static bool IsHexadecimal(ReadOnlySpan<char> text) => !text.ContainsAnyExcept("0123456789abcdef");
 
@@ -109,6 +147,9 @@ internal sealed class CssValueGrammar
 
         public abstract bool HasOnlyWords { get; }
 
+        /// <summary>What takes one part each, in this and in what it consists of, but not in the arguments of a function.</summary>
+        public abstract IEnumerable<SinglePart> Leaves { get; }
+
         /// <summary>
         /// Whether this matches all of <paramref name="parts"/>. More than there are positions for are not checked, so
         /// that a long list counts as it is.
@@ -116,9 +157,16 @@ internal sealed class CssValueGrammar
         public bool Matches(CssValuePart[] parts) => parts.Length > 63 || (Match(parts, 1) & 1UL << parts.Length) != 0;
     }
 
-    private sealed class SinglePart(Predicate<CssValuePart> takes, bool isWord = false) : Node
+    private sealed class SinglePart(Predicate<CssValuePart> takes, bool isWord = false, Node? arguments = null) : Node
     {
+        /// <summary>The definition of the arguments if this takes a function, or else null.</summary>
+        public Node? Arguments => arguments;
+
         public override bool HasOnlyWords => isWord;
+
+        public override IEnumerable<SinglePart> Leaves => [this];
+
+        public bool Takes(CssValuePart part) => takes(part);
 
         public override ulong Match(CssValuePart[] parts, ulong starts)
         {
@@ -142,12 +190,16 @@ internal sealed class CssValueGrammar
 
         public override bool HasOnlyWords => Target.HasOnlyWords;
 
+        public override IEnumerable<SinglePart> Leaves => Target.Leaves;
+
         public override ulong Match(CssValuePart[] parts, ulong starts) => Target.Match(parts, starts);
     }
 
     private sealed class Sequence(Node[] items) : Node
     {
         public override bool HasOnlyWords => items.All(static item => item.HasOnlyWords);
+
+        public override IEnumerable<SinglePart> Leaves => items.SelectMany(static item => item.Leaves);
 
         public override ulong Match(CssValuePart[] parts, ulong starts)
         {
@@ -160,6 +212,8 @@ internal sealed class CssValueGrammar
     private sealed class Choice(Node[] items) : Node
     {
         public override bool HasOnlyWords => items.All(static item => item.HasOnlyWords);
+
+        public override IEnumerable<SinglePart> Leaves => items.SelectMany(static item => item.Leaves);
 
         public override ulong Match(CssValuePart[] parts, ulong starts)
         {
@@ -174,6 +228,8 @@ internal sealed class CssValueGrammar
     private sealed class AnyOrder(Node[] items, bool needsAll) : Node
     {
         public override bool HasOnlyWords => items.All(static item => item.HasOnlyWords);
+
+        public override IEnumerable<SinglePart> Leaves => items.SelectMany(static item => item.Leaves);
 
         public override ulong Match(CssValuePart[] parts, ulong starts) => Match(parts, starts, used: 0);
 
@@ -194,6 +250,8 @@ internal sealed class CssValueGrammar
     private sealed class Repetition(Node item, int least, int most, Node? separator) : Node
     {
         public override bool HasOnlyWords => item.HasOnlyWords;
+
+        public override IEnumerable<SinglePart> Leaves => item.Leaves;
 
         public override ulong Match(CssValuePart[] parts, ulong starts)
         {
@@ -307,8 +365,9 @@ internal sealed class CssValueGrammar
 
             var arguments = IsNext(")") ? new Sequence([]) : ReadChoice();
             Take(")");
-            return new SinglePart(part =>
-                part.Kind == CssValuePartKind.Function && part.Text == name && Fit(part.Arguments!, arguments));
+            return new SinglePart(
+                part => part.Kind == CssValuePartKind.Function && part.Text == name && Fit(part.Arguments!, arguments),
+                arguments: arguments);
         }
 
         private Node ReadType()
@@ -385,7 +444,7 @@ internal sealed class CssValueGrammar
         }
 
         private static SinglePart Words(HashSet<string> words) =>
-            new(part => part.Kind == CssValuePartKind.Word && words.Contains(part.Text), isWord: true);
+            new(part => part.IsWord && words.Contains(part.Text), isWord: true);
 
         private static SinglePart Symbol(string symbol) =>
             new(part => part.Kind == CssValuePartKind.Symbol && part.Text == symbol, isWord: true);

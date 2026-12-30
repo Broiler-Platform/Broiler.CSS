@@ -153,7 +153,7 @@ public sealed class CssStyleEngineOverflowTests
     }
 
     /// <summary>
-    /// The renderer and the layout code of HtmlBridge know no <c>overlay</c>. A declaration has it as it is written.
+    /// The renderer and the layout code of HtmlBridge know no <c>overlay</c>. A declaration still has it.
     /// </summary>
     [Theory]
     [InlineData("overflow", "overlay", "auto")]
@@ -169,7 +169,7 @@ public sealed class CssStyleEngineOverflowTests
         Assert.Equal(expected, engine.GetCascadedStyle(div)[property]);
         Assert.Equal(expected, engine.GetSparseComputedStyle(div)[property]);
         Assert.Equal(expected, engine.GetSparseComputedStyle(div, sparseInheritance: true)[property]);
-        Assert.Equal(declared, engine.GetCascadedDeclaredValues(div)[property]);
+        Assert.Equal(declared.ToLowerInvariant(), engine.GetCascadedDeclaredValues(div)[property]);
     }
 
     /// <summary>

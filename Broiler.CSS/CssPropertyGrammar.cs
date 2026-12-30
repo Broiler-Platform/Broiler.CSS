@@ -1,13 +1,17 @@
 using System;
+using System.Buffers;
 using System.Collections.Frozen;
 using System.Collections.Generic;
+using System.Text;
 
 namespace Broiler.CSS;
 
-/// <summary>Tells which values a property takes.</summary>
+/// <summary>Tells which values a property takes, and which words in one are keywords.</summary>
 public static partial class CssPropertyGrammar
 {
     private static readonly FrozenDictionary<string, Lazy<CssValueGrammar>> Grammars = ReadDefinitions();
+
+    private static readonly SearchValues<char> CapitalsAndEscapes = SearchValues.Create(@"ABCDEFGHIJKLMNOPQRSTUVWXYZ\");
 
     /// <summary>The names that have a definition: those of properties, and those of types in angle brackets.</summary>
     internal static IEnumerable<string> Names => Grammars.Keys;
@@ -29,17 +33,52 @@ public static partial class CssPropertyGrammar
         ArgumentNullException.ThrowIfNull(property);
         ArgumentNullException.ThrowIfNull(value);
 
-        // One with a vendor prefix takes what the plain one does, unless it has a definition of its own.
-        if (property.StartsWith('<') || (!Grammars.TryGetValue(property, out var grammar) &&
-            !Grammars.TryGetValue(CssPropertyNames.StripVendorPrefix(property), out grammar)))
-        {
+        if (GrammarOf(property) is not { } grammar)
             return null;
+
+        return CssValuePart.Read(value) is { } parts ? grammar.Matches(parts) : !grammar.HasOnlyWords;
+    }
+
+    /// <summary>
+    /// <paramref name="value"/>, which is one that <paramref name="property"/> takes, with its keywords in lower case and
+    /// without escapes. They are the same in any case (CSS Values 4 §4.1), and who reads one can compare it then.
+    /// </summary>
+    /// <remarks>
+    /// All else stays as it is written: strings, addresses, numbers with their units, the names of functions, and the names
+    /// that a page chooses, such as those of animations, fonts, counters and grid lines. The value of a property that is not
+    /// known here stays as a whole, and so does one with a function such as <c>var()</c>, which has to be substituted first.
+    /// What every property takes, such as <c>inherit</c>, is left to the caller.
+    /// </remarks>
+    public static string LowerKeywords(string property, string value)
+    {
+        ArgumentNullException.ThrowIfNull(property);
+        ArgumentNullException.ThrowIfNull(value);
+
+        // Every declaration is asked, and few have anything to change.
+        if (!value.AsSpan().ContainsAny(CapitalsAndEscapes) || GrammarOf(property) is not { } grammar ||
+            CssValuePart.Read(value) is not { } parts)
+        {
+            return value;
         }
 
-        return CssValuePart.Read(value.ToLowerInvariant()) is { } parts
-            ? grammar.Value.Matches(parts)
-            : !grammar.Value.HasOnlyWords;
+        StringBuilder? lowered = null;
+        var copied = 0;
+        foreach (var keyword in grammar.FindKeywords(parts))
+        {
+            (lowered ??= new StringBuilder(value.Length)).Append(value, copied, keyword.Start - copied).Append(keyword.Text);
+            copied = keyword.End;
+        }
+
+        return lowered is null ? value : lowered.Append(value, copied, value.Length - copied).ToString();
     }
+
+    /// <summary>
+    /// The definition of <paramref name="property"/>, or null if it has none. One with a vendor prefix takes what the plain
+    /// one does, unless it has a definition of its own.
+    /// </summary>
+    private static CssValueGrammar? GrammarOf(string property) =>
+        !property.StartsWith('<') && (Grammars.TryGetValue(property, out var grammar) ||
+            Grammars.TryGetValue(CssPropertyNames.StripVendorPrefix(property), out grammar)) ? grammar.Value : null;
 
     private static FrozenDictionary<string, Lazy<CssValueGrammar>> ReadDefinitions()
     {

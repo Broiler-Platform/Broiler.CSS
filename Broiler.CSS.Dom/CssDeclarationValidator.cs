@@ -84,6 +84,6 @@ public static class CssDeclarationValidator
             return false;
 
         // A property that is not in the table takes anything but a `#var(--x)`, which only a custom one can have.
-        return CssPropertyGrammar.Allows(property, v) ?? (substitutions == Substitutions.None || CssKeywords.IsCustomProperty(property));
+        return CssPropertyGrammar.Allows(property, value.Trim()) ?? (substitutions == Substitutions.None || CssKeywords.IsCustomProperty(property));
     }
 }

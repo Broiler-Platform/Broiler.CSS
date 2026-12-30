@@ -35,6 +35,9 @@ internal enum CssValuePartKind
     Unknown,
     Word,
 
+    /// <summary>A word that can only be one of those in a definition, and no name that a page has chosen.</summary>
+    Keyword,
+
     /// <summary>A number, a dimension, a percentage, or a math function that comes out as one.</summary>
     Numeric,
     Function,
@@ -68,12 +71,16 @@ internal sealed class CssValueArguments(CssValuePart[] parts)
 /// That of a numeric part, for an angle in degrees. A math function has none, as its result is brought into range.
 /// </param>
 /// <param name="Arguments">What is in the parentheses of a function.</param>
+/// <param name="Start">Where a word starts in the value.</param>
+/// <param name="End">The index behind a word, without the white space that ends an escape.</param>
 internal readonly record struct CssValuePart(
     CssValuePartKind Kind,
     string Text = "",
     CssValueTypes Types = CssValueTypes.None,
     double Number = double.NaN,
-    CssValueArguments? Arguments = null)
+    CssValueArguments? Arguments = null,
+    int Start = 0,
+    int End = 0)
 {
     /// <summary>
     /// How deep functions may nest: as deep as in <see cref="CssCalculation{TUnits}"/>, and for the same reason.
@@ -82,15 +89,30 @@ internal readonly record struct CssValuePart(
 
     private static readonly CssValuePart Unknown = new(CssValuePartKind.Unknown);
 
+    public bool IsWord => Kind is CssValuePartKind.Word or CssValuePartKind.Keyword;
+
     /// <summary>
-    /// The parts of <paramref name="value"/>, which is in lower case. Null if one is a function that stands for something
-    /// else, such as <c>attr()</c>. What that is shows later.
+    /// The parts of <paramref name="value"/>, with their texts in lower case. Null if one is a function that stands for
+    /// something else, such as <c>attr()</c>. What that is shows later.
     /// </summary>
     public static CssValuePart[]? Read(string value)
     {
         var index = 0;
-        return ReadAll(value, ref index, nesting: 0);
+        return ReadAll(ToLowerAscii(value), ref index, nesting: 0);
     }
+
+    /// <summary>
+    /// <paramref name="text"/> with the letters from A to Z in lower case. CSS takes no others for the same (CSS Values 4
+    /// §4.1), where .NET has a <c>k</c> for the Kelvin sign too.
+    /// </summary>
+    private static string ToLowerAscii(string text) =>
+        text.AsSpan().ContainsAnyInRange('A', 'Z')
+            ? string.Create(text.Length, text, static (lower, text) =>
+            {
+                for (var index = 0; index < text.Length; index++)
+                    lower[index] = char.IsAsciiLetterUpper(text[index]) ? (char)(text[index] | ' ') : text[index];
+            })
+            : text;
 
     /// <summary>Reads on to the end of the text, or to the parenthesis behind the arguments of a function.</summary>
     private static CssValuePart[]? ReadAll(string text, ref int index, int nesting)
@@ -142,7 +164,10 @@ internal readonly record struct CssValuePart(
         if (index < text.Length && text[index] == '(')
             return ReadFunction(text, name, start, ref index, nesting);
         if (name is not ("" or "-"))
-            return new CssValuePart(CssValuePartKind.Word, name);
+        {
+            var end = start + text.AsSpan(start, index - start).TrimEnd().Length;
+            return new CssValuePart(CssValuePartKind.Word, name, Start: start, End: end);
+        }
 
         index = start + 1;
         return Unknown;
@@ -239,7 +264,7 @@ internal readonly record struct CssValuePart(
         }
 
         var name = text[start..index];
-        return hasEscape ? RendererStyleQueries.UnescapeIdentifier(name).ToLowerInvariant() : name;
+        return hasEscape ? ToLowerAscii(RendererStyleQueries.UnescapeIdentifier(name)) : name;
     }
 
     /// <summary>A backslash at the end of the text is one, too: a trim can have taken the space behind it.</summary>
