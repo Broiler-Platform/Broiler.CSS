@@ -389,7 +389,8 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
     /// <c>var()</c> is there by its own name only, and a longhand that it has won is absent: what it gets
     /// shows when that is substituted, and not before. Where <c>all</c> wins, a property has the value of
     /// that, which is the same for each, but one that nothing else declares is absent. A value has white
-    /// space between any two of its parts, also where the sheet leaves it out.
+    /// space between any two of its parts, also where the sheet leaves it out, and its keywords are in lower
+    /// case (<see cref="CssPropertyGrammar.Allows(string, string, out string)"/>).
     /// </summary>
     public IReadOnlyDictionary<string, string> GetCascadedDeclaredValues(
         DomElement element,
@@ -456,7 +457,8 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
     /// even if it declares none, where the renderer would let it inherit a length.
     /// </para>
     /// <para>
-    /// An <c>overflow</c> of <c>overlay</c> is <c>auto</c> here, which is the word for it that the renderer knows.
+    /// Keywords and units are in lower case, whichever the page writes, as the renderer compares them. An
+    /// <c>overflow</c> of <c>overlay</c> is <c>auto</c> here, which is the word for it that the renderer knows.
     /// </para>
     /// <para>
     /// A <c>list-style</c> is here without its longhands, as the renderer takes it apart. Where another declaration

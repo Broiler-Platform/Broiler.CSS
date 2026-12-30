@@ -53,7 +53,7 @@ internal sealed class CssValueGrammar
             part is { Kind: CssValuePartKind.Hash, Text.Length: 3 or 4 or 6 or 8 } && IsHexadecimal(part.Text),
         ["hashless-color"] = static part => CssDocumentMode.QuirksMode && IsHashlessColor(part),
         // An escaped space would be trimmed: `red\9` is no color.
-        ["named-color"] = static part => part.Kind == CssValuePartKind.Word && char.IsAsciiLetter(part.Text[^1]) &&
+        ["named-color"] = static part => part.IsWord && char.IsAsciiLetter(part.Text[^1]) &&
             CssValueParser.TryParseColor(part.Text, out _),
         ["custom-ident"] = static part => part.Kind == CssValuePartKind.Word &&
             part.Text is not ("inherit" or "initial" or "unset" or "revert" or "revert-layer" or "revert-rule" or "default"),
@@ -61,6 +61,7 @@ internal sealed class CssValueGrammar
             part is { Kind: CssValuePartKind.String, Text.Length: 4 } && !part.Text.AsSpan().ContainsAnyExceptInRange(' ', '~'),
         ["dashed-ident"] = static part =>
             part.Kind == CssValuePartKind.Word && part.Text.StartsWith("--", StringComparison.Ordinal),
+        ["property"] = static part => part.IsWord && CssPropertyGrammar.IsKnown(part.Text),
         ["any"] = static _ => true,
     };
 
@@ -78,6 +79,45 @@ internal sealed class CssValueGrammar
     /// <summary>Whether <paramref name="parts"/> are a value of this grammar.</summary>
     public bool Matches(CssValuePart[] parts) => _root.Matches(parts);
 
+    /// <summary>
+    /// Tells the words in <paramref name="parts"/>, a value of this grammar, that are keywords from those that are names.
+    /// One that can be either is a keyword: in <c>linear linear 1s</c>, an <c>animation</c>, the first word is the timing
+    /// function. There is only one, so the second is the name of the keyframes.
+    /// </summary>
+    public void MarkKeywords(CssValuePart[] parts)
+    {
+        Mark(parts, []);
+
+        void Mark(CssValuePart[] list, CssValueArguments[] around)
+        {
+            // Anything fits in there.
+            if (list.Length > Node.MostPositions)
+                return;
+
+            for (var index = 0; index < list.Length; index++)
+            {
+                var part = list[index];
+                if (part.Arguments is { } arguments)
+                {
+                    Mark(arguments.Parts, [.. around, arguments]);
+                }
+                else if (part.Kind == CssValuePartKind.Word)
+                {
+                    Set(index, part with { Kind = CssValuePartKind.Keyword });
+                    if (!Matches(parts))
+                        Set(index, part);
+                }
+            }
+
+            void Set(int index, CssValuePart part)
+            {
+                list[index] = part;
+                foreach (var function in around)
+                    function.Fits.Clear();
+            }
+        }
+    }
+
     /// <summary>Whether a value of this grammar can only have words in it.</summary>
     public bool HasOnlyWords => _root.HasOnlyWords;
 
@@ -89,7 +129,7 @@ internal sealed class CssValueGrammar
     /// </summary>
     private static bool IsHashlessColor(CssValuePart part)
     {
-        if (part.Kind == CssValuePartKind.Word)
+        if (part.IsWord)
             return part.Text.Length is 3 or 6 && IsHexadecimal(part.Text);
 
         var text = part.Text.AsSpan().TrimStart('+');
@@ -101,6 +141,9 @@ internal sealed class CssValueGrammar
 
     private abstract class Node
     {
+        /// <summary>How many parts there can be. The end is a position as well.</summary>
+        public const int MostPositions = 63;
+
         /// <summary>
         /// Where this can end when it starts at one of <paramref name="starts"/>. The number of the parts before it is a
         /// position, and a set of positions has the bits with their numbers.
@@ -113,7 +156,7 @@ internal sealed class CssValueGrammar
         /// Whether this matches all of <paramref name="parts"/>. More than there are positions for are not checked, so
         /// that a long list counts as it is.
         /// </summary>
-        public bool Matches(CssValuePart[] parts) => parts.Length > 63 || (Match(parts, 1) & 1UL << parts.Length) != 0;
+        public bool Matches(CssValuePart[] parts) => parts.Length > MostPositions || (Match(parts, 1) & 1UL << parts.Length) != 0;
     }
 
     private sealed class SinglePart(Predicate<CssValuePart> takes, bool isWord = false) : Node
@@ -385,7 +428,7 @@ internal sealed class CssValueGrammar
         }
 
         private static SinglePart Words(HashSet<string> words) =>
-            new(part => part.Kind == CssValuePartKind.Word && words.Contains(part.Text), isWord: true);
+            new(part => part.IsWord && words.Contains(part.Text), isWord: true);
 
         private static SinglePart Symbol(string symbol) =>
             new(part => part.Kind == CssValuePartKind.Symbol && part.Text == symbol, isWord: true);

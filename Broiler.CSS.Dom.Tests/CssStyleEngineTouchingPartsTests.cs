@@ -86,7 +86,7 @@ public sealed class CssStyleEngineTouchingPartsTests
     [InlineData("list-style", "url(a.png)inside", "url(a.png) inside")]
     [InlineData("background-position", "55%center", "55% center")]
     [InlineData("background-position", "0-3px,1px.5px", "0 -3px,1px .5px")]
-    [InlineData("background-position", "5%\\63 enter", "5% \\63 enter")]
+    [InlineData("background-position", "5%\\63 enter", "5% center")]
     [InlineData("transform-origin", "100%0", "100% 0")]
     [InlineData("transform", "scaleY(5)translate(.32rem,50%)", "scaleY(5) translate(.32rem,50%)")]
     [InlineData("quotes", "\"a\"\"b\"", "\"a\" \"b\"")]

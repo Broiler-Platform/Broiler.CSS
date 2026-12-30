@@ -36,9 +36,17 @@ public static class CssDeclarationValidator
     /// The declaration value with its <c>!important</c> flag already stripped;
     /// importance is tracked separately by callers.
     /// </param>
-    public static bool IsAcceptableDeclarationValue(string property, string value)
+    public static bool IsAcceptableDeclarationValue(string property, string value) => TryAccept(property, value, out _);
+
+    /// <inheritdoc cref="IsAcceptableDeclarationValue(string, string)"/>
+    /// <param name="lowered">
+    /// The value with its keywords in lower case (<see cref="CssPropertyGrammar.Allows(string, string, out string)"/>). One with a
+    /// substitution to make is as it is.
+    /// </param>
+    internal static bool TryAccept(string property, string value, out string lowered)
     {
         ArgumentNullException.ThrowIfNull(property);
+        lowered = value;
         if (string.IsNullOrWhiteSpace(value))
             return value is not null && CssKeywords.IsCustomProperty(property);
 
@@ -59,7 +67,10 @@ public static class CssDeclarationValidator
 
         // CSS-wide keywords are always valid.
         if (CssKeywords.IsCssWideKeyword(v))
+        {
+            lowered = v;
             return true;
+        }
 
         // A malformed var() or env() is invalid here and now, and an earlier declaration counts.
         var substitutions = SubstitutionSyntax.Check(v);
@@ -84,6 +95,7 @@ public static class CssDeclarationValidator
             return false;
 
         // A property that is not in the table takes anything but a `#var(--x)`, which only a custom one can have.
-        return CssPropertyGrammar.Allows(property, v) ?? (substitutions == Substitutions.None || CssKeywords.IsCustomProperty(property));
+        return CssPropertyGrammar.Allows(property, value, out lowered) ??
+            (substitutions == Substitutions.None || CssKeywords.IsCustomProperty(property));
     }
 }

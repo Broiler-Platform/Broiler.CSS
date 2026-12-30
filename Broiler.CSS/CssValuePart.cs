@@ -35,6 +35,9 @@ internal enum CssValuePartKind
     Unknown,
     Word,
 
+    /// <summary>A word that is one of the definition, and not a name: see <see cref="CssValueGrammar.MarkKeywords"/>.</summary>
+    Keyword,
+
     /// <summary>A number, a dimension, a percentage, or a math function that comes out as one.</summary>
     Numeric,
     Function,
@@ -82,18 +85,37 @@ internal readonly record struct CssValuePart(
 
     private static readonly CssValuePart Unknown = new(CssValuePartKind.Unknown);
 
+    public bool IsWord => Kind is CssValuePartKind.Word or CssValuePartKind.Keyword;
+
+    /// <summary>Whether this is a word or a number with its unit, and no math function.</summary>
+    public bool HasPlace => IsWord || !double.IsNaN(Number);
+
     /// <summary>
-    /// The parts of <paramref name="value"/>, which is in lower case. Null if one is a function that stands for something
-    /// else, such as <c>attr()</c>. What that is shows later.
+    /// The parts of <paramref name="value"/>, with their words, names and numbers in lower case. Null if one is a function that
+    /// stands for something else, such as <c>attr()</c>. What that is shows later.
     /// </summary>
-    public static CssValuePart[]? Read(string value)
+    /// <param name="places">Gets where in the value the parts are that have a place, from the first to the last.</param>
+    public static CssValuePart[]? Read(string value, List<Range>? places = null)
     {
         var index = 0;
-        return ReadAll(value, ref index, nesting: 0);
+        return ReadAll(value, ref index, nesting: 0, places);
+    }
+
+    /// <summary>Only the letters of ASCII are the same in either case (CSS Values 4 §2.4): a KELVIN SIGN is no <c>k</c>.</summary>
+    private static string ToLower(string text)
+    {
+        if (!text.AsSpan().ContainsAnyInRange('A', 'Z'))
+            return text;
+
+        return string.Create(text.Length, text, static (lower, text) =>
+        {
+            for (var index = 0; index < lower.Length; index++)
+                lower[index] = char.IsAsciiLetterUpper(text[index]) ? (char)(text[index] | 0x20) : text[index];
+        });
     }
 
     /// <summary>Reads on to the end of the text, or to the parenthesis behind the arguments of a function.</summary>
-    private static CssValuePart[]? ReadAll(string text, ref int index, int nesting)
+    private static CssValuePart[]? ReadAll(string text, ref int index, int nesting, List<Range>? places)
     {
         var parts = new List<CssValuePart>();
         while (true)
@@ -101,14 +123,18 @@ internal readonly record struct CssValuePart(
             index = SkipSpaceAndComments(text, index);
             if (index == text.Length || (nesting > 0 && text[index] == ')'))
                 return [.. parts];
-            if (ReadNext(text, ref index, nesting) is not { } part)
+
+            var start = index;
+            if (ReadNext(text, ref index, nesting, places) is not { } part)
                 return null;
 
+            if (part.HasPlace)
+                places?.Add(start..index);
             parts.Add(part);
         }
     }
 
-    private static CssValuePart? ReadNext(string text, ref int index, int nesting)
+    private static CssValuePart? ReadNext(string text, ref int index, int nesting, List<Range>? places)
     {
         var start = index;
         if (CssLengthParser.TryScanCssNumber(text.AsSpan(index), out var length))
@@ -140,7 +166,7 @@ internal readonly record struct CssValuePart(
 
         var name = ReadName(text, ref index);
         if (index < text.Length && text[index] == '(')
-            return ReadFunction(text, name, start, ref index, nesting);
+            return ReadFunction(text, name, start, ref index, nesting, places);
         if (name is not ("" or "-"))
             return new CssValuePart(CssValuePartKind.Word, name);
 
@@ -163,11 +189,11 @@ internal readonly record struct CssValuePart(
             number *= unit switch { "grad" => 0.9, "rad" => 180 / Math.PI, "turn" => 360, _ => 1 };
             var types = CssCalculationTypeChecker.TypesOfUnit(unit);
             var kind = types == CssValueTypes.None ? CssValuePartKind.Unknown : CssValuePartKind.Numeric;
-            return new CssValuePart(kind, text[start..index], types, number);
+            return new CssValuePart(kind, ToLower(string.Concat(written, unit)), types, number);
         }
 
-        var isInteger = written.IndexOfAny('.', 'e') < 0;
-        return new CssValuePart(CssValuePartKind.Numeric, text[start..index], CssValueTypes.Number |
+        var isInteger = written.IndexOfAny('.', 'e', 'E') < 0;
+        return new CssValuePart(CssValuePartKind.Numeric, ToLower(text[start..index]), CssValueTypes.Number |
             (isInteger ? CssValueTypes.Integer : 0) |
             (number == 0 ? CssValueTypes.Zero : 0) |
             (CssDocumentMode.QuirksMode ? CssValueTypes.Unitless : 0), number);
@@ -177,7 +203,7 @@ internal readonly record struct CssValuePart(
     /// Reads the function <paramref name="name"/> that begins at <paramref name="start"/>, from its parenthesis at
     /// <paramref name="index"/> on.
     /// </summary>
-    private static CssValuePart? ReadFunction(string text, string name, int start, ref int index, int nesting)
+    private static CssValuePart? ReadFunction(string text, string name, int start, ref int index, int nesting, List<Range>? places)
     {
         if (CssSyntax.TryReadUrl(text, index, out _, out var close))
         {
@@ -193,7 +219,7 @@ internal readonly record struct CssValuePart(
         {
             var end = CssSyntax.FindMatching(text, index, '(', ')');
             index = end < 0 ? text.Length : end + 1;
-            return CssCalculationTypeChecker.TypesOfFunction(text[start..index]) switch
+            return CssCalculationTypeChecker.TypesOfFunction(ToLower(text[start..index])) switch
             {
                 null => null,
                 CssValueTypes.None => Unknown,
@@ -208,7 +234,7 @@ internal readonly record struct CssValuePart(
         }
 
         index++;
-        if (ReadAll(text, ref index, nesting + 1) is not { } arguments)
+        if (ReadAll(text, ref index, nesting + 1, places) is not { } arguments)
             return null;
 
         index = Math.Min(index + 1, text.Length);
@@ -239,7 +265,7 @@ internal readonly record struct CssValuePart(
         }
 
         var name = text[start..index];
-        return hasEscape ? RendererStyleQueries.UnescapeIdentifier(name).ToLowerInvariant() : name;
+        return ToLower(hasEscape ? RendererStyleQueries.UnescapeIdentifier(name) : name);
     }
 
     /// <summary>A backslash at the end of the text is one, too: a trim can have taken the space behind it.</summary>

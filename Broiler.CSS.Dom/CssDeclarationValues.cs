@@ -107,8 +107,8 @@ internal static class CssDeclarationValues
 
         // A {} block had a var() in it to wait for, and is invalid now, also with the text of one: `{ a: "var(--x)" }`.
         return value != CssSubstitution.CustomPropertyInvalidMarker && !value.StartsWith('{') &&
-            CssDeclarationValidator.IsAcceptableDeclarationValue(readAs, value)
-            ? CalculateLonghand(property, CssShorthands.SeparateParts(value))
+            CssDeclarationValidator.TryAccept(readAs, value, out var lowered)
+            ? CalculateLonghand(property, CssShorthands.SeparateParts(lowered))
             : null;
     }
 
@@ -131,8 +131,8 @@ internal static class CssDeclarationValues
 
         // It is checked as it is written: what a calculation comes out as is brought into range.
         var parts = CssShorthands.SeparateParts(value);
-        var result = CssDeclarationValidator.IsAcceptableDeclarationValue(shorthand.Property, parts)
-            ? CssMathFunctions.Calculate(shorthand.Property, parts)
+        var result = CssDeclarationValidator.TryAccept(shorthand.Property, parts, out var lowered)
+            ? CssMathFunctions.Calculate(shorthand.Property, lowered)
             : null;
         shorthand.Last = new CheckedValue(value, quirksMode, result);
         return result;
@@ -146,11 +146,11 @@ internal static class CssDeclarationValues
     {
         // CSS error recovery: an invalid declaration is dropped, so that a valid one before it wins.
         var (property, value) = (declaration.Name, declaration.Value.Text);
-        if (!CssDeclarationValidator.IsAcceptableDeclarationValue(property, value))
+        if (!CssDeclarationValidator.TryAccept(property, value, out var lowered))
             return new CheckedDeclaration(declaration, value, IsValid: false, []);
 
         if (!CssKeywords.IsCustomProperty(property))
-            value = CssShorthands.SeparateParts(value);
+            value = CssShorthands.SeparateParts(lowered);
 
         // A shorthand must also compete for the longhands it sets within the
         // cascade, so a higher-precedence shorthand overrides a lower-precedence
