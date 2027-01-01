@@ -111,9 +111,7 @@ internal static class CssInheritance
         "-webkit-text-stroke-color" or "-webkit-text-stroke-width" => ["-webkit-text-stroke"],
 
         // The others.
-        "animation-delay" or "animation-direction" or "animation-fill-mode" or "animation-iteration-count"
-            or "animation-name" or "animation-play-state" or "animation-timing-function" => ["animation"],
-        "animation-duration" => ["animation", "animation-timeline"],
+        "animation-duration" => ["animation-timeline"],
         "animation-range-end" or "animation-range-start" => ["animation-range"],
         "background-origin" or "perspective" => [$"-webkit-{property}"], // Only the old name takes some old values.
         "border-image-outset" or "border-image-repeat" or "border-image-slice" or "border-image-source"
