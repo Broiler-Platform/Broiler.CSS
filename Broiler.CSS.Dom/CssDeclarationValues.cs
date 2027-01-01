@@ -108,9 +108,16 @@ internal static class CssDeclarationValues
         // A {} block had a var() in it to wait for, and is invalid now, also with the text of one: `{ a: "var(--x)" }`.
         return value != CssSubstitution.CustomPropertyInvalidMarker && !value.StartsWith('{') &&
             CssDeclarationValidator.IsAcceptableDeclarationValue(readAs, value)
-            ? CalculateLonghand(property, CssShorthands.SeparateParts(value))
+            ? CalculateLonghand(property, LowerKeywords(property, CssShorthands.SeparateParts(value)))
             : null;
     }
+
+    /// <summary>
+    /// The <paramref name="value"/> of <paramref name="property"/>, which is valid, with its keywords in lower case. Layout
+    /// and scripts compare them with those that they know. A name that a page has chosen stays as it is written.
+    /// </summary>
+    private static string LowerKeywords(string property, string value) =>
+        CssKeywords.IsCssWideKeyword(value) ? value.ToLowerInvariant() : CssPropertyGrammar.LowerKeywords(property, value);
 
     /// <summary>
     /// The value of <paramref name="shorthand"/> with its functions substituted and calculated, or null if
@@ -132,7 +139,7 @@ internal static class CssDeclarationValues
         // It is checked as it is written: what a calculation comes out as is brought into range.
         var parts = CssShorthands.SeparateParts(value);
         var result = CssDeclarationValidator.IsAcceptableDeclarationValue(shorthand.Property, parts)
-            ? CssMathFunctions.Calculate(shorthand.Property, parts)
+            ? CssMathFunctions.Calculate(shorthand.Property, LowerKeywords(shorthand.Property, parts))
             : null;
         shorthand.Last = new CheckedValue(value, quirksMode, result);
         return result;
@@ -150,7 +157,7 @@ internal static class CssDeclarationValues
             return new CheckedDeclaration(declaration, value, IsValid: false, []);
 
         if (!CssKeywords.IsCustomProperty(property))
-            value = CssShorthands.SeparateParts(value);
+            value = LowerKeywords(property, CssShorthands.SeparateParts(value));
 
         // A shorthand must also compete for the longhands it sets within the
         // cascade, so a higher-precedence shorthand overrides a lower-precedence

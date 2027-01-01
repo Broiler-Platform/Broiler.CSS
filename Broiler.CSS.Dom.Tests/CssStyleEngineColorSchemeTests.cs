@@ -103,7 +103,7 @@ public sealed class CssStyleEngineColorSchemeTests
 
     [Theory]
     [InlineData("color: light-dark(red, blue)", "color", "red", "blue")]
-    [InlineData("color: LIGHT-DARK( Red , #00F )", "color", "Red", "#00F")]
+    [InlineData("color: LIGHT-DARK( Red , #00F )", "color", "red", "#00F")]
     [InlineData("color: light-dark(rgb(1, 2, 3), hsl(from red h s l))", "color",
         "rgb(1, 2, 3)", "hsl(from red h s l)")]
     [InlineData("color: light-dark(light-dark(lime, red), blue)", "color", "lime", "blue")]
@@ -147,20 +147,20 @@ public sealed class CssStyleEngineColorSchemeTests
         "\"light-dark(red, blue)\"", "\"light-dark(red, blue)\"")]
     // The system colors have no function, and a reader knows those of a light scheme by their names.
     [InlineData("color: canvastext", "color", "canvastext", "rgb(255, 255, 255)")]
-    [InlineData("color: LinkText", "color", "LinkText", "rgb(158, 158, 255)")]
+    [InlineData("color: LinkText", "color", "linktext", "rgb(158, 158, 255)")]
     [InlineData("color: light-dark(red, canvastext)", "color", "red", "rgb(255, 255, 255)")]
     [InlineData("color: color-mix(in srgb, canvastext 20%, red)", "color",
         "color-mix(in srgb, canvastext 20%, red)", "color-mix(in srgb, rgb(255, 255, 255) 20%, red)")]
     [InlineData("--c: canvas; background-color: var(--c)", "background-color", "canvas", "rgb(18, 18, 18)")]
-    [InlineData("border: 1px solid GrayText", "border-left-color", "GrayText", "rgb(128, 128, 128)")]
+    [InlineData("border: 1px solid GrayText", "border-left-color", "graytext", "rgb(128, 128, 128)")]
     [InlineData("border-inline-start: 1px solid field", "border-left-color", "field", "rgb(59, 59, 59)")]
-    [InlineData("outline: 1px solid Highlight", "outline-color", "Highlight", "rgba(0, 65, 198, 0.8)")]
+    [InlineData("outline: 1px solid Highlight", "outline-color", "highlight", "rgba(0, 65, 198, 0.8)")]
     [InlineData("box-shadow: 0 0 1px canvastext,1px 1px linktext inset", "box-shadow",
         "0 0 1px canvastext,1px 1px linktext inset", "0 0 1px rgb(255, 255, 255),1px 1px rgb(158, 158, 255) inset")]
     [InlineData("background: canvas url(menu.png) no-repeat", "background-color", "canvas", "rgb(18, 18, 18)")]
     [InlineData("background: canvas url(menu.png) no-repeat", "background-image", "url(menu.png)", "url(menu.png)")]
     [InlineData("background-image: linear-gradient(canvas,ButtonFace 9px)", "background-image",
-        "linear-gradient(canvas,ButtonFace 9px)", "linear-gradient(rgb(18, 18, 18),rgb(107, 107, 107) 9px)")]
+        "linear-gradient(canvas,buttonface 9px)", "linear-gradient(rgb(18, 18, 18),rgb(107, 107, 107) 9px)")]
     [InlineData("fill: canvastext", "fill", "canvastext", "rgb(255, 255, 255)")]
     [InlineData("filter: url(#menu) drop-shadow(0 0 1px canvastext)", "filter",
         "url(#menu) drop-shadow(0 0 1px canvastext)", "url(#menu) drop-shadow(0 0 1px rgb(255, 255, 255))")]

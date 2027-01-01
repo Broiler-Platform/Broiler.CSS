@@ -669,13 +669,6 @@ internal static class CssShorthands
 
     internal const string ListStyle = "list-style";
 
-    /// <summary>The counter styles that CSS names, which are the same in any case. That of an <c>@counter-style</c> is not.</summary>
-    private static readonly HashSet<string> CounterStyleNames = new(StringComparer.OrdinalIgnoreCase)
-    {
-        "disc", "circle", "square", "decimal", "decimal-leading-zero", "lower-roman", "upper-roman", "lower-greek",
-        "lower-latin", "upper-latin", "armenian", "georgian", "lower-alpha", "upper-alpha",
-    };
-
     /// <summary>
     /// CSS Lists 3 §list-style-property: sets the marker of a list item, its position and its image, and always all
     /// three. What the <paramref name="value"/> leaves out is initial.
@@ -709,7 +702,7 @@ internal static class CssShorthands
             else if (position is null && (CssKeywords.IsKeyword(part, "inside") || CssKeywords.IsKeyword(part, "outside")))
                 position = part.ToLowerInvariant();
             else if (type is null && IsCounterStyle(part))
-                type = CounterStyleNames.Contains(part) ? part.ToLowerInvariant() : part;
+                type = CssPropertyGrammar.LowerKeywords("list-style-type", part);
             else if (image is null && part.Contains('('))
                 image = part;
             else
@@ -724,7 +717,7 @@ internal static class CssShorthands
             image ?? CssPropertyDefaults.CssInitialValues["list-style-image"]);
 
         // A name can be that of an @counter-style, so any will do, even the `outside` in `inside outside`. It keeps its
-        // case.
+        // case, and one that CSS names does not.
         static bool IsCounterStyle(string part) => part[0] is '"' or '\'' ||
             part.StartsWith("symbols(", StringComparison.OrdinalIgnoreCase) || CssContainerQuerySyntax.IsCustomIdentifier(part);
     }
