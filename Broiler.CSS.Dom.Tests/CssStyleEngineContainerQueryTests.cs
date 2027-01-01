@@ -1430,6 +1430,143 @@ public sealed class CssStyleEngineContainerQueryTests
         }
     }
 
+    // ──────── containers that have container queries themselves ────────
+    // A query needs the cascade of its container, and where that has rules in an @container as well, it needs the one of
+    // the next container first, and so on up to the root.
+
+    // With a call for each, the depth of the tree was limited by the stack. How much of that a call takes is up to the
+    // JIT, so this counts the calls. An overflow would end the process.
+    [Theory]
+    [InlineData("div", "div { container-type: inline-size; width: 100px; } @container (min-width: 1px) { div { color: red; } }", true)]
+    [InlineData("div", "div { --a: 1; } @container style(--a: 1) { div { color: red; } }", true)]
+    [InlineData("div", "div { container-name: main; } @container main { div { color: red; } }", true)]
+    [InlineData("div", "div { container: main / inline-size; width: 100px; } @container none-such, main (width = 100px) { @container (width > 1px) { div { color: red; } } }", true)]
+    [InlineData("div", "div { --w: 100px; container-type: inline-size; width: var(--w); } @container (width = 100px) { div { color: red; } }", true)]
+    [InlineData("div", "div { container-type: inline-size; height: 9px; writing-mode: vertical-rl; } @container (height = 9px) { div { color: red; margin-inline: 1px; } }", true)]
+    // A container of another name or axis is passed by, and so is an element that is none. These have no rules in an
+    // @container, and the elements between them have.
+    [InlineData("span", "@container (min-width: 1px) { div { color: red; } }", false)]
+    [InlineData("span", "span { container: other / inline-size; width: 9px; } @container main (min-width: 1px) { div { color: red; } }", false)]
+    [InlineData("span", "span { container-type: inline-size; width: 9px; } @container (min-height: 1px) { div { color: red; } }", false)]
+    [InlineData("span", "span { container-type: inherit; } @container (min-width: 1px) { div { color: red; } }", false)]
+    public void A_Query_Takes_No_Call_For_Every_Level(string between, string css, bool applies)
+    {
+        const int Levels = 150;
+        var few = MostFrames(depth: 10);
+        var many = MostFrames(depth: 10 + Levels);
+
+        // What is inlined can change in between, which makes a difference of some frames.
+        Assert.InRange(many - few, -Levels / 4, Levels / 4);
+
+        // The most calls that were open at once when the engine asked for an inline style.
+        int MostFrames(int depth)
+        {
+            var innermost = Nest([.. Enumerable.Range(0, depth).Select(level => level % 2 == 0 ? between : "div")])[^1];
+            var engine = new CssStyleEngine();
+            engine.AddStyleSheet(new CssParser().ParseStyleSheet(css));
+            var frames = 0;
+            engine.SetInlineStyleSource(_ =>
+            {
+                frames = Math.Max(frames, new System.Diagnostics.StackTrace().FrameCount);
+                return null;
+            });
+
+            Assert.Equal(applies, engine.GetCascadedStyle(innermost, includeInlineStyle: true).ContainsKey("color"));
+            return frames;
+        }
+    }
+
+    // The query of the innermost element has to wait twice, and the one of the element around it once. What they pass by
+    // is not computed again for that, and nothing is that is further out than the container.
+    [Fact]
+    public void An_Ancestor_That_A_Query_Waits_For_Is_Computed_Once()
+    {
+        var elements = Nest("div", "div", "section", "div", "p", "div");
+        var state = new HoverQuestions();
+        var engine = new CssStyleEngine(state);
+        engine.AddStyleSheet(new CssParser().ParseStyleSheet(
+            ":hover { color: green; } section { container-type: inline-size; width: 100px; } " +
+            "@container (width = 100px) { div { color: red; } }"));
+
+        Assert.Equal("red", engine.GetCascadedDeclaredValues(elements[^1])["color"]);
+
+        // From the innermost one up, as a :hover rule comes before those that wait.
+        Assert.Equal([elements[6], elements[5], elements[4], elements[3]], state.Elements);
+    }
+
+    // The container has its width from an element that has to wait itself. Until it has that, it is none to remember.
+    [Fact]
+    public void A_Container_That_Waits_For_Its_Size_Gets_It()
+    {
+        var elements = Nest("div", "div", "section", "div");
+        elements[2].SetAttribute("style", "width: 100px;");
+        var engine = new CssStyleEngine();
+        engine.AddStyleSheet(new CssParser().ParseStyleSheet(
+            "section { container-type: inline-size; width: inherit; } @container (width = 100px) { div { color: red; } }"));
+
+        Assert.Equal("red", engine.GetCascadedDeclaredValues(elements[^1]).GetValueOrDefault("color"));
+    }
+
+    // Matching a selector can make the host change the style sheets. A cascade that has begun by then goes on with the
+    // rules that it has begun with, also one that waits for the other in which it happens, and what its query has passed
+    // by stays so. One that begins later has the new rules. To compute the ancestors first, from the root down, would
+    // give another answer. Whatever it is, it is not remembered.
+    [Theory]
+    [InlineData(1, "red")]
+    [InlineData(2, "red")]
+    [InlineData(3, null)] // That is the section. The query comes to the container behind it after the change.
+    public void A_Cascade_That_Waits_Keeps_Its_Rules_When_The_Host_Changes_The_Sheets(int changedAt, string? color)
+    {
+        var elements = Nest("div", "div", "section", "div");
+        var state = new SheetChange();
+        var engine = new CssStyleEngine(state);
+        engine.AddStyleSheet(new CssParser().ParseStyleSheet(
+            "@container (width = 100px) { div { color: red; } } :hover { color: green; } " +
+            "div { container-type: inline-size; width: 100px; }"));
+        state.Asked = element =>
+        {
+            if (!ReferenceEquals(element, elements[changedAt]))
+                return;
+
+            state.Asked = null;
+            engine.ClearStyleSheets();
+            engine.AddStyleSheet(new CssParser().ParseStyleSheet(
+                "div { color: blue; } section { container-type: inline-size; width: 9px; }"));
+        };
+
+        Assert.Equal(color, engine.GetCascadedDeclaredValues(elements[^1]).GetValueOrDefault("color"));
+        Assert.Null(state.Asked);
+        foreach (var element in new[] { elements[1], elements[2], elements[4] })
+            Assert.Equal("blue", engine.GetCascadedDeclaredValues(element).GetValueOrDefault("color"));
+    }
+
+    private sealed class SheetChange : ICssSelectorStateProvider
+    {
+        public Action<DomElement>? Asked { get; set; }
+
+        public CssUserActionState GetUserActionState(DomElement element)
+        {
+            Asked?.Invoke(element);
+            return CssUserActionState.None;
+        }
+    }
+
+    /// <summary>An <c>html</c> with these elements, each in the one before. The first of the result is the <c>html</c>.</summary>
+    private static DomElement[] Nest(params string[] names)
+    {
+        var document = new DomDocument();
+        var elements = new List<DomElement> { document.CreateElement("html") };
+        document.AppendChild(elements[0]);
+        foreach (var name in names)
+        {
+            var element = document.CreateElement(name);
+            elements[^1].AppendChild(element);
+            elements.Add(element);
+        }
+
+        return [.. elements];
+    }
+
     // ──────── the writing mode of the container ────────
     // In a vertical writing mode the inline axis is the vertical one, so that an inline-size container has
     // a height and no width. The answers are Chromium's.

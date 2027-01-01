@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.Runtime.CompilerServices;
 using System.Threading;
 using Broiler.Dom;
 
@@ -16,12 +15,7 @@ public sealed partial class CssStyleEngine
     /// with two names, so every criterion of the cascade decides between their declarations, as in Chromium.
     /// Null if there is nothing to file.
     /// </summary>
-    /// <remarks>
-    /// Not inlined, as a container query runs the cascade recursively, up the tree, and this would take room on
-    /// the stack at every level.
-    /// </remarks>
     /// <param name="inline">The element's inline style, if it has any and it is in the cascade.</param>
-    [MethodImpl(MethodImplOptions.NoInlining)]
     private List<LogicalName>? FileLogicalDeclarations(
         DomElement element, string? pseudoElement, string? inline, CascadeWinners winners)
     {

@@ -7,9 +7,7 @@ namespace Broiler.CSS.Dom;
 internal static class CssDeclarationCascade
 {
     /// <summary>
-    /// What <paramref name="winners"/>, the slots of a finished cascade, come to. In a method of its own, as a
-    /// container query runs the cascade recursively, up the tree, and this would take room on the stack at
-    /// every level.
+    /// What <paramref name="winners"/>, the slots of a finished cascade, come to.
     /// </summary>
     internal static CascadedDeclarations DeclarationsOf(
         CascadeWinners winners, IReadOnlyList<LogicalName>? logical)

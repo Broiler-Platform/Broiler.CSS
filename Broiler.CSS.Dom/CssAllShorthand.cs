@@ -1,7 +1,6 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
-using System.Runtime.CompilerServices;
 
 namespace Broiler.CSS.Dom;
 
@@ -27,11 +26,6 @@ internal static class CssAllShorthand
     /// Every criterion of the cascade decides between the two then, and a revert keyword goes back to what is below for
     /// that property.
     /// </summary>
-    /// <remarks>
-    /// Not inlined, as a container query runs the cascade recursively, up the tree, and this would take room on
-    /// the stack at every level.
-    /// </remarks>
-    [MethodImpl(MethodImplOptions.NoInlining)]
     internal static void SpreadAll(CascadeWinners winners)
     {
         if (!winners.TryGetValue(All, out var all))

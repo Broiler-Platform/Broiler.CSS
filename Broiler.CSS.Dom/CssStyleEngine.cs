@@ -1097,88 +1097,158 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
     internal CascadedDeclarations GetCascadedDeclarationMap(
         DomElement element,
         string? pseudoElement,
-        bool includeInlineStyle)
+        bool includeInlineStyle) =>
+        KnownCascade(element, pseudoElement, includeInlineStyle, out var begun) ?? CompleteCascade(begun!);
+
+    /// <summary>
+    /// What <see cref="GetCascadedDeclarationMap"/> has memoized, or null and in <paramref name="begun"/> the cascade
+    /// to compute.
+    /// </summary>
+    private CascadedDeclarations? KnownCascade(
+        DomElement element, string? pseudoElement, bool includeInlineStyle, out CascadeInProgress? begun)
     {
+        begun = null;
+
         // The mode is captured once: it keys the memo, and it selects the rule index built under it.
         var mode = RenderMode.Current;
         var memos = _cache.StyleMemosFor(mode);
-        var key = (element, pseudoElement, includeInlineStyle, mode.CacheMode);
-        if (memos.Declared.TryGetValue(key, out var cached))
-            return cached;
+        if (memos.Declared.TryGetValue((element, pseudoElement, includeInlineStyle, mode.CacheMode), out var known))
+            return known;
 
-        // Captured before the inline style and the sheets are read, so that the store below can
-        // reject a result that raced an invalidation.
+        // Captured before the inline style and the sheets are read, so that the store can reject a
+        // result that raced an invalidation.
         var generation = _cache.CaptureCacheGeneration();
-
-        // An element without inline style has one cascade, not one with it and one without, and so has
-        // every pseudo-element. Most elements are like that, and a style reads both: its custom
-        // properties always come from the cascade with inline style.
+        int? generationOfInline = null;
         var inline = includeInlineStyle && pseudoElement is null ? InlineStyleOf(element) : null;
-        var map = includeInlineStyle && string.IsNullOrEmpty(inline)
-            ? GetCascadedDeclarationMap(element, pseudoElement, includeInlineStyle: false)
-            : ComputeCascadedDeclarationMap(element, pseudoElement, inline, mode);
+        if (includeInlineStyle && string.IsNullOrEmpty(inline))
+        {
+            // An element without inline style has one cascade, not one with it and one without, and so has
+            // every pseudo-element. Most elements are like that, and a style reads both: its custom
+            // properties always come from the cascade with inline style.
+            if (memos.Declared.TryGetValue((element, pseudoElement, false, mode.CacheMode), out known))
+            {
+                _cache.StoreIfCurrent(memos, memos.Declared, (element, pseudoElement, true, mode.CacheMode), known, generation);
+                return known;
+            }
 
-        // Only memoize when no invalidation occurred while this cascade was computed: a host
-        // re-sync (see the snapshot note in ComputeCascadedDeclarationMap) bumps the generation and
-        // clears the cache, so a result derived from the pre-re-sync sheet snapshot is stale.
-        _cache.StoreIfCurrent(memos, memos.Declared, key, map, generation);
-        return map;
+            inline = null;
+            generationOfInline = generation;
+            generation = _cache.CaptureCacheGeneration();
+        }
+
+        begun = _reusableCascade ?? new CascadeInProgress();
+        _reusableCascade = null;
+        begun.Begin(element, pseudoElement, inline, mode);
+        (begun.Memos, begun.Generation, begun.GenerationOfInline) = (memos, generation, generationOfInline);
+        return null;
     }
 
     private string? InlineStyleOf(DomElement element) =>
         _inlineStyleProvider is { } provider ? provider(element) : CssMarkup.Attr(element, "style");
 
     /// <summary>
-    /// Runs the cascade <see cref="GetCascadedDeclarationMap"/> memoizes: the sheets' rules, then the
-    /// declarations of <paramref name="inline"/>, the element's inline declaration block, if any.
+    /// Computes <paramref name="cascade"/>, and before it the cascades of the ancestors that its container queries have
+    /// to wait for.
     /// </summary>
-    private CascadedDeclarations ComputeCascadedDeclarationMap(
-        DomElement element,
-        string? pseudoElement,
-        string? inline,
-        RenderMode mode)
+    private CascadedDeclarations CompleteCascade(CascadeInProgress cascade)
     {
-        var winners = _reusableCascadeWinners ?? new CascadeWinners();
-        _reusableCascadeWinners = null;
-        var declared = ComputeCascadedDeclarationMap(element, pseudoElement, inline, mode, winners);
+        Stack<CascadeInProgress>? waiting = null;
+        while (true)
+        {
+            if (ContinueCascade(cascade) is { } declared)
+            {
+                if (waiting is null || !waiting.TryPop(out var asking))
+                    return declared;
 
-        // A retained slot may still point to any lower tier. Leave this entire scratch set alone
-        // in that case. The declared values and pending shorthands otherwise own everything they need.
-        if (declared.Slots is null && winners.TryReset())
-            _reusableCascadeWinners = winners;
+                asking.GoOn(declared);
+                cascade = asking;
+                continue;
+            }
 
-        return declared;
+            // What it waits for can have come to a query that has to wait as well.
+            while (cascade.Awaited is { } awaited)
+            {
+                (waiting ??= []).Push(cascade);
+                cascade = awaited;
+            }
+        }
     }
 
-    private CascadedDeclarations ComputeCascadedDeclarationMap(
-        DomElement element,
-        string? pseudoElement,
-        string? inline,
-        RenderMode mode,
-        CascadeWinners winners)
+    /// <summary>
+    /// Goes on with <paramref name="cascade"/>: the sheets' rules, then the declarations of the element's inline
+    /// declaration block, if any. Null if a container query has to wait for the cascade of an ancestor.
+    /// </summary>
+    private CascadedDeclarations? ContinueCascade(CascadeInProgress cascade)
     {
-        var order = 0;
+        var (element, pseudoElement, winners) = (cascade.Element, cascade.PseudoElement, cascade.Winners);
         if (RuleScan is { } scan)
-            scan(this, element, pseudoElement, winners, ref order);
-        else
-            CollectFromIndex(element, pseudoElement, mode, winners, ref order);
+            scan(this, element, pseudoElement, winners, ref cascade.Order);
+        else if (!CollectFromIndex(cascade))
+            return null;
 
-        if (inline is not null)
+        if (cascade.Inline is { } inline)
         {
             var declarations = InlineDeclarations.GetOrCheck(inline);
             var match = new RuleMatch(Specificity: int.MaxValue, Proximity: int.MaxValue);
-            CssDeclarationCascade.AddDeclarations(winners, declarations, pseudoElement, CssRuleSource.WithoutTree(CssOrigin.Author), CssCascadeLayerOrder.UnlayeredIndex, match, ref order);
+            CssDeclarationCascade.AddDeclarations(winners, declarations, pseudoElement, CssRuleSource.WithoutTree(CssOrigin.Author), CssCascadeLayerOrder.UnlayeredIndex, match, ref cascade.Order);
         }
 
         CssBorderRadius.FileRadius(winners);
         CssAllShorthand.SpreadAll(winners);
-        var logical = FileLogicalDeclarations(element, pseudoElement, inline, winners);
-        return CssDeclarationCascade.DeclarationsOf(winners, logical);
+        var logical = FileLogicalDeclarations(element, pseudoElement, cascade.Inline, winners);
+        var declared = CssDeclarationCascade.DeclarationsOf(winners, logical);
+        if (cascade.Memos is not { } memos)
+            return declared;
+
+        // Only memoize when no invalidation occurred while this cascade was computed: a host
+        // re-sync (see the snapshot note in CollectFromIndex) bumps the generation and
+        // clears the cache, so a result derived from the pre-re-sync sheet snapshot is stale.
+        var mode = cascade.Mode.CacheMode;
+        _cache.StoreIfCurrent(memos, memos.Declared, (element, pseudoElement, cascade.Inline is not null, mode), declared, cascade.Generation);
+        if (cascade.GenerationOfInline is { } generation)
+            _cache.StoreIfCurrent(memos, memos.Declared, (element, pseudoElement, true, mode), declared, generation);
+
+        // A retained slot may still point to any lower tier. Leave this entire scratch set alone
+        // in that case. The declared values and pending shorthands otherwise own everything they need.
+        if (declared.Slots is null && cascade.TryReset())
+            _reusableCascade = cascade;
+
+        return declared;
     }
 
     /// <summary>
-    /// Files the declarations of the rules that match <paramref name="element"/>, or its
-    /// <paramref name="pseudoElement"/>, in <paramref name="winners"/>, in document order.
+    /// The cascade of <paramref name="ancestor"/>, its inline style included, for a container query of
+    /// <paramref name="asking"/>. Null if the query has to wait for it, and to all that it asks after that.
+    /// </summary>
+    internal CascadedDeclarations? CascadeForQuery(CascadeInProgress asking, DomElement ancestor)
+    {
+        if (asking.Awaited is not null)
+            return null;
+        if (asking.AnswerFor(ancestor) is { } answer)
+            return answer;
+
+        var declared = KnownCascade(ancestor, null, includeInlineStyle: true, out var begun);
+        if (declared is null)
+        {
+            // Most ancestors have no container queries, and the query does not have to be evaluated again for them.
+            begun!.IsInQuery = true;
+            declared = asking.IsInQuery ? null : ContinueCascade(begun);
+            if (declared is null)
+            {
+                begun.IsInQuery = false;
+                asking.WaitFor(ancestor, begun);
+                return null;
+            }
+        }
+
+        asking.AddAnswer(ancestor, declared);
+        return declared;
+    }
+
+    /// <summary>
+    /// Files the declarations of the rules that match the element of <paramref name="cascade"/>, or its
+    /// pseudo-element, in the winners, in document order. Returns false, and goes on with the same rule when it is
+    /// called again, if a container query has to wait for the cascade of an ancestor.
     /// </summary>
     /// <remarks>
     /// The index is taken under the lock and used outside of it: selector matching can call back into the host
@@ -1187,39 +1257,42 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
     /// thread may do so concurrently. As the index does not change, the cascade in progress stays self-consistent
     /// and crash-free (WPT content-visibility-anchor-positioning, WPT #1445).
     /// </remarks>
-    private void CollectFromIndex(
-        DomElement element, string? pseudoElement, RenderMode mode, CascadeWinners winners, ref int order)
+    private bool CollectFromIndex(CascadeInProgress cascade)
     {
-        CssCascadeRuleIndex ruleIndex;
-        lock (_cache.Sync)
-            ruleIndex = GetOrBuildRuleIndex(mode);
-
-        CssTreeContexts? contexts = null;
-        var scopes = new CssCascadeScope.Lookup(_matcher, element);
-
-        // Only the rules whose key this element carries, in document order (roadmap item #11).
+        var (element, pseudoElement, winners) = (cascade.Element, cascade.PseudoElement, cascade.Winners);
         var candidates = winners.Candidates;
-        ruleIndex.CollectCandidates(element, candidates);
-        // Recursive cascades resolve their own conditions for their own element or pseudo-element.
-        Dictionary<CssCascadeRuleIndex.ContainerCondition, bool>? containerResults = null;
-        foreach (var candidate in candidates)
+        if (cascade.RuleIndex is not { } ruleIndex)
         {
+            lock (_cache.Sync)
+                cascade.RuleIndex = ruleIndex = GetOrBuildRuleIndex(cascade.Mode);
+
+            // Only the rules whose key this element carries, in document order (roadmap item #11).
+            ruleIndex.CollectCandidates(element, candidates);
+        }
+
+        var scopes = cascade.Scopes ??= new CssCascadeScope.Lookup(_matcher, element);
+        for (; cascade.NextCandidate < candidates.Count; cascade.NextCandidate++)
+        {
+            var candidate = candidates[cascade.NextCandidate];
             ref readonly var entry = ref ruleIndex[candidate];
             var source = entry.Tree is null
                 ? CssRuleSource.WithoutTree(entry.Origin)
-                : (contexts ??= new CssTreeContexts(element)).SourceOf(entry.Tree);
+                : (cascade.Contexts ??= new CssTreeContexts(element)).SourceOf(entry.Tree);
             if (source is null)
                 continue;
 
-            if (entry.ContainerConditions is { } conditions &&
-                !ContainerConditionsHold(conditions, element, pseudoElement, containerResults ??= []))
+            if (entry.ContainerConditions is { } conditions && !ContainerConditionsHold(conditions, cascade))
             {
+                if (cascade.Awaited is not null)
+                    return false;
                 continue;
             }
 
             if (BestMatch(element, pseudoElement, ruleIndex.TargetsAt(candidate), scopes.RootsOf(entry.Scope, source), source) is { } match)
-                CssDeclarationCascade.AddDeclarations(winners, ruleIndex.DeclarationsAt(candidate), pseudoElement, source, entry.LayerIndex, match, ref order);
+                CssDeclarationCascade.AddDeclarations(winners, ruleIndex.DeclarationsAt(candidate), pseudoElement, source, entry.LayerIndex, match, ref cascade.Order);
         }
+
+        return true;
     }
 
     /// <summary>Does what <see cref="CollectFromIndex"/> does in another way.</summary>
@@ -1357,22 +1430,24 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
     }
 
     /// <summary>
-    /// True when every <c>@container</c> group enclosing a candidate rule holds for this element.
-    /// These are the conditions the index could not decide at build time, because they depend on
-    /// the element's query container rather than on the environment.
+    /// True when every <c>@container</c> group enclosing a candidate rule holds for the element of
+    /// <paramref name="cascade"/>. These are the conditions the index could not decide at build time, because they
+    /// depend on the element's query container rather than on the environment. False as well if one has to wait for the
+    /// cascade of an ancestor.
     /// </summary>
-    private bool ContainerConditionsHold(
-        CssCascadeRuleIndex.ContainerCondition condition,
-        DomElement element,
-        string? pseudoElement,
-        Dictionary<CssCascadeRuleIndex.ContainerCondition, bool> results)
+    private bool ContainerConditionsHold(CssCascadeRuleIndex.ContainerCondition condition, CascadeInProgress cascade)
     {
+        var results = cascade.ContainerResults;
         if (results.TryGetValue(condition, out var holds))
             return holds;
 
         // Test outer groups first so a failing ancestor also skips evaluation of its inner groups.
-        holds = (condition.Outer is not { } outer || ContainerConditionsHold(outer, element, pseudoElement, results)) &&
-            ContainerQueries.EvaluateContainerQuery(condition.Prelude, element, pseudoElement);
+        holds = (condition.Outer is not { } outer || ContainerConditionsHold(outer, cascade)) &&
+            ContainerQueries.EvaluateContainerQuery(condition.Prelude, cascade.Element, cascade.PseudoElement, cascade);
+        if (cascade.Awaited is not null)
+            return false;
+
+        cascade.EndQuery();
         results.Add(condition, holds);
         return holds;
     }
@@ -1447,9 +1522,9 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
     private static readonly CssInlineDeclarationCache InlineDeclarations = new();
 
     // One idle scratch set per thread. Taking it out of the slot while a cascade is running
-    // keeps recursive container queries and reentrant host callbacks on their own scratch sets.
+    // keeps one that waits for an ancestor and reentrant host callbacks on their own scratch sets.
     [ThreadStatic]
-    private static CascadeWinners? _reusableCascadeWinners;
+    private static CascadeInProgress? _reusableCascade;
 
     /// <summary>
     /// Canonicalizes a pseudo-element selector to its <c>::</c>-prefixed form

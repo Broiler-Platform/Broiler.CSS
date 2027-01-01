@@ -59,11 +59,17 @@ internal sealed class CssContainerQueries(CssStyleEngine engine)
     /// <c>false</c> (rule dropped) when none is, and also when one is outside the grammar, whatever the
     /// others say.
     /// </summary>
-    internal bool EvaluateContainerQuery(string prelude, DomElement element, string? pseudoElement)
+    /// <param name="asking">
+    /// The cascade that the query is evaluated for. The answer does not count if it has to wait for that of an
+    /// ancestor then (<see cref="CascadeInProgress.Awaited"/>): the query is evaluated again when that is there. Null for
+    /// who cannot wait, and has those of the ancestors computed in here.
+    /// </param>
+    internal bool EvaluateContainerQuery(
+        string prelude, DomElement element, string? pseudoElement, CascadeInProgress? asking = null)
     {
         // Nearly every prelude is a single condition, and this runs for each element its rules could match.
         if (!prelude.Contains(','))
-            return EvaluateSingleContainerQuery(prelude, element, pseudoElement);
+            return EvaluateSingleContainerQuery(prelude, element, pseudoElement, asking);
 
         // On its own, a condition outside the grammar is unknown, and the rule does not apply either.
         var members = CssSyntax.SplitTopLevel(prelude, ',').ToList();
@@ -72,7 +78,7 @@ internal sealed class CssContainerQueries(CssStyleEngine engine)
 
         foreach (var member in members)
         {
-            if (EvaluateSingleContainerQuery(member, element, pseudoElement))
+            if (EvaluateSingleContainerQuery(member, element, pseudoElement, asking))
                 return true;
         }
 
@@ -83,7 +89,8 @@ internal sealed class CssContainerQueries(CssStyleEngine engine)
     /// Evaluates one member of an <c>@container</c> prelude's list: resolves the query container and tests
     /// the condition against it. Returns <c>false</c> when no container matches or the condition is unknown.
     /// </summary>
-    private bool EvaluateSingleContainerQuery(string member, DomElement element, string? pseudoElement)
+    private bool EvaluateSingleContainerQuery(
+        string member, DomElement element, string? pseudoElement, CascadeInProgress? asking)
     {
         var (name, condition) = CssContainerQuerySyntax.SplitContainerName(member);
         if (name is not null)
@@ -98,20 +105,30 @@ internal sealed class CssContainerQueries(CssStyleEngine engine)
         // A name alone asks nothing of its container, so any element with the name will do, whatever its
         // container-type.
         if (condition.Length == 0)
-            return name is not null && FindStyleQueryContainer(element, pseudoElement, name) is not null;
+            return name is not null && FindStyleQueryContainer(element, pseudoElement, name, asking) is not null;
 
         // A size container needs container-type: size/inline-size; a STYLE container does not —
         // css-contain-3 makes every element a style query container. So the two are resolved
         // separately and a style-only query still evaluates when no size container exists.
-        var sizeContainer = FindQueryContainer(element, pseudoElement, name);
-        var styleContainer = FindStyleQueryContainer(element, pseudoElement, name);
+        var sizeContainer = FindQueryContainer(element, pseudoElement, name, asking);
+        var styleContainer = FindStyleQueryContainer(element, pseudoElement, name, asking);
 
-        if (sizeContainer is null && styleContainer is null)
+        if (HasToWait(asking) || (sizeContainer is null && styleContainer is null))
             return false;
 
         // Only here, where nothing is left to negate it, does unknown count as false.
-        return AskContainers(condition, name, sizeContainer, styleContainer) ?? false;
+        return AskContainers(condition, name, sizeContainer, styleContainer, asking) ?? false;
     }
+
+    /// <summary>
+    /// The cascade of <paramref name="ancestor"/>, which a search has come to. Null if the query has to wait for it. The
+    /// search ends there then, as at the root.
+    /// </summary>
+    private CascadedDeclarations? CascadeOf(DomElement ancestor, CascadeInProgress? asking) => asking is null
+        ? engine.GetCascadedDeclarationMap(ancestor, null, includeInlineStyle: true)
+        : engine.CascadeForQuery(asking, ancestor);
+
+    private static bool HasToWait(CascadeInProgress? asking) => asking?.Awaited is not null;
 
     /// <summary>
     /// Evaluates a condition against the containers found for its query. If the size container lacks an
@@ -124,22 +141,21 @@ internal sealed class CssContainerQueries(CssStyleEngine engine)
     /// container has gets its answer then, and does not pay for a search further out.
     /// </para>
     /// <para>
-    /// Not inlined, for two reasons. The search in the caller goes up the tree recursively, and would
-    /// take the room for all of this on the stack at every level. And the JIT compiles a second search
-    /// next to that one badly: a query for a height that no container has took half as long again.
+    /// Not inlined, as the JIT compiles a second search next to that in the caller badly: a query for a
+    /// height that no container has took half as long again.
     /// </para>
     /// </remarks>
     [MethodImpl(MethodImplOptions.NoInlining)]
     private bool? AskContainers(
-        string condition, string? name, ContainerBox? sizeContainer, DomElement? styleContainer)
+        string condition, string? name, ContainerBox? sizeContainer, DomElement? styleContainer, CascadeInProgress? asking)
     {
         var containers = new QueryContainers { Size = sizeContainer, Style = styleContainer };
         var answer = EvaluateContainerCondition(condition, ref containers);
         if (sizeContainer is null || !LacksAxis(sizeContainer, containers.Needed))
             return answer;
 
-        containers.Size = FindQueryContainer(sizeContainer.Element, null, name, containers.Needed);
-        return EvaluateContainerCondition(condition, ref containers);
+        containers.Size = FindQueryContainer(sizeContainer.Element, null, name, asking, containers.Needed);
+        return HasToWait(asking) ? null : EvaluateContainerCondition(condition, ref containers);
     }
 
     /// <summary>
@@ -149,7 +165,8 @@ internal sealed class CssContainerQueries(CssStyleEngine engine)
     /// size container this needs no <c>container-type</c> — css-contain-3 §"Style Container
     /// Features" makes every element a style container.
     /// </summary>
-    private DomElement? FindStyleQueryContainer(DomElement element, string? pseudoElement, string? name)
+    private DomElement? FindStyleQueryContainer(
+        DomElement element, string? pseudoElement, string? name, CascadeInProgress? asking)
     {
         var start = engine.InheritanceParent(element, pseudoElement);
         if (name is null)
@@ -157,8 +174,10 @@ internal sealed class CssContainerQueries(CssStyleEngine engine)
 
         for (var ancestor = start; ancestor is not null; ancestor = engine.ParentOf(ancestor))
         {
-            var cascade = engine.GetCascadedDeclarationMap(ancestor, null, includeInlineStyle: true);
-            var names = ResolveContainerProperty(ancestor, cascade, "container-name", out var source);
+            if (CascadeOf(ancestor, asking) is not { } cascade)
+                return null;
+
+            var names = ResolveContainerProperty(ancestor, cascade, "container-name", asking, out var source);
             if (CssContainerQuerySyntax.ContainerNameMatches(names, name))
                 return ancestor;
 
@@ -195,13 +214,14 @@ internal sealed class CssContainerQueries(CssStyleEngine engine)
     /// is found. A container that lacks one of the <paramref name="needed"/> axes does not do.
     /// </summary>
     private ContainerBox? FindQueryContainer(
-        DomElement element, string? pseudoElement, string? name, ContainerAxes needed = ContainerAxes.None)
+        DomElement element, string? pseudoElement, string? name, CascadeInProgress? asking, ContainerAxes needed = ContainerAxes.None)
     {
         var start = engine.InheritanceParent(element, pseudoElement);
         for (var ancestor = start; ancestor is not null; ancestor = engine.ParentOf(ancestor))
         {
-            var cascade = engine.GetCascadedDeclarationMap(ancestor, null, includeInlineStyle: true);
-            if (AsQueryContainer(ancestor, cascade, name, needed, out var source) is { } container)
+            if (CascadeOf(ancestor, asking) is not { } cascade)
+                return null;
+            if (AsQueryContainer(ancestor, cascade, name, needed, asking, out var source) is { } container)
                 return container;
 
             // The elements in between inherit what does not fit.
@@ -214,18 +234,17 @@ internal sealed class CssContainerQueries(CssStyleEngine engine)
     /// <summary>
     /// <paramref name="element"/>, whose cascade is <paramref name="cascade"/>, as a container that
     /// <see cref="FindQueryContainer"/> looks for, or null if it is none. What does not fit then comes from
-    /// <paramref name="source"/>. Not inlined: that search goes up the tree recursively, and would take more
-    /// room on the stack at every level.
+    /// <paramref name="source"/>.
     /// </summary>
-    [MethodImpl(MethodImplOptions.NoInlining)]
     private ContainerBox? AsQueryContainer(
-        DomElement element, CascadedDeclarations cascade, string? name, ContainerAxes needed, out DomElement source)
+        DomElement element, CascadedDeclarations cascade, string? name, ContainerAxes needed, CascadeInProgress? asking,
+        out DomElement source)
     {
         source = element;
         if (!cascade.Values.ContainsKey("container-type") && !cascade.DeclaresAll)
             return null; // Like most elements, which need no closer look.
 
-        var container = cascade.Container ??= CreateContainer(element, cascade, out source);
+        var container = cascade.Container ??= CreateContainer(element, cascade, asking, out source);
         if (container is null)
             return null;
 
@@ -236,51 +255,58 @@ internal sealed class CssContainerQueries(CssStyleEngine engine)
             return null;
 
         return name is null ||
-            CssContainerQuerySyntax.ContainerNameMatches(ResolveContainerProperty(element, cascade, "container-name", out source), name)
+            CssContainerQuerySyntax.ContainerNameMatches(ResolveContainerProperty(element, cascade, "container-name", asking, out source), name)
             ? container
             : null;
     }
 
     /// <summary>
     /// The size container that <paramref name="element"/> is by its cascade, <paramref name="cascade"/>, or
-    /// null if its type, which comes from <paramref name="source"/>, makes it none.
+    /// null if its type, which comes from <paramref name="source"/>, makes it none. Also null if the query has to
+    /// wait, as the container is kept and has to have its sizes.
     /// </summary>
-    private ContainerBox? CreateContainer(DomElement element, CascadedDeclarations cascade, out DomElement source)
+    private ContainerBox? CreateContainer(
+        DomElement element, CascadedDeclarations cascade, CascadeInProgress? asking, out DomElement source)
     {
-        var type = ResolveContainerProperty(element, cascade, "container-type", out source);
+        var type = ResolveContainerProperty(element, cascade, "container-type", asking, out source);
         var hasBlockAxis = HasKeyword(type, "size");
         if (!hasBlockAxis && !HasKeyword(type, "inline-size"))
             return null;
 
-        return new ContainerBox(element, SizeOf("width"), SizeOf("height"), hasBlockAxis);
+        var (width, height) = (SizeOf("width"), SizeOf("height"));
+        return HasToWait(asking) ? null : new ContainerBox(element, width, height, hasBlockAxis);
 
         double? SizeOf(string property) =>
-            ResolveContainerLength(ResolveContainerProperty(element, cascade, property, out _));
+            ResolveContainerLength(ResolveContainerProperty(element, cascade, property, asking, out _));
     }
 
     /// <summary>
     /// The value of <paramref name="property"/>, which is a container's name, type, width or height, that a
     /// query finds on <paramref name="element"/>, whose cascade is <paramref name="cascade"/>: as
     /// <see cref="CssStyleEngine.SubstitutedValueOf"/> has it, but the parent's for <c>inherit</c>. Another CSS-wide keyword
-    /// is returned as it is, which is neither a name nor a type nor a length.
+    /// is returned as it is, which is neither a name nor a type nor a length. Null if the query has to wait.
     /// </summary>
     /// <param name="source">
     /// The element it comes from. A search that it does not fit goes on from there, as the elements in between
     /// have the same: to follow <c>inherit</c> from each of them would make a deep tree slow.
     /// </param>
     private string? ResolveContainerProperty(
-        DomElement element, CascadedDeclarations cascade, string property, out DomElement source)
+        DomElement element, CascadedDeclarations cascade, string property, CascadeInProgress? asking, out DomElement source)
     {
         source = element;
-        while (true)
+        while (!HasToWait(asking))
         {
             var value = engine.SubstitutedValueOf(source, cascade, property);
             if (!CssKeywords.IsKeyword(value, "inherit") || engine.ParentOf(source) is not { } parent)
                 return value;
 
-            source = parent;
-            cascade = engine.GetCascadedDeclarationMap(parent, null, includeInlineStyle: true);
+            if (CascadeOf(parent, asking) is not { } inherited)
+                break;
+
+            (source, cascade) = (parent, inherited);
         }
+
+        return null;
     }
 
     /// <summary>Whether <paramref name="keyword"/> is one of those in <paramref name="type"/>, the value of a

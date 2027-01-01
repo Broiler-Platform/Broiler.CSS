@@ -46,9 +46,11 @@ public sealed partial class CssStyleEngine
 
         var pseudo = NormalizePseudoElement(pseudoElement);
         var inline = includeInlineStyle && pseudo is null && InlineStyleOf(element) is { Length: > 0 } style ? style : null;
-        var winners = new CascadeWinners();
-        ComputeCascadedDeclarationMap(element, pseudo, inline, RenderMode.Current, winners);
+        var cascade = new CascadeInProgress();
+        cascade.Begin(element, pseudo, inline, RenderMode.Current);
+        CompleteCascade(cascade);
 
+        var winners = cascade.Winners;
         foreach (var (property, winner) in winners)
         {
             if (winner.Rank >= CssDeclarationCascade.FirstImportantRank)
