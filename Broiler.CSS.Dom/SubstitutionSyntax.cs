@@ -82,8 +82,7 @@ internal static class SubstitutionSyntax
     /// <summary>The first function in <paramref name="value"/> from <paramref name="start"/> on, or null.</summary>
     /// <remarks>
     /// This is for a value that is declared. The parser has taken the comments out of it, which one that a script
-    /// has <see cref="Check"/> look at may still have. It leaves <c>#var(--x)</c> of <c>#/**/var(--x)</c> as well,
-    /// where a browser has a function to substitute.
+    /// has <see cref="Check"/> look at may still have.
     /// </remarks>
     public static Function? Find(string value, int start)
     {

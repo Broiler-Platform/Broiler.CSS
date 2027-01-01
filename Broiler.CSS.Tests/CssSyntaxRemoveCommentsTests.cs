@@ -35,6 +35,32 @@ public sealed class CssSyntaxRemoveCommentsTests
     public void A_Comment_Leaves_Its_Replacement(string text, string expected) =>
         Assert.Equal(expected, CssSyntax.ReplaceComments(text, " "));
 
+    /// <summary>
+    /// A comment in a declaration leaves a space where it is all that keeps two tokens apart, and nothing anywhere else.
+    /// </summary>
+    [Theory]
+    [InlineData("margin: 1px/**/2px/**/-3px", "margin: 1px 2px -3px")]
+    [InlineData("1px/* a *//* b */2px", "1px 2px")]
+    [InlineData("1/**/.5px 1/**/% 1/**/px", "1 .5px 1 % 1 px")]
+    [InlineData("#/**/f00 #f/**/00 re/**/d", "# f00 #f 00 re d")]
+    [InlineData("rgb/**/(0 0 0) a-/**/b -/**/1px +/**/.5px", "rgb (0 0 0) a- b - 1px + .5px")]
+    [InlineData("calc(2//**/*/**/3)", "calc(2/ *3)")]
+    // These are two tokens as they are.
+    [InlineData("1px/**/,/**/2px 1px/**/#f00 1px/**/+2px \"a\"/**/\"b\"", "1px,2px 1px#f00 1px+2px \"a\"\"b\"")]
+    [InlineData("calc(1px)/**/2px url(a.png)/**/b 50%/**/a", "calc(1px)2px url(a.png)b 50%a")]
+    [InlineData("1px /**/2px/**/ 3px", "1px 2px 3px")]
+    // A calculation would take a sign with white space on both sides for an operator.
+    [InlineData("calc(1px/**/+ 2px) calc(1px/**/- 2px)", "calc(1px+ 2px) calc(1px- 2px)")]
+    [InlineData("calc(1px +/**/2px) calc(1px -/**/2px)", "calc(1px +2px) calc(1px -2px)")]
+    [InlineData("calc(1px/**/-2px) max(1px/**/-.5px)", "calc(1px -2px) max(1px -.5px)")]
+    // The first space ends the escape, and is no part of the text then.
+    [InlineData(@"\61/**/b \61 /**/b", @"\61  b \61   b")]
+    [InlineData("/**/1px/**/", "1px")]
+    [InlineData("1px/**//* c", "1px")]
+    [InlineData("\"1/**/2\" url(1/**/2)", "\"1/**/2\" url(1/**/2)")]
+    public void A_Comment_In_A_Declaration_Keeps_Tokens_Apart(string text, string expected) =>
+        Assert.Equal(expected, CssSyntax.RemoveCommentsInDeclaration(text));
+
     [Theory]
     [InlineData("\"/* x */\"")]
     [InlineData("\"a/*b\"")]

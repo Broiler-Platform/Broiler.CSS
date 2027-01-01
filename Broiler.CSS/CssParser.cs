@@ -425,7 +425,7 @@ public sealed class CssParser
     private void AddDeclarationFromSegment(ReadOnlySpan<char> raw, int segmentOffset, List<CssDeclaration> declarations)
     {
         var leading = raw.Length - raw.TrimStart().Length;
-        var text = raw.Contains("/*", StringComparison.Ordinal) ? CssSyntax.RemoveComments(raw.ToString()).AsSpan() : raw;
+        var text = raw.Contains("/*", StringComparison.Ordinal) ? CssSyntax.RemoveCommentsInDeclaration(raw.ToString()).AsSpan() : raw;
         var trimmed = text.Trim();
         if (trimmed.Length == 0)
             return;
@@ -456,7 +456,7 @@ public sealed class CssParser
         var isOpen = false;
         if (segmentOffset + raw.Length == _sourceEnd)
         {
-            closed = CssSyntax.RemoveComments(CssSyntax.CloseOpenConstructs(raw.ToString()));
+            closed = CssSyntax.RemoveCommentsInDeclaration(CssSyntax.CloseOpenConstructs(raw.ToString()));
             isOpen = !closed.SequenceEqual(text);
         }
         var valueText = (isOpen && !keepsText ? closed.TrimStart() : trimmed)[(colon + 1)..].Trim();

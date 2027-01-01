@@ -486,17 +486,31 @@ public static class CssSyntax
     public static string RemoveComments(string text) => ReplaceComments(text, "");
 
     /// <summary>
+    /// Returns a declaration without its comments. What only a comment keeps apart stays apart: <c>1px/**/2px</c> is
+    /// <c>1px 2px</c>, and not one number with the unit <c>px2px</c>.
+    /// </summary>
+    /// <remarks>
+    /// A comment is no white space (CSS Syntax 3 §4.3.2), so there is a space only where the text on both sides would be
+    /// read as one. Elsewhere it could make something else of the value: <c>calc(1px/**/+ 2px)</c> is invalid. This is
+    /// not for selectors, where a space is a combinator.
+    /// </remarks>
+    internal static string RemoveCommentsInDeclaration(string text) => ReplaceComments(text, null);
+
+    /// <summary>
     /// Finds comments as <see cref="RemoveComments"/> does, and puts <paramref name="replacement"/> in the
     /// place of each. A space keeps apart what has only a comment between it, as in <c>1px/**/2px</c>.
-    /// Nothing comes after a comment that is left open, and nothing is put in its place.
+    /// Nothing comes after a comment that is left open, and nothing is put in its place. Without a
+    /// <paramref name="replacement"/> it is for <see cref="RemoveCommentsInDeclaration"/>.
     /// </summary>
-    internal static string ReplaceComments(string text, string replacement)
+    internal static string ReplaceComments(string text, string? replacement)
     {
         if (!text.Contains("/*", StringComparison.Ordinal))
             return text;
 
         var builder = new StringBuilder(text.Length);
         var position = 0;
+        var escapeEnd = -1;
+        var depth = 0;
         char quote = '\0';
         for (var index = 0; index < text.Length; index++)
         {
@@ -525,26 +539,62 @@ public static class CssSyntax
             }
             if (IsValidEscape(text, index))
             {
-                index++;
+                escapeEnd = ConsumeEscape(text, index);
+                index = escapeEnd - 1;
                 continue;
             }
             if (character == '(')
             {
+                depth++;
                 index = SkipUrlAddress(text, index);
                 continue;
             }
+            if (character == ')')
+                depth--;
             if (character == '/' && index + 1 < text.Length && text[index + 1] == '*')
             {
                 builder.Append(text, position, index - position);
                 var close = text.IndexOf("*/", index + 2, StringComparison.Ordinal);
                 if (close < 0)
                     return builder.ToString();
-                builder.Append(replacement);
                 position = close + 2;
+                builder.Append(replacement ?? SeparatorFor(builder, text.AsSpan(position), index == escapeEnd, depth > 0));
                 index = position - 1;
             }
         }
         return builder.Append(text, position, text.Length - position).ToString();
+    }
+
+    // What has to stand between two parts of a declaration that had a comment between them, so that they are not read as
+    // one token (CSS Syntax 3 §9 has a table of these).
+    private static string SeparatorFor(StringBuilder before, ReadOnlySpan<char> after, bool isBehindEscape, bool isInParentheses)
+    {
+        if (before.Length == 0 || after.IsEmpty)
+            return "";
+
+        // A calculation takes a sign by itself for an operator if it has white space on both sides, and a comment is none.
+        var (last, next) = (before[^1], after[0]);
+        if (isInParentheses)
+        {
+            var isBehindSign = last == '+' || (last == '-' && (before.Length == 1 || !IsNameCharacter(before[^2])));
+            var isBeforeSign = next == '-' && !(after.Length > 1 && (IsNameCharacter(after[1]) || after[1] is '.' or '\\'));
+            if (isBehindSign || isBeforeSign)
+                return "";
+        }
+
+        // The first space may still belong to the escape: `\61 b` is one name.
+        if (isBehindEscape)
+            return "  ";
+
+        var startsWord = IsNameCharacter(next) || next == '\\';
+        var isOneToken = last switch
+        {
+            '#' or '@' or '.' or '+' => startsWord || next == '.',
+            '/' => next == '*',
+            _ => IsNameCharacter(last) &&
+                (startsWord || next == '(' || (next is '.' or '%' && (last == '-' || char.IsAsciiDigit(last)))),
+        };
+        return isOneToken ? " " : "";
     }
 
     /// <summary>
