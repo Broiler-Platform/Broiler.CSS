@@ -86,7 +86,9 @@ public sealed class CssStyleEngineTouchingPartsTests
     [InlineData("list-style", "url(a.png)inside", "url(a.png) inside")]
     [InlineData("background-position", "55%center", "55% center")]
     [InlineData("background-position", "0-3px,1px.5px", "0 -3px,1px .5px")]
+    // An escape starts a word: the keyword `center`, or a name, which stays as it is written.
     [InlineData("background-position", "5%\\63 enter", "5% center")]
+    [InlineData("font", "5%\\66 oo", "5% \\66 oo")]
     [InlineData("transform-origin", "100%0", "100% 0")]
     [InlineData("transform", "scaleY(5)translate(.32rem,50%)", "scaleY(5) translate(.32rem,50%)")]
     [InlineData("quotes", "\"a\"\"b\"", "\"a\" \"b\"")]

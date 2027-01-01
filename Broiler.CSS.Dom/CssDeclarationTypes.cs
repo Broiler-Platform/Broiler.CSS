@@ -27,8 +27,8 @@ internal sealed record CheckedValue(string Text, bool QuirksMode, string? Value)
 
 /// <summary>A declaration with what follows from it alone, whichever element it is for.</summary>
 /// <param name="Value">
-/// Its value with white space between any two parts, as layout splits it there, and with keywords in lower case. That of a
-/// custom property is as it is written.
+/// Its value with white space between any two parts, as layout splits it there, and with its keywords in lower case. That
+/// of a custom property is as it is written.
 /// </param>
 /// <param name="IsValid">Whether its value is one for its property. If not, it does not count.</param>
 /// <param name="Others">

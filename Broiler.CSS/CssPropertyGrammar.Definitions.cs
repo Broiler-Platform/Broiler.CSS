@@ -7,8 +7,8 @@ public static partial class CssPropertyGrammar
     // starts with white space continues the one before it.
     //
     // These are the definitions of the specifications, and where Chromium 159 has others, those. All is in lower case, as a
-    // value is when it is checked. Where a page can have a name of its own, those that CSS has itself are there, too. They are
-    // keywords, which can be written in any letter case.
+    // value is when it is checked. A word that means something in CSS is here also where any other name would do, so that it
+    // is told from the names of a page.
     internal const string Definitions = """
         // Short names: lp is a length or a percentage, np a number or a percentage, and a0 an angle or a 0. With a + it is not
         // below 0, and with a q it can do without its unit in quirks mode.
@@ -174,18 +174,15 @@ public static partial class CssPropertyGrammar
         <font-width>: normal | ultra-condensed | extra-condensed | condensed | semi-condensed | semi-expanded | expanded
             | extra-expanded | ultra-expanded
         <font-caps>: small-caps | all-small-caps | petite-caps | all-petite-caps | unicase | titling-caps
-        <counter>: counter( <custom-ident> [ , <counter-style> ]? ) | counters( <custom-ident> , <string> [ , <counter-style> ]? )
         <generic-family>: serif | sans-serif | cursive | fantasy | monospace | system-ui | math | -webkit-body
-        <counter-style>: <own-counter-style> | <custom-ident>
+        <counter>: counter( <custom-ident> [ , [ none | <counter-style> ] ]? )
+            | counters( <custom-ident> , <string> [ , [ none | <counter-style> ] ]? )
+        // Of the styles that CSS names, those that Broiler.HTML knows. It takes any other for that of an @counter-style, which
+        // it looks for as it is written.
+        <counter-style>: disc | circle | square | decimal | decimal-leading-zero | lower-roman | upper-roman | lower-greek
+            | lower-latin | upper-latin | lower-alpha | upper-alpha | armenian | georgian | hebrew | hiragana | hiragana-iroha
+            | katakana | katakana-iroha | <custom-ident>
             | symbols( [ cyclic | symbolic | fixed ]? <string>+ | [ numeric | alphabetic ] <string>{2,} )
-        <own-counter-style>: disc | circle | square | disclosure-open | disclosure-closed | decimal | decimal-leading-zero
-            | lower-roman | upper-roman | lower-greek | lower-alpha | lower-latin | upper-alpha | upper-latin
-            | armenian | lower-armenian | upper-armenian | georgian | hebrew | arabic-indic | persian | bengali | cambodian
-            | devanagari | gujarati | gurmukhi | kannada | khmer | lao | malayalam | mongolian | myanmar | oriya | tamil
-            | telugu | thai | tibetan | ethiopic-numeric | ethiopic-halehame | hiragana | hiragana-iroha | katakana
-            | katakana-iroha | cjk-decimal | cjk-ideographic | cjk-earthly-branch | cjk-heavenly-stem | japanese-informal
-            | japanese-formal | korean-hangul-formal | korean-hanja-informal | korean-hanja-formal | simp-chinese-informal
-            | simp-chinese-formal | trad-chinese-informal | trad-chinese-formal
 
         // The properties
         accent-color, caret-color: auto | <color>
@@ -507,11 +504,10 @@ public static partial class CssPropertyGrammar
             | [ [ left | center | right ] && [ top | center | bottom ] ] <length>?
         transform-style: flat | preserve-3d
         transition: none || <time [0,∞]> || <easing> || <time> || [ normal | allow-discrete ]
-            | [ [ all | <property> | <custom-ident except none> ] || <time [0,∞]> || <easing> || <time>
-            || [ normal | allow-discrete ] ]#
+            | [ [ all | <custom-ident except none> ] || <time [0,∞]> || <easing> || <time> || [ normal | allow-discrete ] ]#
         transition-behavior: [ normal | allow-discrete ]#
         transition-duration: <time [0,∞]>#
-        transition-property: none | [ all | <property> | <custom-ident except none> ]#
+        transition-property: none | [ all | <custom-ident except none> ]#
         translate: none | <lp> [ <lp> <length>? ]?
         unicode-bidi: normal | embed | isolate | bidi-override | isolate-override | plaintext
             | -webkit-isolate | -webkit-isolate-override | -webkit-plaintext
@@ -521,7 +517,7 @@ public static partial class CssPropertyGrammar
         view-timeline-inset: [ [ auto | <lp> ]{1,2} ]#
         visibility: visible | hidden | collapse
         white-space-collapse: collapse | preserve | preserve-breaks | break-spaces
-        will-change: auto | [ contents | scroll-position | <custom-ident except auto none all will-change> ]#
+        will-change: auto | [ scroll-position | contents | <custom-ident except auto none all will-change> ]#
         word-break: normal | break-all | keep-all | auto-phrase | break-word
         writing-mode: horizontal-tb | vertical-rl | vertical-lr | sideways-rl | sideways-lr | lr | lr-tb | rl | rl-tb | tb | tb-rl
         z-index: auto | <integer>

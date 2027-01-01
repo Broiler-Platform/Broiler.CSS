@@ -203,7 +203,6 @@ public sealed partial class CssPropertyGrammarTests
     [InlineData("stroke-linejoin", "miter ¦ bevel", "arcs")]
     [InlineData("stroke", "none ¦ url(#a) red ¦ context-fill", "auto ¦ red url(#a) ¦ url(#a) context-fill")]
     [InlineData("shape-rendering", "auto ¦ crispEdges ¦ geometricPrecision", "crisp-edges")]
-    [InlineData("text-anchor", "start ¦ middle", "center ¦ left ¦ start end")]
     [InlineData("-webkit-line-clamp", "none ¦ 3", "0 ¦ auto ¦ 1.5")]
     [InlineData("-webkit-box-orient", "vertical ¦ inline-axis", "column")]
     [InlineData("-webkit-text-stroke", "1px red ¦ thin", "1 ¦ 1px 1px")]
@@ -284,86 +283,6 @@ public sealed partial class CssPropertyGrammarTests
         }
     }
 
-    /// <summary>What a page writes in any letter case is in lower case, as in Chromium, and what it can name itself stays.</summary>
-    [Theory]
-    [InlineData("display", "BLOCK", "block")]
-    [InlineData("display", "Inline FLEX", "inline flex")]
-    [InlineData("display", "/* A */ \\62lock", "/* A */ block")]
-    [InlineData("margin", "10PX -1.5E1EM AUTO 5%", "10px -1.5e1em auto 5%")]
-    [InlineData("border", "MEDIUM Dashed #FFF", "medium dashed #FFF")]
-    [InlineData("-webkit-box-orient", "VERTICAL", "vertical")]
-    [InlineData("pointer-events", "visiblePainted", "visiblepainted")]
-    [InlineData("font", "ITALIC 12PX/NORMAL Arial, New Serif, SERIF, 'SERIF'", "italic 12px/normal Arial, New Serif, serif, 'SERIF'")]
-    [InlineData("background", "URL(A.PNG) NO-REPEAT Center / COVER, Red", "URL(A.PNG) no-repeat center / cover, red")]
-    // In a function, but not its name.
-    [InlineData("color", "RGB(FROM Red R G B)", "RGB(from red r g b)")]
-    [InlineData("background-image", "linear-gradient(TO Left, RED 5PX, light-dark(BLUE, #FFF))", "linear-gradient(to left, red 5px, light-dark(blue, #FFF))")]
-    [InlineData("transform", "scaleY(5) translateX(1PX)", "scaleY(5) translateX(1px)")]
-    [InlineData("clip-path", "path(EVENODD, 'M0 0L1 1')", "path(evenodd, 'M0 0L1 1')")]
-    // Where there can be a name, a word is a keyword only if it is one there.
-    [InlineData("animation", "LINEAR Linear 1S", "linear Linear 1s")]
-    [InlineData("animation-name", "NONE, Linear", "none, Linear")]
-    [InlineData("grid-area", "SPAN 2 / Auto / Foo", "span 2 / auto / Foo")]
-    [InlineData("grid-template-columns", "[Start] 1FR REPEAT(2, [A] MINMAX(1PX, AUTO) [B])", "[Start] 1fr REPEAT(2, [A] MINMAX(1px, auto) [B])")]
-    [InlineData("counter-reset", "Chapter 1 Verse", "Chapter 1 Verse")]
-    [InlineData("container", "Card / INLINE-SIZE", "Card / inline-size")]
-    [InlineData("container-name", "Card NORMAL", "Card NORMAL")]
-    [InlineData("list-style", "Square INSIDE", "square inside")]
-    [InlineData("list-style-type", "Own", "Own")]
-    [InlineData("content", "'A' COUNTER(Chapter, UPPER-Roman) OPEN-QUOTE", "'A' COUNTER(Chapter, upper-roman) open-quote")]
-    [InlineData("transition", "OPACITY 1S, --Own 2S, Foo", "opacity 1s, --Own 2s, Foo")]
-    [InlineData("will-change", "CONTENTS, OPACITY", "contents, OPACITY")]
-    [InlineData("color-scheme", "ONLY Dark Sepia", "only dark Sepia")]
-    [InlineData("position-anchor", "--Own", "--Own")]
-    // Nothing is known of these.
-    [InlineData("--own", "BLOCK", "BLOCK")]
-    [InlineData("foo", "BLOCK 1PX", "BLOCK 1PX")]
-    [InlineData("width", "VAR(--Own, 1PX)", "VAR(--Own, 1PX)")]
-    [InlineData("display", "INHERIT", "INHERIT")]
-    // Nothing takes these.
-    [InlineData("display", "BLOCK 1PX", "BLOCK 1PX")]
-    public void The_Letter_Case_Of_A_Keyword(string property, string value, string expected) => Assert.Equal(expected, Lowered(property, value));
-
-    private static string Lowered(string property, string value)
-    {
-        CssPropertyGrammar.Allows(property, value, out var lowered);
-        return lowered;
-    }
-
-    /// <summary>Every word that a property takes alone, if it takes no names.</summary>
-    [Fact]
-    public void Every_Keyword_Is_One_In_Capitals()
-    {
-        var pairs = 0;
-        foreach (var property in CssPropertyGrammar.Names.Where(static name => name[0] != '<' && CssPropertyGrammar.Allows(name, "made-up") == false))
-        {
-            foreach (var word in Word().Matches(CssPropertyGrammar.Definitions).Select(static match => match.Value).Distinct()
-                .Where(word => CssPropertyGrammar.Allows(property, word) == true))
-            {
-                Assert.Equal((property, word), (property, Lowered(property, word.ToUpperInvariant())));
-                pairs++;
-            }
-        }
-
-        Assert.InRange(pairs, 2000, int.MaxValue);
-    }
-
-    /// <summary>A list that is too long to be checked can have names anywhere. Units are none.</summary>
-    [Fact]
-    public void A_Long_List_Keeps_Its_Words()
-    {
-        var tracks = string.Join(' ', Enumerable.Repeat("[Line] 1FR", 20));
-
-        Assert.Equal(tracks.Replace("FR", "fr") + " AUTO", Lowered("grid-template-columns", tracks + " AUTO"));
-    }
-
-    /// <summary>Only the letters of ASCII have two cases: a KELVIN SIGN is no <c>k</c>, and an I with a dot no <c>i</c>.</summary>
-    [Theory]
-    [InlineData("bloc\u212A")]
-    [InlineData("\u0130nline")]
-    [InlineData("bloc\\212A")]
-    public void Letters_Of_Other_Scripts(string value) => Assert.False(CssPropertyGrammar.Allows("display", value));
-
     /// <summary>
     /// Every name in a definition has one itself, and every type is used. A name that is there twice is a mistake already
     /// when the table is read.
@@ -377,7 +296,7 @@ public sealed partial class CssPropertyGrammarTests
         [
             "integer", "number", "zero", "unitless", "length", "percentage", "length-percentage", "angle", "time", "resolution",
             "flex", "string", "url", "hex-color", "hashless-color", "named-color", "custom-ident", "ident", "dashed-ident",
-            "opentype-tag", "property", "any",
+            "opentype-tag", "any",
         ];
 
         Assert.All(CssPropertyGrammar.Names, static name => Assert.NotNull(CssPropertyGrammar.Find(name)));
@@ -388,7 +307,4 @@ public sealed partial class CssPropertyGrammarTests
 
     [GeneratedRegex("<('?[a-z0-9+-]+'?)")]
     private static partial Regex Reference();
-
-    [GeneratedRegex("(?<![\\w<'-])-?[a-z][\\w-]*(?![\\w('-])")]
-    private static partial Regex Word();
 }

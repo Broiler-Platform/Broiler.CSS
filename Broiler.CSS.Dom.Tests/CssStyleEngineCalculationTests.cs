@@ -113,6 +113,7 @@ public sealed class CssStyleEngineCalculationTests
     [InlineData("background-position", "calc(1px + 1px).5px", "2px .5px")]
     [InlineData("background-position", "calc(1px + 1px)center", "2px center")]
     [InlineData("background-position", "calc(1px + 1px)\\63 enter", "2px center")]
+    [InlineData("grid-row-start", "calc(1 + 1)\\66 oo", "2 \\66 oo")]
     [InlineData("background-position", "calc(50% / 2)3px", "25% 3px")]
     [InlineData("background-position", "calc(1px + 1px)calc(1px + 2px)", "2px 3px")]
     [InlineData("background-position", "calc(1px + 1px)calc(100% - 3px)", "2px calc(100% - 3px)")]

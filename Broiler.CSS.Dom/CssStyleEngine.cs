@@ -266,7 +266,9 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
     /// <c>"::before"</c>. Results are cached until a relevant DOM mutation or a
     /// stylesheet/environment change invalidates them. As in browsers, a flow-relative
     /// longhand such as <c>margin-inline-start</c> always has the value of the physical one
-    /// that it stands for on the element, which is up to its writing mode and direction.
+    /// that it stands for on the element, which is up to its writing mode and direction, and
+    /// a keyword is in lower case, however the page has it. The names that a page has chosen,
+    /// such as that of an animation, are as they are written.
     /// </summary>
     public CssComputedStyle GetComputedStyle(
         DomElement element,
@@ -390,7 +392,7 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
     /// shows when that is substituted, and not before. Where <c>all</c> wins, a property has the value of
     /// that, which is the same for each, but one that nothing else declares is absent. A value has white
     /// space between any two of its parts, also where the sheet leaves it out, and its keywords are in lower
-    /// case (<see cref="CssPropertyGrammar.Allows(string, string, out string)"/>).
+    /// case, also where the sheet has capitals.
     /// </summary>
     public IReadOnlyDictionary<string, string> GetCascadedDeclaredValues(
         DomElement element,
@@ -457,8 +459,8 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
     /// even if it declares none, where the renderer would let it inherit a length.
     /// </para>
     /// <para>
-    /// Keywords and units are in lower case, whichever the page writes, as the renderer compares them. An
-    /// <c>overflow</c> of <c>overlay</c> is <c>auto</c> here, which is the word for it that the renderer knows.
+    /// A keyword is in lower case here, in which the renderer knows it. An <c>overflow</c> of <c>overlay</c> is <c>auto</c>,
+    /// which is the word for it that the renderer knows.
     /// </para>
     /// <para>
     /// A <c>list-style</c> is here without its longhands, as the renderer takes it apart. Where another declaration
