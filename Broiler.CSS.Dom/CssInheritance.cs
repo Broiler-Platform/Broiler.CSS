@@ -144,8 +144,6 @@ internal static class CssInheritance
         "timeline-trigger-active-range-end" or "timeline-trigger-active-range-start" =>
             ["timeline-trigger", "timeline-trigger-active-range"],
         "timeline-trigger-name" or "timeline-trigger-source" => ["timeline-trigger"],
-        "transition-behavior" or "transition-delay" or "transition-duration" or "transition-property"
-            or "transition-timing-function" => ["transition"],
         "view-timeline-axis" or "view-timeline-inset" or "view-timeline-name" => ["view-timeline"],
         "-webkit-border-image" => ["border-image", "border-image-source"],
         "-webkit-box-decoration-break" => ["box-decoration-break"],

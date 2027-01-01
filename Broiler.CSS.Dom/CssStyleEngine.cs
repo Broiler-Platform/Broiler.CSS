@@ -243,8 +243,8 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
     /// Public entry point to the CSS shorthand-expansion pass. Given a property map, fills in
     /// longhand properties for any shorthands present (font, margin/padding/border families, inset,
     /// background, outline, list-style, overflow, overscroll-behavior, place-content, place-items, place-self,
-    /// container, and the flow-relative ones of CSS Logical Properties, whose longhands are flow-relative as
-    /// well). Additive and idempotent:
+    /// container, animation, transition, and the flow-relative ones of CSS Logical Properties, whose
+    /// longhands are flow-relative as well). Additive and idempotent:
     /// it never removes the shorthand key and never overwrites a longhand that is already present.
     /// This is the single canonical implementation — <c>Broiler.HtmlBridge</c> routes its
     /// computed/declared style maps through it instead of a bridge-private copy that could drift

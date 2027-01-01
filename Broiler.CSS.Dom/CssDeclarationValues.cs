@@ -173,6 +173,10 @@ internal static class CssDeclarationValues
         if (CssInheritance.OtherNameOf(property) is { } otherName && CssDeclarationValidator.IsAcceptableDeclarationValue(otherName, value))
             others = [.. others, new Longhand(otherName, value, null)];
 
+        // To Chromium this one is the plain shorthand, and it competes for the longhands as that does.
+        if (property == "-webkit-transition")
+            others = [.. others, .. ShorthandLonghands("transition", value)];
+
         return new CheckedDeclaration(declaration, value, IsValid: true, others);
     }
 
@@ -237,6 +241,9 @@ internal static class CssDeclarationValues
             CssBorderRadius.SplitRadius(expanded, expanded[property]);
 
         expanded.Remove(property);
+        if (CssKeywords.IsKeyword(property, "transition"))
+            CssTransitions.Compute(expanded);
+
         return expanded;
     }
 }

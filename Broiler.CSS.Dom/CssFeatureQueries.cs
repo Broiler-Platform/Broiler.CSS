@@ -88,7 +88,7 @@ internal static class CssFeatureQueries
     // queries stay true), and exists only to reject genuinely-unknown property names
     // such as "unknown". Custom ("--*") and vendor-prefixed properties are accepted
     // by IsKnownCssProperty without appearing here.
-    private static readonly HashSet<string> KnownProperties = new(StringComparer.OrdinalIgnoreCase)
+    internal static readonly HashSet<string> KnownProperties = new(StringComparer.OrdinalIgnoreCase)
     {
         "all",
         // Boxes / positioning
