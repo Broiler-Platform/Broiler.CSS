@@ -53,6 +53,13 @@ public sealed class CssStyleEngineImportantPropertyTests
     [InlineData("b { flex: 1 1 5px !important }", "flex-basis flex-grow", "order")]
     [InlineData("b { columns: 2 50px !important }", "column-count column-width", "column-gap")]
     [InlineData("b { text-decoration: underline !important }", "text-decoration-line text-decoration-style", "")]
+    [InlineData("b { columns: 2 !important }", "column-count column-width column-height column-wrap", "")]
+    [InlineData("b { flex-grow: 2 !important; flex: 1 }", "flex-grow", "flex-shrink flex-basis")]
+    [InlineData("b { flex: 1 !important; flex-grow: 2 }", "flex-grow flex-shrink flex-basis", "")]
+    [InlineData("b { --a: 5px; gap: var(--a) !important; row-gap: 9px }", "row-gap column-gap", "")]
+    [InlineData("b { grid-row-gap: 5px !important; grid-gap: 9px }", "row-gap", "column-gap")]
+    [InlineData("div { gap: 9px } b { gap: inherit !important; row-gap: 5px }", "row-gap column-gap", "")]
+    [InlineData("b { text-decoration-line: none !important; text-decoration: underline }", "text-decoration-line", "text-decoration-style")]
     [InlineData("b { contain-intrinsic-size: 5px !important }", "contain-intrinsic-height contain-intrinsic-width", "")]
     [InlineData("b { content-visibility: auto !important; contain-intrinsic-width: 5px !important }", "contain-intrinsic-width", "contain-intrinsic-height")]
     // Which side a flow-relative one is for is up to the element.

@@ -45,6 +45,13 @@ internal static class CssVisitedColors
     /// </remarks>
     internal static void TakeVisitedColors(Dictionary<string, string> unvisited, Dictionary<string, string> visited)
     {
+        // One of the two can have a text-decoration as it is written, with the color in it, and the other its longhands.
+        if (unvisited.ContainsKey(CssWholeShorthands.TextDecoration) != visited.ContainsKey(CssWholeShorthands.TextDecoration))
+        {
+            CssWholeShorthands.TakeApart(unvisited, CssWholeShorthands.TextDecoration);
+            CssWholeShorthands.TakeApart(visited, CssWholeShorthands.TextDecoration);
+        }
+
         foreach (var property in VisitedDependentProperties)
         {
             unvisited.TryGetValue(property, out var unvisitedValue);

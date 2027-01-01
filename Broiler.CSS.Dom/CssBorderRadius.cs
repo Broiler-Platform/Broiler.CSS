@@ -5,10 +5,10 @@ using System.Runtime.CompilerServices;
 
 namespace Broiler.CSS.Dom;
 
-// The radii of the corners of a box. border-radius is the shorthand for all four, and the only one that the cascade
+// The radii of the corners of a box. border-radius is the shorthand for all four, and one of those that the cascade
 // leaves whole where it can: on an element that declares no corner by itself. Nearly all that have a radius are like
 // that, the renderer takes it apart itself, and HtmlBridge writes every property it finds into the inline styles of a
-// zoomed page.
+// zoomed page. The others are in CssWholeShorthands.
 internal static class CssBorderRadius
 {
     /// <summary>The corners, clockwise from the top left as <c>border-radius</c> has them.</summary>
@@ -30,20 +30,10 @@ internal static class CssBorderRadius
     [MethodImpl(MethodImplOptions.NoInlining)]
     internal static void FileRadius(CascadeWinners winners)
     {
-        if (!winners.TryGetValue("border-radius", out var slot) ||
-            !(winners.ContainsKey(CssAllShorthand.All) || winners.Keys.Any(IsCorner)))
+        if (winners.TryGetValue("border-radius", out var slot) &&
+            (winners.ContainsKey(CssAllShorthand.All) || winners.Keys.Any(IsCorner)))
         {
-            return;
-        }
-
-        for (; slot is not null; slot = slot.NextTier)
-        {
-            foreach (var (name, value, shorthand) in CssDeclarationValues.ShorthandLonghands("border-radius", slot.Value))
-            {
-                // While it is pending, it is one of its own longhands.
-                if (name != "border-radius")
-                    CssDeclarationCascade.AddSlot(winners, name, value, shorthand, slot.Rank, slot.LayerIndex, slot.Specificity, slot.Proximity, slot.Order);
-            }
+            CssDeclarationCascade.FileLonghands(winners, "border-radius", slot);
         }
     }
 

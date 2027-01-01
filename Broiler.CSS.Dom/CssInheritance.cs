@@ -88,10 +88,11 @@ internal static class CssInheritance
     }
 
     /// <summary>
-    /// The shorthands that set <paramref name="property"/> and are not taken apart for it, and other properties that say
-    /// something about it, such as an older name. The engine keeps them as they are written, and of what <c>font</c> resets
-    /// it has only the longhands that it can set. Where a shorthand can only reset the property, as <c>border</c> does an
-    /// image, it is not here unless the property is inherited.
+    /// The shorthands that set <paramref name="property"/> and that a style has as they are written, and other properties
+    /// that say something about it, such as an older name. The engine only takes those apart that are in
+    /// <see cref="CssWholeShorthands"/>, and only where it has to. Of what <c>font</c> resets it has only the longhands that it
+    /// can set. Where a shorthand can only reset the property, as <c>border</c> does an image, it is not here unless the
+    /// property is inherited.
     /// </summary>
     internal static string[] ShorthandsOf(string property) => property switch
     {
@@ -117,8 +118,8 @@ internal static class CssInheritance
         "border-image-outset" or "border-image-repeat" or "border-image-slice" or "border-image-source"
             or "border-image-width" => ["border-image"],
         "break-after" or "break-before" or "break-inside" => [$"page-{property}", $"column-{property}"],
-        "column-count" or "column-height" or "column-width" => ["columns"],
-        "column-gap" or "row-gap" => ["gap", "grid-gap", $"grid-{property}"],
+        "column-count" or "column-height" or "column-width" or "column-wrap" => ["columns"],
+        "column-gap" or "row-gap" => ["gap", "grid-gap"],
         "contain-intrinsic-height" or "contain-intrinsic-width" => ["contain-intrinsic-size", "content-visibility"],
         "contain-intrinsic-size" => ["contain-intrinsic-height", "contain-intrinsic-width", "content-visibility"],
         "flex-basis" or "flex-grow" or "flex-shrink" => ["flex"],
@@ -162,8 +163,8 @@ internal static class CssInheritance
     /// <summary>
     /// What an element has for the <paramref name="properties"/>, which it inherits by a keyword, and which are not in the map
     /// of its <paramref name="parent"/>: the value that this finds on demand, or an empty one if it does not know it. With
-    /// <c>flex: 1</c> on the parent that is so for a <c>flex-grow: inherit</c>. A shorthand that is not taken apart counts for
-    /// its longhands.
+    /// <c>transition: all 2s</c> on the parent that is so for a <c>transition-duration: inherit</c>. A shorthand that is not
+    /// taken apart counts for its longhands.
     /// </summary>
     internal static IEnumerable<KeyValuePair<string, string>> InheritedOnDemand(List<string> properties, CssComputedStyle parent)
     {
@@ -174,6 +175,10 @@ internal static class CssInheritance
                 yield return new(property, parent.ValueOf(property) ?? "");
                 continue;
             }
+
+            // Each of its longhands inherits by itself, unless another declaration has won for it.
+            if (CssWholeShorthands.Contains(property))
+                continue;
 
             foreach (var (longhand, initial) in CssPropertyDefaults.InitialValuesOnDemand)
             {
@@ -230,6 +235,10 @@ internal static class CssInheritance
                 return "word-wrap";
             case "word-wrap":
                 return "overflow-wrap";
+            case "grid-row-gap":
+                return "row-gap";
+            case "grid-column-gap":
+                return "column-gap";
             case "-webkit-app-region" or "-webkit-font-feature-settings" or "-webkit-hyphenate-character"
                 or "-webkit-line-break" or "-webkit-print-color-adjust" or "-webkit-text-emphasis" or "-webkit-text-emphasis-color"
                 or "-webkit-text-emphasis-position" or "-webkit-text-emphasis-style" or "-webkit-text-orientation"
