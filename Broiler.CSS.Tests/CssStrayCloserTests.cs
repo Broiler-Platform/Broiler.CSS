@@ -96,8 +96,8 @@ public sealed class CssStrayCloserTests
     [InlineData("url(a]b.png) url(a}b.png)")]
     [InlineData("url(a[b.png) url(a{b.png)")]
     [InlineData("url(\"a)b.png\")")]
-    // It is a url for the comment in front of it, which leaves nothing in its place.
-    [InlineData("a/* c */url(b]c.png)", "aurl(b]c.png)")]
+    // It is a url for the comment in front of it, which leaves a space in its place.
+    [InlineData("a/* c */url(b]c.png)", "a url(b]c.png)")]
     // Browsers reject such an address, but there are pages with one, and its brackets have their closers.
     [InlineData("url(data:image/svg+xml,<svg fill='red'>(a)</svg>)")]
     public void A_Closer_That_Is_Text_Or_Closes_Something_Is_None(string value, string? expected = null)

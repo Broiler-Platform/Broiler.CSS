@@ -94,7 +94,7 @@ public static class CssLayerNameMetadata
         if (string.IsNullOrWhiteSpace(prelude))
             return [];
 
-        var cleaned = CssSyntax.RemoveComments(prelude.Trim().TrimEnd(';'));
+        var cleaned = CssSyntax.RemoveCommentsBetweenTokens(prelude.Trim().TrimEnd(';'));
         var result = new List<string>();
 
         foreach (var part in CssSyntax.SplitTopLevel(cleaned, ','))
