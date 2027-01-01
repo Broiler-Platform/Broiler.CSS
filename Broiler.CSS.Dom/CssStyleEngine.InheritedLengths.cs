@@ -53,7 +53,7 @@ public sealed partial class CssStyleEngine
 
         // Most elements with such a length have a font size of their own, and that is all it takes.
         return style.TryGetValue("font-size", out var size) &&
-            TryResolveFontSizePx(size.Trim(), parentPx: null, () => RootFontSizePx(parent, []), out var px)
+            TryResolveFontSizePx(size.Trim(), parentPx: null, () => RootFontSizePx(parent), out var px)
                 ? px
                 : RendererFontSizeWith(declared, style.GetValueOrDefault("font-family"), pseudoElement is null ? element : null,
                     parent, RendererFontSizeOf(parent)).Px;
@@ -131,10 +131,10 @@ public sealed partial class CssStyleEngine
         else if (CssKeywords.IsCssWideKeyword(size) && !CssKeywords.IsKeyword(size, "initial") && parent is not null)
         {
             // The renderer gets what the computed style of the parent has.
-            inherited = GetComputedStyleInternal(parent, []).FontSize;
+            inherited = MemoizedStyleOf(parent, sparse: false).FontSize;
         }
 
-        return FontSizeWith(size, family, inherited, () => RootFontSizePx(parent, []));
+        return FontSizeWith(size, family, inherited, () => RootFontSizePx(parent));
     }
 
     // ---- The spacing of a table in the renderer -----------------------------

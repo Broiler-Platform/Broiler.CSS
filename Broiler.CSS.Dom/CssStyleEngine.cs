@@ -291,12 +291,12 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
             return cached;
 
         // Computed outside any lock: ComputeStyle re-enters the host (selector matching → DOM
-        // bridge) which may mutate this engine's stylesheets, and it recurses into the ancestor
-        // chain. Two threads computing the same key for the same generation store equal snapshots
+        // bridge) which may mutate this engine's stylesheets, and it computes the styles of the
+        // ancestors too. Two threads computing the same key for the same generation store equal snapshots
         // (last writer wins). A computation that raced an invalidation is returned but not stored:
         // stored, it would outlive the InvalidateAll that should have discarded it.
         var generation = _cache.CaptureCacheGeneration();
-        var snapshot = ComputeStyle(element, normalizedPseudo, []);
+        var snapshot = ComputeStyle(element, normalizedPseudo);
         _cache.StoreIfCurrent(memos, memos.Computed, key, snapshot, generation);
         return snapshot;
     }
@@ -346,18 +346,17 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
 
         ObserveDocument(element);
 
-        // Principal-box sparse inheritance goes through the cached recursion so the ancestor
-        // chain is materialised once per invalidation generation (bridge callers query many
-        // elements of the same subtree). Pseudo-elements are off this recursion. The cached map is
+        // Principal-box sparse inheritance goes through the memo so the ancestor chain is
+        // materialised once per invalidation generation (bridge callers query many elements of
+        // the same subtree). Pseudo-elements are not in this memo. The cached map is
         // also every descendant's inheritance source, so the caller gets a copy: handing out the
         // cached instance let a caller that owns its result, as documented, edit later answers.
         if (sparseInheritance && pseudoElement is null)
-            return ResolveColors(GetSparseComputedStyleInternal(element, []));
+            return ResolveColors(MemoizedStyleOf(element, sparse: true));
 
         return ResolveColors(ComputeStyle(
             element,
             NormalizePseudoElement(pseudoElement),
-            [],
             backfillInitials: false,
             sparseInheritance: sparseInheritance));
     }
@@ -528,7 +527,6 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
     private void ComputeCascadedStyle(
         DomElement element,
         string? pseudoElement,
-        HashSet<DomElement> ancestorsInProgress,
         bool includeInlineStyle,
         Dictionary<string, string> scratch)
     {
@@ -536,7 +534,7 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
         // font-weight, never to backfill inherited properties (the renderer's own InheritStyle
         // does that). Few elements declare either, so it is computed when first asked for.
         var parentProps = new Lazy<IReadOnlyDictionary<string, string>?>(
-            () => GetInheritedStyle(InheritanceParent(element, pseudoElement), ancestorsInProgress)?.AsMap(),
+            () => GetInheritedStyle(InheritanceParent(element, pseudoElement))?.AsMap(),
             LazyThreadSafetyMode.None);
 
         // 1. Cascade declarations from all registered stylesheets and, when requested,
@@ -618,28 +616,10 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
 
     /// <summary>
     /// The computed style of <paramref name="parent"/>, or its sparse projection, as a style inherits
-    /// it. Null without a parent, and for one whose own style is in progress: a cycle in a malformed
-    /// tree.
+    /// it. Null without a parent.
     /// </summary>
-    private CssComputedStyle? GetInheritedStyle(
-        DomElement? parent,
-        HashSet<DomElement> ancestorsInProgress,
-        bool sparse = false)
-    {
-        if (parent is null || !ancestorsInProgress.Add(parent))
-            return null;
-
-        try
-        {
-            return sparse
-                ? GetSparseComputedStyleInternal(parent, ancestorsInProgress)
-                : GetComputedStyleInternal(parent, ancestorsInProgress);
-        }
-        finally
-        {
-            ancestorsInProgress.Remove(parent);
-        }
-    }
+    private CssComputedStyle? GetInheritedStyle(DomElement? parent, bool sparse = false) =>
+        parent is null ? null : MemoizedStyleOf(parent, sparse);
 
     /// <summary>
     /// The font size of an element that has <paramref name="declared"/> one and whose parent has the
@@ -650,14 +630,13 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
         Dictionary<string, string> computed,
         string? declared,
         CssFontSize inherited,
-        DomElement? parentElement,
-        HashSet<DomElement> ancestorsInProgress)
+        DomElement? parentElement)
     {
         var family = computed.GetValueOrDefault("font-family");
         if (declared is null && family is null)
             return inherited; // Like most elements.
 
-        var fontSize = FontSizeWith(declared, family, inherited, () => RootFontSizePx(parentElement, ancestorsInProgress));
+        var fontSize = FontSizeWith(declared, family, inherited, () => RootFontSizePx(parentElement));
         if (fontSize.Px is not { } px)
             return fontSize;
 
@@ -782,7 +761,7 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
     /// The root element's computed font size, which <c>rem</c> is relative to, found from the
     /// element a style inherits from; for the root itself, which has none, the initial font size.
     /// </summary>
-    private double? RootFontSizePx(DomElement? inheritanceParent, HashSet<DomElement> ancestorsInProgress)
+    private double? RootFontSizePx(DomElement? inheritanceParent)
     {
         if (inheritanceParent is null)
             return CssFontSize.Initial.Px;
@@ -791,66 +770,63 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
         while (ParentOf(root) is { } parent)
             root = parent;
 
-        if (!ancestorsInProgress.Add(root))
-            return null;
-
-        try
-        {
-            return GetComputedStyleInternal(root, ancestorsInProgress).FontSize.Px;
-        }
-        finally
-        {
-            ancestorsInProgress.Remove(root);
-        }
+        return MemoizedStyleOf(root, sparse: false).FontSize.Px;
     }
 
-    private CssComputedStyle GetComputedStyleInternal(DomElement element, HashSet<DomElement> ancestorsInProgress)
+    /// <summary>
+    /// The computed style of <paramref name="element"/>, or its <paramref name="sparse"/> projection, which
+    /// its children and its pseudo-elements inherit from.
+    /// </summary>
+    /// <remarks>
+    /// A style inherits from that of the parent, which inherits from that of its own, up to the root. As in
+    /// <see cref="FlowOf"/>, they are walked up to the nearest one already known and computed downwards from
+    /// there, each only once, so a deep tree costs no stack. How much a call for every level would take is up to
+    /// the JIT, which inlines more into a method that is called often.
+    /// </remarks>
+    private CssComputedStyle MemoizedStyleOf(DomElement element, bool sparse)
     {
-        var mode = RenderMode.Current;
-        var memos = _cache.StyleMemosFor(mode);
-        var key = (element, (string?)null, mode.CacheMode);
-        if (memos.Computed.TryGetValue(key, out var cached))
-            return cached;
+        var renderMode = RenderMode.Current;
+        var memos = _cache.StyleMemosFor(renderMode);
+        var memo = sparse ? memos.Sparse : memos.Computed;
+        var mode = renderMode.CacheMode;
+        if (memo.TryGetValue((element, null, mode), out var known))
+            return known;
 
+        // Captured before any ancestor's style is read, so that a style that inherits from one an
+        // invalidation made stale is returned but never stored.
         var generation = _cache.CaptureCacheGeneration();
-        var snapshot = ComputeStyle(element, pseudoElement: null, ancestorsInProgress);
-        _cache.StoreIfCurrent(memos, memos.Computed, key, snapshot, generation);
-        return snapshot;
-    }
+        List<DomElement>? ancestors = null;
+        for (var current = ParentOf(element);
+             current is not null && !memo.TryGetValue((current, null, mode), out known);
+             current = ParentOf(current))
+        {
+            (ancestors ??= []).Add(current);
+        }
 
-    // Cached sparse projection used as the inheritance source when sparseInheritance is on.
-    // Mirrors GetComputedStyleInternal (element-keyed, cleared by InvalidateAll) so the
-    // sparse recursion stays ~O(N) instead of recomputing every ancestor per query.
-    private CssComputedStyle GetSparseComputedStyleInternal(
-        DomElement element, HashSet<DomElement> ancestorsInProgress)
-    {
-        var mode = RenderMode.Current;
-        var memos = _cache.StyleMemosFor(mode);
-        var key = (element, (string?)null, mode.CacheMode);
-        if (memos.Sparse.TryGetValue(key, out var cached))
-            return cached;
+        for (var index = (ancestors?.Count ?? 0) - 1; index >= 0; index--)
+            known = ComputeAndStore(ancestors![index], known);
 
-        var generation = _cache.CaptureCacheGeneration();
-        var computed = ComputeStyle(
-            element, pseudoElement: null, ancestorsInProgress,
-            backfillInitials: false, sparseInheritance: true);
-        _cache.StoreIfCurrent(memos, memos.Sparse, key, computed, generation);
-        return computed;
+        return ComputeAndStore(element, known);
+
+        CssComputedStyle ComputeAndStore(DomElement current, CssComputedStyle? parent)
+        {
+            var style = ComputeStyleFrom(parent, current, pseudoElement: null, backfillInitials: !sparse, sparseInheritance: sparse);
+            _cache.StoreIfCurrent(memos, memo, (current, null, mode), style, generation);
+            return style;
+        }
     }
 
     private CssComputedStyle ComputeStyle(
         DomElement element,
         string? pseudoElement,
-        HashSet<DomElement> ancestorsInProgress,
         bool backfillInitials = true,
         bool sparseInheritance = false)
     {
         // Inheritance source: the parent element's computed style (full), or its sparse
         // projection when sparseInheritance is set; for a pseudo-element, the originating
-        // element's. That takes a recursive call for every ancestor, so it comes before the
-        // method that computes the style, which would take much more room on the stack each time.
-        var parent = GetInheritedStyle(InheritanceParent(element, pseudoElement), ancestorsInProgress, sparseInheritance);
-        return ComputeStyleFrom(parent, element, pseudoElement, ancestorsInProgress, backfillInitials, sparseInheritance);
+        // element's.
+        var parent = GetInheritedStyle(InheritanceParent(element, pseudoElement), sparseInheritance);
+        return ComputeStyleFrom(parent, element, pseudoElement, backfillInitials, sparseInheritance);
     }
 
     /// <summary>What <see cref="ComputeStyle"/> computes, with the style of the <paramref name="parent"/> at hand.</summary>
@@ -858,7 +834,6 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
         CssComputedStyle? parent,
         DomElement element,
         string? pseudoElement,
-        HashSet<DomElement> ancestorsInProgress,
         bool backfillInitials,
         bool sparseInheritance)
     {
@@ -918,7 +893,7 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
                 exceptions = [.. exceptions, .. CssInheritance.InheritedOnDemand(missing, parent)];
 
             fontSize = ResolveComputedFontSize(
-                computed, declaredFontSize, fontSize, InheritanceParent(element, pseudoElement), ancestorsInProgress);
+                computed, declaredFontSize, fontSize, InheritanceParent(element, pseudoElement));
         }
 
         ResolveInheritedColor(computed, element, parentStyle);
