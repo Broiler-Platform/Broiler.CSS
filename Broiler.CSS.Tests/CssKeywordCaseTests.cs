@@ -3,12 +3,12 @@ using System.Text.RegularExpressions;
 namespace Broiler.CSS.Tests;
 
 /// <summary>
-/// <see cref="CssPropertyGrammar.LowerKeywords"/>: a keyword is the same in any case, and a name that a page has chosen is
-/// not (CSS Values 4 §4.1 and §4.2).
+/// <see cref="CssPropertyGrammar.LowerKeywords"/>: a keyword and a unit are the same in any case, and a name that a page has
+/// chosen is not (CSS Values 4 §4.1 and §4.2).
 /// </summary>
 /// <remarks>
 /// The words of an expected value have the case that they have in Chromium 159 when a script reads the declaration. It has
-/// the names of functions and the units in lower case too, which are no keywords and stay as they are written here.
+/// the names of functions in lower case too, and calculations. These stay as they are written here.
 /// </remarks>
 public sealed partial class CssKeywordCaseTests
 {
@@ -51,7 +51,7 @@ public sealed partial class CssKeywordCaseTests
     [Theory]
     // Animations and transitions
     [InlineData("animation-name", "Slide, NONE, \"Fade In\"", "Slide, none, \"Fade In\"")]
-    [InlineData("animation", "1S Slide EASE-IN Both", "1S Slide ease-in both")]
+    [InlineData("animation", "1S Slide EASE-IN Both", "1s Slide ease-in both")]
     [InlineData("transition", "ALL 1s LINEAR, Foo 1s, --Foo 2s", "all 1s linear, Foo 1s, --Foo 2s")]
     [InlineData("transition-property", "ALL, Foo, --Foo", "all, Foo, --Foo")]
     [InlineData("will-change", "Scroll-Position, CONTENTS, Foo", "scroll-position, contents, Foo")]
@@ -59,7 +59,7 @@ public sealed partial class CssKeywordCaseTests
     // Grid lines and areas
     [InlineData("grid-row-start", "SPAN Foo", "span Foo")]
     [InlineData("grid-area", "AUTO / Foo / SPAN 2 / Bar", "auto / Foo / span 2 / Bar")]
-    [InlineData("grid-template-columns", "[Foo Bar] minmax(AUTO, 1FR) [Baz] MAX-CONTENT", "[Foo Bar] minmax(auto, 1FR) [Baz] max-content")]
+    [InlineData("grid-template-columns", "[Foo Bar] minmax(AUTO, 1FR) [Baz] MAX-CONTENT", "[Foo Bar] minmax(auto, 1fr) [Baz] max-content")]
     [InlineData("grid-template-columns", "SUBGRID [Foo] repeat(2, [Bar])", "subgrid [Foo] repeat(2, [Bar])")]
     [InlineData("grid-template", "[Foo] \"Head Head\" MIN-CONTENT / AUTO", "[Foo] \"Head Head\" min-content / auto")]
     // Counters. The styles that CSS names are keywords, and that of an @counter-style is not.
@@ -73,7 +73,7 @@ public sealed partial class CssKeywordCaseTests
     // Fonts. The generic families are keywords.
     [InlineData("font-family", "Segoe UI, \"Serif\", Arial, Sans-Serif", "Segoe UI, \"Serif\", Arial, sans-serif")]
     [InlineData("font-family", "Pro Serif, MONOSPACE", "Pro Serif, monospace")]
-    [InlineData("font", "ITALIC Bold 12PX/NORMAL Arial, SERIF", "italic bold 12PX/normal Arial, serif")]
+    [InlineData("font", "ITALIC Bold 12PX/NORMAL Arial, SERIF", "italic bold 12px/normal Arial, serif")]
     [InlineData("font-variant-alternates", "HISTORICAL-FORMS stylistic(Foo)", "historical-forms stylistic(Foo)")]
     [InlineData("font-feature-settings", "\"Liga\" ON", "\"Liga\" on")]
     // Containers, anchors, pages and color schemes
@@ -88,11 +88,32 @@ public sealed partial class CssKeywordCaseTests
     [InlineData("background", "url(No-Repeat.PNG) No-Repeat CENTER / Cover Red", "url(No-Repeat.PNG) no-repeat center / cover red")]
     [InlineData("cursor", "url(\"A B.cur\") 1 2, POINTER", "url(\"A B.cur\") 1 2, pointer")]
     [InlineData("clip-path", "path(EvenOdd, \"M0 0L10 10\")", "path(evenodd, \"M0 0L10 10\")")]
-    // Numbers, units, colors in digits and the names of functions
-    [InlineData("transform", "translateX(1PX) Rotate(1DEG)", "translateX(1PX) Rotate(1DEG)")]
+    // Calculations, colors in digits and the names of functions
+    [InlineData("transform", "translateX(1PX) Rotate(1DEG)", "translateX(1px) Rotate(1deg)")]
     [InlineData("width", "Calc(1E1PX + 1EM)", "Calc(1E1PX + 1EM)")]
     [InlineData("color", "#ABCDEF", "#ABCDEF")]
     public void All_Else_Stays_As_It_Is_Written(string property, string value, string expected) =>
+        Assert.Equal(expected, CssPropertyGrammar.LowerKeywords(property, value));
+
+    /// <summary>A unit comes right behind a number, so it is none of the names that a page chooses.</summary>
+    [Theory]
+    [InlineData("width", "100PX", "100px")]
+    [InlineData("width", "60Q", "60q")]
+    [InlineData("width", "1E2PX", "1e2px")]
+    [InlineData("margin", "1EM 2Rem 3VW 4%", "1em 2rem 3vw 4%")]
+    [InlineData("transform-origin", "LEFT 10PX", "left 10px")]
+    [InlineData("filter", "drop-shadow(1PX 2PX RED)", "drop-shadow(1px 2px red)")]
+    [InlineData("background-image", "linear-gradient(45DEG, RED 1PX, #ABC 50%)", "linear-gradient(45deg, red 1px, #ABC 50%)")]
+    // With an escape
+    [InlineData("width", @"100p\78", "100px")]
+    [InlineData("width", @"100\50 x", "100px")]
+    [InlineData("margin", @"1p\58  2PX", "1px  2px")]
+    // A name or a string can look like one.
+    [InlineData("animation", "1S S", "1s S")]
+    [InlineData("grid-template-columns", "[PX] 1FR [Em]", "[PX] 1fr [Em]")]
+    [InlineData("counter-reset", "PX 1", "PX 1")]
+    [InlineData("content", "\"10PX\"", "\"10PX\"")]
+    public void A_Unit_Is_In_Lower_Case(string property, string value, string expected) =>
         Assert.Equal(expected, CssPropertyGrammar.LowerKeywords(property, value));
 
     /// <summary>

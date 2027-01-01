@@ -83,27 +83,30 @@ internal sealed class CssValueGrammar
 
     /// <summary>
     /// The keywords among the words of <paramref name="parts"/>, which are a value of this grammar, and of the functions in
-    /// it, from the first to the last. The other words are names that a page has chosen.
+    /// it, and the numbers with a unit, from the first to the last. The other words are names that a page has chosen.
     /// </summary>
     /// <remarks>
     /// Where a word can be either, it is a name only if the value does not match with it as a keyword (CSS Values 4 §4.2).
     /// The first words come first: in <c>ease ease</c>, an <c>animation</c>, the second one is the name. In a value with
     /// more parts than are checked, all of these words count as keywords.
     /// </remarks>
-    public IEnumerable<CssValuePart> FindKeywords(CssValuePart[] parts) => FindKeywords(_root, parts);
+    public IEnumerable<CssValuePart> FindKeywordsAndUnits(CssValuePart[] parts) => FindKeywordsAndUnits(_root, parts);
 
-    private static IEnumerable<CssValuePart> FindKeywords(Node definition, CssValuePart[] parts)
+    private static IEnumerable<CssValuePart> FindKeywordsAndUnits(Node definition, CssValuePart[] parts)
     {
         var leaves = definition.Leaves.ToArray();
         parts = [.. parts];
         for (var index = 0; index < parts.Length; index++)
         {
             var part = parts[index];
+            if (part is { Kind: CssValuePartKind.Numeric, End: > 0 })
+                yield return part;
+
             if (part.Arguments is { } arguments && Array.Find(leaves, leaf => leaf.Takes(part)) is { } function)
             {
                 // What takes any function takes anything in it, too.
-                foreach (var keyword in FindKeywords(function.Arguments ?? function, arguments.Parts))
-                    yield return keyword;
+                foreach (var found in FindKeywordsAndUnits(function.Arguments ?? function, arguments.Parts))
+                    yield return found;
             }
 
             var word = part with { Kind = CssValuePartKind.Keyword };
