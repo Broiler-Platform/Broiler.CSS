@@ -36,7 +36,7 @@ public sealed class CssSyntaxRemoveCommentsTests
         Assert.Equal(expected, CssSyntax.ReplaceComments(text, " "));
 
     /// <summary>
-    /// A comment in a declaration leaves a space where it is all that keeps two tokens apart, and nothing anywhere else.
+    /// A comment in a declaration or a prelude leaves a space where it is all that keeps two tokens apart, and nothing anywhere else.
     /// </summary>
     [Theory]
     [InlineData("margin: 1px/**/2px/**/-3px", "margin: 1px 2px -3px")]
@@ -55,11 +55,16 @@ public sealed class CssSyntaxRemoveCommentsTests
     [InlineData("calc(1px/**/-2px) max(1px/**/-.5px)", "calc(1px -2px) max(1px -.5px)")]
     // The first space ends the escape, and is no part of the text then.
     [InlineData(@"\61/**/b \61 /**/b", @"\61  b \61   b")]
+    [InlineData(@"\61/**//**/b \61/**/ b \61/**/(b)", @"\61  b \61   b \61  (b)")]
+    [InlineData(@"\61/**/.b \61/**/, b", @"\61.b \61, b")]
+    [InlineData("a/**/.b a1/**/.b a./**/b a-/**/.b", "a.b a1.b a.b a-.b")]
+    // A number can take the place of the function.
+    [InlineData("+/**/var(--x)", "+ var(--x)")]
     [InlineData("/**/1px/**/", "1px")]
     [InlineData("1px/**//* c", "1px")]
     [InlineData("\"1/**/2\" url(1/**/2)", "\"1/**/2\" url(1/**/2)")]
-    public void A_Comment_In_A_Declaration_Keeps_Tokens_Apart(string text, string expected) =>
-        Assert.Equal(expected, CssSyntax.RemoveCommentsInDeclaration(text));
+    public void A_Comment_Keeps_Tokens_Apart(string text, string expected) =>
+        Assert.Equal(expected, CssSyntax.RemoveCommentsBetweenTokens(text));
 
     [Theory]
     [InlineData("\"/* x */\"")]

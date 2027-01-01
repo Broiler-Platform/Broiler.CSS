@@ -110,6 +110,8 @@ public sealed class CssomRuleMetadataTests
     [InlineData("@import url(http://x.test/a/*b.css) screen;", "http://x.test/a/*b.css", CssImportLayer.None, null, null, "screen")]
     [InlineData("@import \"a/*b*/c.css\"/* c */ layer(/* c */base) screen;", "a/*b*/c.css", CssImportLayer.Named, "base", null, "screen")]
     [InlineData("@import url(a.css) supports(cursor: url(a/*b), auto) screen;", "a.css", CssImportLayer.None, null, "cursor: url(a/*b), auto", "screen")]
+    [InlineData("@import url(a.css) screen/**/and/**/(min-width: 600px);", "a.css", CssImportLayer.None, null, null, "screen and (min-width: 600px)")]
+    [InlineData("@import url(a.css) layer(a/**/.b) supports(margin: 1px/**/2px);", "a.css", CssImportLayer.Named, "a.b", "margin: 1px 2px", "")]
     // The end of the sheet closes what is open. A `;` before it is in the parentheses, and in no layer name.
     [InlineData("@import url(a.css", "a.css", CssImportLayer.None, null, null, "")]
     [InlineData("@import 'a.css", "a.css", CssImportLayer.None, null, null, "")]
@@ -296,6 +298,10 @@ public sealed class CssomRuleMetadataTests
 
         Assert.Equal(["reset", "default", "theme"], CssLayerNameMetadata.ParseStatementLayerNames("reset, default, theme;"));
 
+        // A comment is no white space, which a name must not have beside its dot.
+        Assert.Equal(["reset", "a.b"], CssLayerNameMetadata.ParseStatementLayerNames("reset, a/**/./**/b"));
+        Assert.Null(CssomRuleMetadata.ParseImportPrelude("\"a.css\" layer(a/**/b)").LayerName);
+
         // An escaped quote is part of a name and does not keep the comment after it.
         Assert.Equal(["a\\\"", "b"], CssLayerNameMetadata.ParseStatementLayerNames("a\\\"/* c */, b"));
 
@@ -313,6 +319,7 @@ public sealed class CssomRuleMetadataTests
     [InlineData("reset, theme,;")]
     [InlineData(", reset")]
     [InlineData("reset theme")]
+    [InlineData("reset/**/theme")]
     [InlineData("reset, framework.")]
     [InlineData("reset, framework. grid")]
     [InlineData("reset, \"theme\"")]
@@ -337,6 +344,7 @@ public sealed class CssomRuleMetadataTests
 
     [Theory]
     [InlineData("@namespace svg url(http://www.w3.org/2000/svg);", "svg", "http://www.w3.org/2000/svg")]
+    [InlineData("@namespace svg/**/url(http://www.w3.org/2000/svg);", "svg", "http://www.w3.org/2000/svg")]
     [InlineData("@namespace \"http://example.test/ns\";", null, "http://example.test/ns")]
     public void GetNamespace_Decomposes_Prefix_And_Uri(string css, string? prefix, string uri)
     {

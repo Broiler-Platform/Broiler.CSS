@@ -486,21 +486,21 @@ public static class CssSyntax
     public static string RemoveComments(string text) => ReplaceComments(text, "");
 
     /// <summary>
-    /// Returns a declaration without its comments. What only a comment keeps apart stays apart: <c>1px/**/2px</c> is
-    /// <c>1px 2px</c>, and not one number with the unit <c>px2px</c>.
+    /// Returns a declaration, or the prelude of an at-rule, without its comments. What only a comment keeps apart stays
+    /// apart: <c>1px/**/2px</c> is <c>1px 2px</c>, and not one number with the unit <c>px2px</c>.
     /// </summary>
     /// <remarks>
     /// A comment is no white space (CSS Syntax 3 §4.3.2), so there is a space only where the text on both sides would be
     /// read as one. Elsewhere it could make something else of the value: <c>calc(1px/**/+ 2px)</c> is invalid. This is
-    /// not for selectors, where a space is a combinator.
+    /// not for the selectors of a rule or an <c>@scope</c>, where a space is a combinator.
     /// </remarks>
-    internal static string RemoveCommentsInDeclaration(string text) => ReplaceComments(text, null);
+    internal static string RemoveCommentsBetweenTokens(string text) => ReplaceComments(text, null);
 
     /// <summary>
     /// Finds comments as <see cref="RemoveComments"/> does, and puts <paramref name="replacement"/> in the
     /// place of each. A space keeps apart what has only a comment between it, as in <c>1px/**/2px</c>.
     /// Nothing comes after a comment that is left open, and nothing is put in its place. Without a
-    /// <paramref name="replacement"/> it is for <see cref="RemoveCommentsInDeclaration"/>.
+    /// <paramref name="replacement"/> it is for <see cref="RemoveCommentsBetweenTokens"/>.
     /// </summary>
     internal static string ReplaceComments(string text, string? replacement)
     {
@@ -558,15 +558,19 @@ public static class CssSyntax
                 if (close < 0)
                     return builder.ToString();
                 position = close + 2;
-                builder.Append(replacement ?? SeparatorFor(builder, text.AsSpan(position), index == escapeEnd, depth > 0));
+                var separator = replacement ?? SeparatorFor(builder, text.AsSpan(position), index == escapeEnd, depth > 0);
+                builder.Append(separator);
+                // Another comment may follow, and what is behind that one is still right behind the escape.
+                if (index == escapeEnd && separator.Length == 0)
+                    escapeEnd = position;
                 index = position - 1;
             }
         }
         return builder.Append(text, position, text.Length - position).ToString();
     }
 
-    // What has to stand between two parts of a declaration that had a comment between them, so that they are not read as
-    // one token (CSS Syntax 3 §9 has a table of these).
+    // What has to stand between two parts of a text that had a comment between them, so that they are not read as one
+    // token (CSS Syntax 3 §9 has a table of these).
     private static string SeparatorFor(StringBuilder before, ReadOnlySpan<char> after, bool isBehindEscape, bool isInParentheses)
     {
         if (before.Length == 0 || after.IsEmpty)
@@ -582,17 +586,21 @@ public static class CssSyntax
                 return "";
         }
 
-        // The first space may still belong to the escape: `\61 b` is one name.
-        if (isBehindEscape)
-            return "  ";
-
+        // The first space may still belong to the escape: `\61 b` is one name. That goes for one behind the comment, too.
         var startsWord = IsNameCharacter(next) || next == '\\';
+        if (isBehindEscape)
+            return startsWord || next == '(' || IsWhitespace(next) ? "  " : "";
+
+        // A dot only belongs to a number: `a1/**/.b` is the name of a layer, with nothing between its parts.
+        var startsFraction = next == '.' && after.Length > 1 && char.IsAsciiDigit(after[1]);
         var isOneToken = last switch
         {
-            '#' or '@' or '.' or '+' => startsWord || next == '.',
+            '#' or '@' => startsWord,
+            '.' => char.IsAsciiDigit(next),
+            '+' => startsWord || startsFraction,
             '/' => next == '*',
-            _ => IsNameCharacter(last) &&
-                (startsWord || next == '(' || (next is '.' or '%' && (last == '-' || char.IsAsciiDigit(last)))),
+            _ => IsNameCharacter(last) && (startsWord || next == '(' ||
+                ((startsFraction || next == '%') && (last == '-' || char.IsAsciiDigit(last)))),
         };
         return isOneToken ? " " : "";
     }

@@ -103,6 +103,52 @@ public sealed class CssStyleEngineCommentTests
         Assert.Equal("rgb(0, 0, 0)", ValueOf("color", "b { --x: f00; color: lime; color: #/**/var(--x) }"));
     }
 
+    /// <summary>
+    /// The same in the prelude of an at-rule. <c>not/**/print</c> was the medium <c>notprint</c>, and <c>and/**/(</c> the
+    /// start of a function.
+    /// </summary>
+    [Theory]
+    [InlineData("@media not/**/print", true)]
+    [InlineData("@media screen/**/and/**/(min-width: 1px)", true)]
+    [InlineData("@media (min-width: 1px)/**/and/**/(max-width: 9999px)", true)]
+    [InlineData("@media (width/**/>/**/=/**/1px)", true)]
+    [InlineData("@media scr/**/een", false)]
+    [InlineData("@supports (margin: 1px/**/2px)", true)]
+    [InlineData("@supports (margin: 1px)/**/and/**/(color: red)", true)]
+    [InlineData("@supports not/**/(none: 1px)", true)]
+    [InlineData("@supports selector(.x/**/.y)", true)]
+    [InlineData("@supports (margin: 1/**/px)", false)]
+    [InlineData("@supports (mar/**/gin: 1px)", false)]
+    [InlineData("@supports (margin: calc(1px/**/+ 2px))", false)]
+    [InlineData("@supports selector/**/(a)", false)]
+    [InlineData("@container n/**/(min-width: 1px)", true)]
+    [InlineData("@container not/**/(min-width: 9999px)", true)]
+    [InlineData("@container style/**/(--q: 1)", false)]
+    // White space beside the dot would make the name of a layer invalid.
+    [InlineData("@layer a/**/.b", true)]
+    [InlineData("@layer a1/**/./**/b", true)]
+    [InlineData(@"@layer \61/**/.b", true)]
+    [InlineData("@layer a/**/b", false)]
+    [InlineData(@"@layer \61/**/b", false)]
+    public void A_Comment_Separates_Two_Words_Of_A_Prelude(string prelude, bool applies)
+    {
+        var engine = new CssStyleEngine();
+        engine.UpdateEnvironment(new CssEnvironment(1000, 800));
+        engine.AddStyleSheet(new CssParser().ParseStyleSheet(
+            $".a {{ container: n / inline-size; width: 500px; --q: 1 }} {prelude} {{ b {{ margin-top: 2px }} }}"));
+
+        Assert.Equal(applies ? "2px" : "0px", engine.GetComputedStyle(CreateElement()).GetPropertyValue("margin-top"));
+    }
+
+    /// <summary>A layer statement with an invalid name declares no layer, and <c>ab</c> is none of these.</summary>
+    [Theory]
+    [InlineData("@layer z, a;", "1px")]
+    [InlineData("@layer z, a/**/;", "1px")]
+    [InlineData("@layer z, a/**/b;", "2px")]
+    public void A_Comment_Separates_Two_Words_Of_A_Layer_Statement(string statement, string expected) =>
+        Assert.Equal(expected, ValueOf("margin-top",
+            $"{statement} @layer a {{ b {{ margin-top: 1px }} }} @layer z {{ b {{ margin-top: 2px }} }}"));
+
     /// <summary>In a selector a space is a combinator, so a comment still leaves nothing there.</summary>
     [Theory]
     [InlineData(".x/**/.y", true)]

@@ -178,7 +178,7 @@ public static class CssomRuleMetadata
                 if (close >= 0)
                 {
                     var inner = text[(afterKeyword + 1)..close];
-                    var cleanedName = CssSyntax.RemoveComments(inner).Trim();
+                    var cleanedName = CssSyntax.RemoveCommentsBetweenTokens(inner).Trim();
                     if (CssLayerNameMetadata.IsValidLayerName(cleanedName))
                     {
                         layer = CssImportLayer.Named;

@@ -151,6 +151,8 @@ public sealed class CssImportResolutionTests
     [InlineData("cursor: url(a/*b.cur), auto", true)]
     [InlineData("display/* c */: /* ) */flex", true)]
     [InlineData("hologram: \"a/*b\"", false)]
+    [InlineData("margin: 1px/**/2px", true)]
+    [InlineData("margin: 1/**/px", false)]
     public void Import_With_A_Comment_Mark_In_Its_Supports_Condition(string condition, bool isImported)
     {
         var loader = new MockLoader().Add("a/*b*/c.css", "div { color: green; }");

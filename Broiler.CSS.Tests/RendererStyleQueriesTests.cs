@@ -96,6 +96,16 @@ public sealed class RendererStyleQueriesTests
     public void Font_Feature_Values_Have_None_Of_A_Comment(string css) =>
         Assert.Equal(["styleset x 1"], FeatureValuesOf(css));
 
+    /// <summary>A comment separates two numbers, and the two words of a family. They were <c>12</c> and <c>AB</c>.</summary>
+    [Fact]
+    public void Font_Feature_Values_Are_Kept_Apart_By_A_Comment()
+    {
+        Assert.Equal(["styleset x 1 2 3"], FeatureValuesOf("@font-feature-values A { @styleset { x: 1/**/2/* c *//**/3 } }"));
+
+        var sheet = new CssParser().ParseStyleSheet("@font-feature-values A/**/B { @styleset { x: 1 } }");
+        Assert.Equal(["A B"], RendererStyleQueries.GetFontFeatureValues(sheet).Keys);
+    }
+
     // The type of the block, the name and the numbers of each value.
     private static IEnumerable<string> FeatureValuesOf(string css) =>
         RendererStyleQueries.GetFontFeatureValues(new CssParser().ParseStyleSheet(css))["A"].SelectMany(static type =>

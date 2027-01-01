@@ -263,7 +263,7 @@ public sealed class CssParser
         if (delimiter.Index < 0)
         {
             var prelude = CssSyntax.TrimPreservingEscapes(
-                CssSyntax.RemoveComments(CssSyntax.CloseOpenConstructs(text[position..].ToString())));
+                CssSyntax.RemoveCommentsBetweenTokens(CssSyntax.CloseOpenConstructs(text[position..].ToString())));
             AddDiagnostic(
                 "CSS1003",
                 $"Unterminated @{name} rule.",
@@ -280,7 +280,7 @@ public sealed class CssParser
                 new CssSourceRange(sourceOffset + start, text.Length - start)) { ParentRule = nesting.ParentRule };
         }
 
-        var preludeText = CssSyntax.TrimPreservingEscapes(CssSyntax.RemoveComments(text[position..delimiter.Index].ToString()));
+        var preludeText = CssSyntax.TrimPreservingEscapes(CssSyntax.RemoveCommentsBetweenTokens(text[position..delimiter.Index].ToString()));
         if (delimiter.Character == ';')
         {
             position = delimiter.Index + 1;
@@ -425,7 +425,7 @@ public sealed class CssParser
     private void AddDeclarationFromSegment(ReadOnlySpan<char> raw, int segmentOffset, List<CssDeclaration> declarations)
     {
         var leading = raw.Length - raw.TrimStart().Length;
-        var text = raw.Contains("/*", StringComparison.Ordinal) ? CssSyntax.RemoveCommentsInDeclaration(raw.ToString()).AsSpan() : raw;
+        var text = raw.Contains("/*", StringComparison.Ordinal) ? CssSyntax.RemoveCommentsBetweenTokens(raw.ToString()).AsSpan() : raw;
         var trimmed = text.Trim();
         if (trimmed.Length == 0)
             return;
@@ -456,7 +456,7 @@ public sealed class CssParser
         var isOpen = false;
         if (segmentOffset + raw.Length == _sourceEnd)
         {
-            closed = CssSyntax.RemoveCommentsInDeclaration(CssSyntax.CloseOpenConstructs(raw.ToString()));
+            closed = CssSyntax.RemoveCommentsBetweenTokens(CssSyntax.CloseOpenConstructs(raw.ToString()));
             isOpen = !closed.SequenceEqual(text);
         }
         var valueText = (isOpen && !keepsText ? closed.TrimStart() : trimmed)[(colon + 1)..].Trim();
