@@ -13,8 +13,8 @@ internal readonly record struct LogicalName(string Name, string Physical, bool I
 /// The cascade-winning declared values of an element or a pseudo-element.
 /// </summary>
 /// <param name="Values">
-/// The values as they are declared, with white space between their parts and keywords in lower case. That of a
-/// <paramref name="Pending"/> longhand is empty, as the shorthand's text does not say yet what it gets.
+/// The values as they are declared, with white space between their parts, and keywords and units in lower case. That of
+/// a <paramref name="Pending"/> longhand is empty, as the shorthand's text does not say yet what it gets.
 /// </param>
 /// <param name="Pending">
 /// The properties whose values wait for the <c>var()</c> of a shorthand, each with that shorthand. Null

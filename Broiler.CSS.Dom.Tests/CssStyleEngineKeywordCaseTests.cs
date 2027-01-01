@@ -3,11 +3,12 @@ using Broiler.Dom;
 namespace Broiler.CSS.Dom.Tests;
 
 /// <summary>
-/// A keyword is the same in any case (CSS Values 4 §4.1). A style has it in lower case, in which the renderer, HtmlBridge
-/// and the scripts of a page know it, and leaves the names that a page has chosen as they are written.
+/// A keyword is the same in any case (CSS Values 4 §4.1), and so is a unit. A style has them in lower case, in which the
+/// renderer, HtmlBridge and the scripts of a page know them, and leaves the names that a page has chosen as they are written.
 /// <para>
 /// REGRESSION GUARD: a style had the keywords as they are written too, and layout compares most of them with those in lower
-/// case. A <c>div</c> with <c>display: BLOCK</c> was not drawn, and <c>float: LEFT</c> did nothing.
+/// case. A <c>div</c> with <c>display: BLOCK</c> was not drawn, and <c>float: LEFT</c> did nothing. Nor did
+/// <c>width: 100PX</c> on a table, and <c>transform-origin: 10PX 5PX</c>.
 /// </para>
 /// </summary>
 /// <remarks>
@@ -58,6 +59,10 @@ public sealed class CssStyleEngineKeywordCaseTests
     [InlineData("word-break", "Break-All", "break-all")]
     [InlineData("text-anchor", "MIDDLE", "middle")]
     [InlineData("background-image", "linear-gradient(TO Right, Red, #00F)", "linear-gradient(to right, red, #00F)")]
+    // Units
+    [InlineData("width", "100PX", "100px")]
+    [InlineData("transform-origin", "10PX 5PX", "10px 5px")]
+    [InlineData("transform", "translateX(2EM)", "translateX(2em)")]
     public void A_Keyword_Is_In_Lower_Case(string property, string value, string expected)
     {
         var (engine, element) = Build($"b {{ {property}: {value} }}");
@@ -82,6 +87,7 @@ public sealed class CssStyleEngineKeywordCaseTests
     [InlineData("border-inline-start: 1px Dotted BLUE", "border-left-style: dotted; border-left-color: blue")]
     [InlineData("flex-flow: COLUMN Wrap", "flex-flow: column wrap")]
     [InlineData("margin: 0 AUTO", "margin-left: auto; margin-right: auto")]
+    [InlineData("margin: 10PX AUTO", "margin-top: 10px; margin-left: auto")]
     [InlineData("overflow: HIDDEN Scroll", "overflow-x: hidden; overflow-y: scroll")]
     [InlineData("place-items: Safe CENTER Stretch", "align-items: safe center; justify-items: stretch")]
     [InlineData("font: Italic BOLD 12px/Normal Arial, SERIF", "font-style: italic; font-weight: 700; line-height: normal; font-family: Arial, serif")]

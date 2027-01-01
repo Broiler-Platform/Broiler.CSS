@@ -40,14 +40,14 @@ public static partial class CssPropertyGrammar
     }
 
     /// <summary>
-    /// <paramref name="value"/>, which is one that <paramref name="property"/> takes, with its keywords in lower case and
-    /// without escapes. They are the same in any case (CSS Values 4 §4.1), and who reads one can compare it then.
+    /// <paramref name="value"/>, which is one that <paramref name="property"/> takes, with its keywords and units in lower
+    /// case and without escapes. They are the same in any case (CSS Values 4 §4.1), and who reads one can compare it then.
     /// </summary>
     /// <remarks>
-    /// All else stays as it is written: strings, addresses, numbers with their units, the names of functions, and the names
-    /// that a page chooses, such as those of animations, fonts, counters and grid lines. The value of a property that is not
-    /// known here stays as a whole, and so does one with a function such as <c>var()</c>, which has to be substituted first.
-    /// What every property takes, such as <c>inherit</c>, is left to the caller.
+    /// All else stays as it is written: strings, addresses, calculations, the names of functions, and the names that a page
+    /// chooses, such as those of animations, fonts, counters and grid lines. The value of a property that is not known here
+    /// stays as a whole, and so does one with a function such as <c>var()</c>, which has to be substituted first. What every
+    /// property takes, such as <c>inherit</c>, is left to the caller.
     /// </remarks>
     public static string LowerKeywords(string property, string value)
     {
@@ -63,10 +63,13 @@ public static partial class CssPropertyGrammar
 
         StringBuilder? lowered = null;
         var copied = 0;
-        foreach (var keyword in grammar.FindKeywords(parts))
+        foreach (var part in grammar.FindKeywordsAndUnits(parts))
         {
-            (lowered ??= new StringBuilder(value.Length)).Append(value, copied, keyword.Start - copied).Append(keyword.Text);
-            copied = keyword.End;
+            if (value.AsSpan()[part.Start..part.End].SequenceEqual(part.Text))
+                continue;
+
+            (lowered ??= new StringBuilder(value.Length)).Append(value, copied, part.Start - copied).Append(part.Text);
+            copied = part.End;
         }
 
         return lowered is null ? value : lowered.Append(value, copied, value.Length - copied).ToString();

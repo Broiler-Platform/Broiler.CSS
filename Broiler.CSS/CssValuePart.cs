@@ -64,15 +64,15 @@ internal sealed class CssValueArguments(CssValuePart[] parts)
 
 /// <summary>One of the parts of a value: a token, or a function with its arguments.</summary>
 /// <param name="Text">
-/// A word or the name of a function, without escapes, or a number as it is written. What is in the quotes of a string or
-/// behind the <c>#</c> of a hash.
+/// A word, the name of a function, or a number with a unit of CSS, without escapes. Any other number as it is written. What
+/// is in the quotes of a string or behind the <c>#</c> of a hash.
 /// </param>
 /// <param name="Number">
 /// That of a numeric part, for an angle in degrees. A math function has none, as its result is brought into range.
 /// </param>
 /// <param name="Arguments">What is in the parentheses of a function.</param>
-/// <param name="Start">Where a word starts in the value.</param>
-/// <param name="End">The index behind a word, without the white space that ends an escape.</param>
+/// <param name="Start">Where a word or a number with a unit starts in the value.</param>
+/// <param name="End">The index behind one of these, without the white space that ends an escape. 0 for all else.</param>
 internal readonly record struct CssValuePart(
     CssValuePartKind Kind,
     string Text = "",
@@ -164,10 +164,7 @@ internal readonly record struct CssValuePart(
         if (index < text.Length && text[index] == '(')
             return ReadFunction(text, name, start, ref index, nesting);
         if (name is not ("" or "-"))
-        {
-            var end = start + text.AsSpan(start, index - start).TrimEnd().Length;
-            return new CssValuePart(CssValuePartKind.Word, name, Start: start, End: end);
-        }
+            return new CssValuePart(CssValuePartKind.Word, name, Start: start, End: TrimEnd(text, index));
 
         index = start + 1;
         return Unknown;
@@ -187,8 +184,11 @@ internal readonly record struct CssValuePart(
             var unit = text[index] == '%' ? text[index++].ToString() : ReadName(text, ref index);
             number *= unit switch { "grad" => 0.9, "rad" => 180 / Math.PI, "turn" => 360, _ => 1 };
             var types = CssCalculationTypeChecker.TypesOfUnit(unit);
-            var kind = types == CssValueTypes.None ? CssValuePartKind.Unknown : CssValuePartKind.Numeric;
-            return new CssValuePart(kind, text[start..index], types, number);
+            if (types == CssValueTypes.None)
+                return new CssValuePart(CssValuePartKind.Unknown, text[start..index], types, number);
+
+            var end = TrimEnd(text, index);
+            return new CssValuePart(CssValuePartKind.Numeric, string.Concat(written, unit), types, number, Start: start, End: end);
         }
 
         var isInteger = written.IndexOfAny('.', 'e') < 0;
@@ -266,6 +266,9 @@ internal readonly record struct CssValuePart(
         var name = text[start..index];
         return hasEscape ? ToLowerAscii(RendererStyleQueries.UnescapeIdentifier(name)) : name;
     }
+
+    /// <summary><paramref name="index"/>, or where the white space before it starts.</summary>
+    private static int TrimEnd(string text, int index) => text.AsSpan(0, index).TrimEnd().Length;
 
     /// <summary>A backslash at the end of the text is one, too: a trim can have taken the space behind it.</summary>
     private static bool IsEscape(string text, int index) =>

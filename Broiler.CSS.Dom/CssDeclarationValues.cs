@@ -113,8 +113,8 @@ internal static class CssDeclarationValues
     }
 
     /// <summary>
-    /// The <paramref name="value"/> of <paramref name="property"/>, which is valid, with its keywords in lower case. Layout
-    /// and scripts compare them with those that they know. A name that a page has chosen stays as it is written.
+    /// The <paramref name="value"/> of <paramref name="property"/>, which is valid, with its keywords and units in lower case.
+    /// Layout and scripts compare them with those that they know. A name that a page has chosen stays as it is written.
     /// </summary>
     private static string LowerKeywords(string property, string value) =>
         CssKeywords.IsCssWideKeyword(value) ? value.ToLowerInvariant() : CssPropertyGrammar.LowerKeywords(property, value);
