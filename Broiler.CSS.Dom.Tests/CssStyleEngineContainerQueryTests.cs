@@ -1418,6 +1418,67 @@ public sealed class CssStyleEngineContainerQueryTests
         Assert.Equal(expected, state.Elements.Count(element => !ReferenceEquals(element, target)));
     }
 
+    // A query asks for the cascade of an ancestor, which can have a query that asks for that of the next one. How much
+    // of the stack each of them takes is up to the JIT, but with enough of them it would overflow and end the process.
+    [Theory]
+    [InlineData("container-type: inline-size; width: 100px;", "(min-width: 1px)", false)]
+    [InlineData("container-type: inline-size; width: 100px;", "(min-width: 1px)", true)]
+    [InlineData("--flag: 1;", "style(--flag: 1)", false)]
+    [InlineData("container-name: card;", "card", false)]
+    public void Queries_Do_Not_Wait_For_Each_Other_At_Every_Level(string container, string query, bool clearsHalfway)
+    {
+        const int Levels = 200;
+        foreach (var style in new Func<CssStyleEngine, DomElement, string?>[]
+                 {
+                     (engine, element) => engine.GetCascadedStyle(element, includeInlineStyle: true).GetValueOrDefault("color"),
+                     (engine, element) => engine.GetCascadedDeclaredValues(element).GetValueOrDefault("color"),
+                 })
+        {
+            var few = MostFrames(style, depth: 100);
+            var many = MostFrames(style, depth: 100 + Levels);
+
+            // What is inlined can change in between, which makes a difference of some frames.
+            Assert.InRange(many - few, -Levels / 2, Levels / 2);
+        }
+
+        // The most calls that were open at once when the engine asked for an inline style.
+        int MostFrames(Func<CssStyleEngine, DomElement, string?> style, int depth)
+        {
+            var document = new DomDocument();
+            DomElement innermost = document.CreateElement("html");
+            document.AppendChild(innermost);
+            DomElement? halfway = null;
+            for (var level = 0; level < depth; level++)
+            {
+                var child = document.CreateElement("div");
+                innermost.AppendChild(child);
+                innermost = child;
+                if (clearsHalfway && level == depth / 2)
+                    halfway = child;
+            }
+
+            var engine = new CssStyleEngine();
+            engine.AddStyleSheet(new CssParser().ParseStyleSheet(
+                $"div {{ {container} }} @container {query} {{ div {{ color: rgb(1, 2, 3); }} }}"));
+            var frames = 0;
+            engine.SetInlineStyleSource(element =>
+            {
+                frames = Math.Max(frames, new System.Diagnostics.StackTrace().FrameCount);
+                if (ReferenceEquals(element, halfway))
+                {
+                    halfway = null;
+                    engine.InvalidateComputedStyleCaches();
+                }
+
+                return null;
+            });
+
+            Assert.Equal("rgb(1, 2, 3)", style(engine, innermost));
+            Assert.Null(halfway);
+            return frames;
+        }
+    }
+
     /// <summary>The elements that a :hover rule was tested against, once for each time it was.</summary>
     private sealed class HoverQuestions : ICssSelectorStateProvider
     {
