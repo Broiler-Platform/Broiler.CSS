@@ -115,6 +115,9 @@ internal static class CssShorthands
 
         if (computed.TryGetValue("container", out var containerVal))
             ExpandContainerShorthand(computed, containerVal);
+
+        if (computed.TryGetValue("animation", out var animationVal))
+            ExpandAnimationShorthand(computed, animationVal);
     }
 
     /// <summary>
@@ -750,6 +753,63 @@ internal static class CssShorthands
         var name = CssSyntax.SplitTopLevel(value, '/').First();
         var type = name.Length < value.Length ? value[(name.Length + 1)..].Trim() : "normal";
         return (CssSyntax.TrimPreservingEscapes(name), type);
+    }
+
+    /// <summary>The longhands that <c>animation</c> sets, in the order in which each of its parts is for the first that takes it.</summary>
+    private static readonly string[] AnimationLonghands =
+    [
+        "animation-duration", "animation-timing-function", "animation-delay", "animation-iteration-count",
+        "animation-direction", "animation-fill-mode", "animation-play-state", "animation-name",
+    ];
+
+    /// <summary>The longhands that <c>animation</c> can only reset.</summary>
+    private static readonly string[] AnimationResets = ["animation-timeline", "animation-range-start", "animation-range-end"];
+
+    /// <summary>
+    /// CSS Animations 1 §animation: sets all of its longhands, each to a list with a value for every animation. What one of these
+    /// leaves out is initial.
+    /// </summary>
+    private static void ExpandAnimationShorthand(IDictionary<string, string> computed, string value)
+    {
+        if (TryExpandCssWideKeyword(computed, value, [.. AnimationLonghands, .. AnimationResets]) || SplitAnimations(value) is not { } animations)
+            return;
+
+        for (var i = 0; i < AnimationLonghands.Length; i++)
+        {
+            var longhand = AnimationLonghands[i];
+            computed.TryAdd(longhand, string.Join(", ", animations.Select(parts => parts[i] ?? CssComputedDefaults.InitialValues[longhand])));
+        }
+
+        foreach (var longhand in AnimationResets)
+            computed.TryAdd(longhand, CssComputedDefaults.InitialValues[longhand]);
+    }
+
+    /// <summary>
+    /// What each animation in <paramref name="value"/> has for the <see cref="AnimationLonghands"/>, or null if it is invalid. The first
+    /// time is the duration and the second one the delay, and a word is a keyword as long as that has not been given, and the name then.
+    /// </summary>
+    private static List<string?[]>? SplitAnimations(string value)
+    {
+        var animations = new List<string?[]>();
+        foreach (var animation in CssSyntax.SplitTopLevel(value, ','))
+        {
+            var parts = new string?[AnimationLonghands.Length];
+            foreach (var part in SplitCssValues(animation))
+            {
+                var at = 0;
+                while (at < parts.Length && (parts[at] is not null || CssPropertyGrammar.Allows(AnimationLonghands[at], part) != true))
+                    at++;
+
+                if (at == parts.Length)
+                    return null;
+
+                parts[at] = part;
+            }
+
+            animations.Add(parts);
+        }
+
+        return animations;
     }
 
     /// <summary>Whether <paramref name="lowerToken"/> is a url, a gradient, or a <c>light-dark()</c> of two images.</summary>

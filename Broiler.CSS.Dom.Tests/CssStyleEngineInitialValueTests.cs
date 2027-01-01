@@ -456,8 +456,6 @@ public sealed class CssStyleEngineInitialValueTests
     /// <paramref name="longhands"/>, and says nothing. The initial value would be wrong.
     /// </summary>
     [Theory]
-    [InlineData("animation: a 2s", "animation-delay animation-direction animation-duration animation-fill-mode animation-iteration-count animation-name animation-play-state animation-timing-function")]
-    [InlineData("-webkit-animation: a 2s", "animation-duration animation-name")]
     [InlineData("animation-range: entry 10% exit 20%", "animation-range-end animation-range-start")]
     [InlineData("animation-timeline: scroll()", "animation-duration")]
     [InlineData("app-region: drag", "window-drag")]
