@@ -243,8 +243,8 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
     /// Public entry point to the CSS shorthand-expansion pass. Given a property map, fills in
     /// longhand properties for any shorthands present (font, margin/padding/border families, inset,
     /// background, outline, list-style, overflow, overscroll-behavior, place-content, place-items, place-self,
-    /// container, and the flow-relative ones of CSS Logical Properties, whose longhands are flow-relative as
-    /// well). Additive and idempotent:
+    /// container, animation, and the flow-relative ones of CSS Logical Properties, whose longhands are flow-relative as
+    /// well). Others, such as <c>border-radius</c> and <c>flex</c>, stay as they are. Additive and idempotent:
     /// it never removes the shorthand key and never overwrites a longhand that is already present.
     /// This is the single canonical implementation — <c>Broiler.HtmlBridge</c> routes its
     /// computed/declared style maps through it instead of a bridge-private copy that could drift
@@ -467,6 +467,11 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
     /// has won for one of these they are here instead of it, because the renderer would undo that one.
     /// </para>
     /// <para>
+    /// It is the same with <c>flex</c>, <c>flex-flow</c>, <c>gap</c>, <c>columns</c> and <c>text-decoration</c>: where
+    /// another declaration is for one of the longhands, too, these are here with what has won for each, and the shorthand is
+    /// not. One that is absent then has its initial value.
+    /// </para>
+    /// <para>
     /// A border that is declared without a color is <c>currentcolor</c>, and so can a background be. The renderer
     /// does not know that keyword in these two, so they have the color of the text here. Where no declaration has
     /// one the keyword stays: the color can come from an attribute, which is not in the cascade.
@@ -575,6 +580,7 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
         if (pseudoElement is not null && CssKeywords.IsKeyword(computed.GetValueOrDefault("font-size"), "inherit"))
             computed.Remove("font-size");
         GiveListStyleOnce(computed);
+        CssWholeShorthands.GiveOnce(computed, cascade.Values);
 
         // 7. Last, as what a size inherits is that of the same physical name.
         CssLogicalNames.NameForRenderer(computed, cascade);
@@ -960,6 +966,7 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
         if (backfillInitials)
         {
             CssBorderRadius.CompleteRadius(computed, cascade.Values);
+            CssWholeShorthands.CompleteLonghands(computed, cascade.Values);
             CssComputedKeywords.CompleteOverflow(computed);
             return new CssComputedStyle(StyleProperties())
             {
@@ -1171,6 +1178,7 @@ public sealed partial class CssStyleEngine(ICssSelectorStateProvider? stateProvi
         }
 
         CssBorderRadius.FileRadius(winners);
+        CssWholeShorthands.FileLonghands(winners);
         CssAllShorthand.SpreadAll(winners);
         var logical = FileLogicalDeclarations(element, pseudoElement, inline, winners);
         return CssDeclarationCascade.DeclarationsOf(winners, logical);

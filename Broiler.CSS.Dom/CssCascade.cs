@@ -46,8 +46,8 @@ public readonly record struct CssEnvironment(int ViewportWidth, int ViewportHeig
 /// </para>
 /// <para>
 /// A property that nothing sets has its initial value. It is absent if the engine does not know the value: the cascade
-/// does not take every shorthand apart, and with <c>flex: 1</c> the style has no <c>flex-grow</c>. Nor does it read the
-/// attributes of an SVG element.
+/// does not take every shorthand apart, and with <c>transition: all 2s</c> the style has no <c>transition-duration</c>. Nor
+/// does it read the attributes of an SVG element.
 /// </para>
 /// </remarks>
 public sealed class CssComputedStyle(IReadOnlyDictionary<string, string> properties)
@@ -181,13 +181,14 @@ public sealed class CssComputedStyle(IReadOnlyDictionary<string, string> propert
 /// <param name="Value">The value, with <c>currentcolor</c> for the color of the text.</param>
 /// <param name="Setters">
 /// What else can set the property in a declaration that the cascade keeps as it is written: shorthands, such as
-/// <c>flex</c> for <c>flex-grow</c>, and other names of it.
+/// <c>transition</c> for <c>transition-duration</c>, and other names of it.
 /// </param>
 internal readonly record struct CssInitialValue(string Value, string[] Setters)
 {
     /// <summary>
     /// Whether one of the <see cref="Setters"/> is declared in <paramref name="style"/>, so that the property may have
-    /// another value there. Nothing is a better answer than a wrong one: with <c>flex: 1</c>, <c>flex-grow</c> is not 0.
+    /// another value there. Nothing is a better answer than a wrong one: with <c>transition: all 2s</c>,
+    /// <c>transition-duration</c> is not 0s.
     /// </summary>
     public bool IsUncertainIn(IReadOnlyDictionary<string, string> style)
     {
