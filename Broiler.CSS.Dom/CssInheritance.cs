@@ -145,8 +145,6 @@ internal static class CssInheritance
         "timeline-trigger-active-range-end" or "timeline-trigger-active-range-start" =>
             ["timeline-trigger", "timeline-trigger-active-range"],
         "timeline-trigger-name" or "timeline-trigger-source" => ["timeline-trigger"],
-        "transition-behavior" or "transition-delay" or "transition-duration" or "transition-property"
-            or "transition-timing-function" => ["transition"],
         "view-timeline-axis" or "view-timeline-inset" or "view-timeline-name" => ["view-timeline"],
         "-webkit-border-image" => ["border-image", "border-image-source"],
         "-webkit-box-decoration-break" => ["box-decoration-break"],
@@ -163,8 +161,8 @@ internal static class CssInheritance
     /// <summary>
     /// What an element has for the <paramref name="properties"/>, which it inherits by a keyword, and which are not in the map
     /// of its <paramref name="parent"/>: the value that this finds on demand, or an empty one if it does not know it. With
-    /// <c>transition: all 2s</c> on the parent that is so for a <c>transition-duration: inherit</c>. A shorthand that is not
-    /// taken apart counts for its longhands.
+    /// <c>grid-row: 1 / 3</c> on the parent that is so for a <c>grid-row-start: inherit</c>. A shorthand that is not taken
+    /// apart counts for its longhands.
     /// </summary>
     internal static IEnumerable<KeyValuePair<string, string>> InheritedOnDemand(List<string> properties, CssComputedStyle parent)
     {
