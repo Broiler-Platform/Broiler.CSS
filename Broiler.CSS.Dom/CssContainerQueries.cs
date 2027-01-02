@@ -53,13 +53,59 @@ namespace Broiler.CSS.Dom;
 /// </remarks>
 internal sealed class CssContainerQueries(CssStyleEngine engine)
 {
+    // How many queries on this thread wait for the cascade of an ancestor. That can have queries of its own, which
+    // ask the next ancestor.
+    [ThreadStatic]
+    private static int _waitingQueries;
+
+    /// <summary>After how many queries that wait for each other all ancestors have their cascades first.</summary>
+    private const int WaitingQueriesPerWalk = 16;
+
     /// <summary>
     /// Evaluates an <c>@container</c> prelude for (<paramref name="element"/>,
     /// <paramref name="pseudoElement"/>): a list of conditions, one of which has to be true. Returns
     /// <c>false</c> (rule dropped) when none is, and also when one is outside the grammar, whatever the
     /// others say.
     /// </summary>
+    /// <remarks>
+    /// A query asks for the cascades of only those ancestors that it needs, and each of these can do the same. In a
+    /// deep tree where every level has a query, that would take more and more of the stack, up to an overflow. So
+    /// from a certain depth on, the cascades of all ancestors are computed first, from the outermost down.
+    /// </remarks>
     internal bool EvaluateContainerQuery(string prelude, DomElement element, string? pseudoElement)
+    {
+        _waitingQueries++;
+        try
+        {
+            // Every so often and not once: a host that changes the sheets in the meantime has the memo cleared, and
+            // what is asked next goes up the tree again.
+            if (_waitingQueries % WaitingQueriesPerWalk == 0)
+                CascadeAncestors(element, pseudoElement);
+
+            return IsAnyConditionTrue(prelude, element, pseudoElement);
+        }
+        finally
+        {
+            _waitingQueries--;
+        }
+    }
+
+    /// <summary>
+    /// Has the cascades of all ancestors of (<paramref name="element"/>, <paramref name="pseudoElement"/>) memoized, each
+    /// after those further out, so that its queries find what they need.
+    /// </summary>
+    private void CascadeAncestors(DomElement element, string? pseudoElement)
+    {
+        var ancestors = new List<DomElement>();
+        for (var ancestor = engine.InheritanceParent(element, pseudoElement); ancestor is not null; ancestor = engine.ParentOf(ancestor))
+            ancestors.Add(ancestor);
+
+        for (var index = ancestors.Count - 1; index >= 0; index--)
+            engine.GetCascadedDeclarationMap(ancestors[index], null, includeInlineStyle: true);
+    }
+
+    /// <summary>Does what <see cref="EvaluateContainerQuery"/> does, whatever the depth.</summary>
+    private bool IsAnyConditionTrue(string prelude, DomElement element, string? pseudoElement)
     {
         // Nearly every prelude is a single condition, and this runs for each element its rules could match.
         if (!prelude.Contains(','))
