@@ -23,7 +23,7 @@ public sealed partial class CssStyleEngine
         Dictionary<string, string>? scratch = RentRendererScratch();
         try
         {
-            ComputeCascadedStyle(element, pseudoElement, [], includeInlineStyle, scratch);
+            ComputeCascadedStyle(element, pseudoElement, includeInlineStyle, scratch);
             if (!CssVisitedLinkMatching.Active && IsInsideVisitedLink(element))
                 ApplyVisitedStyle(element, pseudoElement, includeInlineStyle, scratch);
 
@@ -49,7 +49,7 @@ public sealed partial class CssStyleEngine
         try
         {
             using (CssVisitedLinkMatching.Enter())
-                ComputeCascadedStyle(element, pseudoElement, [], includeInlineStyle, visited);
+                ComputeCascadedStyle(element, pseudoElement, includeInlineStyle, visited);
 
             CssVisitedColors.TakeVisitedColors(unvisited, visited);
         }

@@ -4028,6 +4028,52 @@ public sealed class CssStyleEngineTests
         Assert.Equal(["red", "red"], colors);
     }
 
+    // How much of the stack a call takes is up to the JIT, which inlines more into a method that is called often. So
+    // the test above can pass alone and overflow after many others. Without a call for every level there is nothing
+    // that could add up, and that does not depend on what has run before.
+    [Theory]
+    [InlineData("computed")]
+    [InlineData("sparse")]
+    [InlineData("pseudo-element")]
+    public void The_Ancestors_Of_An_Element_Are_Styled_Without_A_Call_For_Every_Level(string style)
+    {
+        const int Levels = 400;
+        var few = MostFrames(depth: 10);
+        var many = MostFrames(depth: 10 + Levels);
+
+        // What is inlined can change in between, which makes a difference of some frames.
+        Assert.InRange(many - few, -Levels / 4, Levels / 4);
+
+        // The most calls that were open at once when the engine asked for an inline style.
+        int MostFrames(int depth)
+        {
+            var (_, _, body) = NewDocument();
+            var innermost = body;
+            for (var level = 0; level < depth; level++)
+            {
+                var child = body.OwnerDocument.CreateElement("div");
+                innermost.AppendChild(child);
+                innermost = child;
+            }
+
+            var engine = EngineWith("body { color: red; }");
+            var frames = 0;
+            engine.SetInlineStyleSource(_ =>
+            {
+                frames = Math.Max(frames, new System.Diagnostics.StackTrace().FrameCount);
+                return null;
+            });
+
+            Assert.Equal("red", style switch
+            {
+                "computed" => engine.GetComputedStyle(innermost).GetPropertyValue("color"),
+                "sparse" => engine.GetSparseComputedStyle(innermost, sparseInheritance: true)["color"],
+                _ => engine.GetComputedStyle(innermost, pseudoElement: "::before").GetPropertyValue("color"),
+            });
+            return frames;
+        }
+    }
+
     // ---- GetSparseComputedStyle: computed pipeline without initial-value backfill ----
 
     [Fact]
