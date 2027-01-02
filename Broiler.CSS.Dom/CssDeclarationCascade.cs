@@ -88,6 +88,23 @@ internal static class CssDeclarationCascade
         }
     }
 
+    /// <summary>
+    /// Files the <paramref name="slot"/> that <paramref name="winners"/> has for <paramref name="shorthand"/>, and all below
+    /// it, for each of the longhands, too. The shorthand stays there itself.
+    /// </summary>
+    internal static void FileLonghands(CascadeWinners winners, string shorthand, CascadeSlot? slot)
+    {
+        for (; slot is not null; slot = slot.NextTier)
+        {
+            foreach (var (name, value, pending) in CssDeclarationValues.ShorthandLonghands(shorthand, slot.Value))
+            {
+                // While it is pending, it is one of its own longhands.
+                if (name != shorthand)
+                    AddSlot(winners, name, value, pending, slot.Rank, slot.LayerIndex, slot.Specificity, slot.Proximity, slot.Order);
+            }
+        }
+    }
+
     internal static void AddSlot(
         CascadeWinners winners,
         string property,

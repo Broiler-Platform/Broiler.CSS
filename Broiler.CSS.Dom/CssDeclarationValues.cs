@@ -168,8 +168,10 @@ internal static class CssDeclarationValues
         // because it keeps any already-present longhand regardless of origin. Seeding
         // each longhand with the shorthand's rank/specificity/proximity/order lets the
         // ordinary cascade comparison resolve shorthand-vs-longhand precedence.
-        // `border-radius` does so only where a corner is declared: see FileRadius.
-        var others = CssKeywords.IsKeyword(property, "border-radius") ? [] : ShorthandLonghands(property, value);
+        // Some do so only where one of their longhands is declared: see FileRadius and CssWholeShorthands.
+        var others = CssKeywords.IsKeyword(property, "border-radius") || CssWholeShorthands.Contains(property)
+            ? []
+            : ShorthandLonghands(property, value);
         if (CssInheritance.OtherNameOf(property) is { } otherName && CssDeclarationValidator.IsAcceptableDeclarationValue(otherName, value))
             others = [.. others, new Longhand(otherName, value, null)];
 
@@ -236,9 +238,11 @@ internal static class CssDeclarationValues
         };
         CssShorthands.ExpandCssShorthands(expanded);
 
-        // Not in that expansion, as HtmlBridge has it for its own maps: see CssBorderRadius.
+        // Not in that expansion, as HtmlBridge has it for its own maps: see CssBorderRadius and CssWholeShorthands.
         if (CssKeywords.IsKeyword(property, "border-radius"))
             CssBorderRadius.SplitRadius(expanded, expanded[property]);
+        else
+            CssWholeShorthands.Split(expanded, property, expanded[property]);
 
         expanded.Remove(property);
         if (CssKeywords.IsKeyword(property, "transition"))
